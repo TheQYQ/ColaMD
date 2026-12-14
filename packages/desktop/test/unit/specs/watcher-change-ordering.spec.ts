@@ -51,7 +51,7 @@ vi.mock('fs/promises', async (importOriginal) => {
 
 vi.mock('chokidar', () => ({
   default: {
-    watch: () => {
+    watch: (_paths: unknown, options: unknown) => {
       const w: Record<string, unknown> = {}
       w.on = vi.fn(() => w)
       w.close = vi.fn()
@@ -59,6 +59,9 @@ vi.mock('chokidar', () => ({
       w.unwatch = vi.fn()
       h.captured.last = w
       ;(h.captured.all as unknown[]).push(w)
+      // R4: the ignored closure is the per-path storm site — a test drives it
+      // directly to pin that it does not re-read preferences per path.
+      h.captured.watchOptions = options
       return w
     }
   }
@@ -106,6 +109,7 @@ const registeredHandler = (
 describe('watcher per-path serialization of content reads', () => {
   let watcher: Watcher
   let sent: Push[]
+  let prefsGetItem: ReturnType<typeof vi.fn>
 
   const handlerFor = (event: string): ((p: string) => Promise<void>) =>
     registeredHandler(h.captured.last as Record<string, ReturnType<typeof vi.fn>>, event)
@@ -178,6 +182,32 @@ describe('watcher per-path serialization of content reads', () => {
       }))
     }
     watcher = new Watcher(preferences as never)
+    prefsGetItem = preferences.getItem
+  })
+
+  // R4 (docs/PERF_HANDOFF §14): the ignored closure used to call Preference.getItem
+  // three times per path, so a directory scan turned into thousands of synchronous
+  // preferences.json reads — the startup IO storm. watch() now snapshots the three
+  // tree-filter keys once (they restart every watcher on change, see the
+  // TREE_FILTER_KEYS rescan in windowManager), so driving the closure must not
+  // grow the read count.
+  it('snapshots tree-filter preferences once per watch instead of reading per path', () => {
+    startFileWatcher('/project/snapshot.md')
+    const setupReads = prefsGetItem.mock.calls.length
+    // usePolling (skipped on macOS, where isOsx short-circuits) + three snapshots.
+    expect(setupReads).toBeGreaterThan(0)
+    expect(setupReads).toBeLessThanOrEqual(4)
+
+    const options = h.captured.watchOptions as { ignored?: (p: string) => boolean }
+    expect(typeof options.ignored).toBe('function')
+    const ignored = options.ignored
+    if (!ignored) throw new Error('captured watcher has no ignored callback')
+    // No fileInfo: shouldIgnoreTreePath takes its early-return branch, which keeps
+    // this test about READ COUNTS and immune to the mock's non-array pattern value.
+    for (let i = 0; i < 50; i++) {
+      ignored(`/project/dir/file-${i}.md`)
+    }
+    expect(prefsGetItem.mock.calls.length).toBe(setupReads)
   })
 
   it('delivers the newer event body last when two changes interleave', async () => {

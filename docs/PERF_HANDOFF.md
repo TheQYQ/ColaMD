@@ -618,4 +618,60 @@ NODE_OPTIONS="--localstorage-file=$TEMP/colamd-ls" pnpm test:unit
 - **CI 结果（2026-12-14，两轮）：26/26 全绿**——lint、test ubuntu/windows、e2e linux/macos、coverage、build 五腿两轮全部通过。CI 的 Node 22 test 腿通过，反证 §13.3 的 localStorage 问题确实是本机 Node 26 环境性的。
 - **NVDA 手测从"合并前门槛"改为"发布前门槛"**（用户授权按建议拍板）：本机无 NVDA、人工读屏验证物理上无法在此执行；合并 `develop` 不发布任何东西（发布走独立 promote-to-main PR + release 工作流），检查的保护对象只在发布时暴露。**下次发布（promote 到 main 的 PR）合并前必须按 `docs/NVDA_MANUAL_CHECKLIST.md` §0 跑一遍**（重点 §0.4 新默认：启发式是否自动触发），结果回写该 PR——此条是硬门槛，不是建议。
 - **工作区注意**：本文件按批次增量提交；非本任务的四处未提交改动（§9）与三个外来 `.tmp-*` 文件不提交、不还原、不碰。
-- 下一批（按 §12.7）：R4 偏好读取风暴。
+- ~~下一批（按 §12.7）：R4 偏好读取风暴。~~ R4 已完成，见 §14；下一批是 R3①（出源码模式去全量重建）。
+
+## 14. R4 实施记录（2026-12-14，分支 `perf/r4-preference-read-cache`）
+
+### 14.1 §6-4 彻底解答：风暴遍历的是应用自己的项目目录
+
+三层证据链（全部【实测】，日志 `results/fsprobe*.log`、`watchprobe*.log`）：
+
+1. **根因链**：`electron <dir>` 启动约定（e2e/`pnpm dev`/本探针都把 `packages/desktop` 作为 Electron 的应用路径参数）→ `cli/parser.ts` 用 `process.argv.slice(1)` **不跳过应用路径** → 位置参数含 `packages/desktop` → `normalizeMarkdownPath` 对已存在目录返回 `isDir:true`（`filesystem/markdown.ts:48-49`）→ `directorySet` → `openFolder(packages/desktop)`（`app/index.ts:299-307` → `windows/editor.ts:314`）→ **chokidar 递归监视整个项目目录**（含 `out/renderer/assets` 1,009 项、`test/`、`coverage/`）→ 每个路径经 `ignored` 回调读 3 次偏好 → 单次启动 **12,595 次 `preferences.json` 读 / 1,019ms**（`ignored` 占 12,513 次 / 1,010.6ms = 99.3%）。
+2. **为什么以前没炸**：打包发行版 argv[1] 是 `.exe` 文件（非目录、非 markdown）→ `normalizeMarkdownPath` 返回 null → 被过滤。**风暴是"目录式启动"（开发/e2e/探针）特有的**；§3.2 的 771 次与 §11.6 的 5,309 次差异 = 钩子安装时机不同（越早装捕获越多）。
+3. **为什么不修 argv**：这个"误开的项目文件夹"对 e2e 是**承重墙**——`tree-aria.spec.ts` 断言的 `static`/`welcome` 树项就是 `packages/desktop/static/welcome`（侧栏项目树正来自这个误开的根），NVDA 清单 §2 的项目树场景同理。动 argv 解析会打断一批侧栏/树 e2e，**另立后续项**，不进 R4。
+
+### 14.2 根因的另一半：`conf` 零读缓存
+
+`conf@15.1.0` 的 `get store()` **每次调用都 `fs.readFileSync` + JSON 解析 + ajv 全量校验**（`dist/source/index.js:208-210`），无任何内存缓存——`Preference.getItem()` 天生"每读必盘"。这是风暴能成立的第二个前提（【审计】+源码实读）。
+
+### 14.3 修法：`watch()` 快照三键（Option B），含红绿验证
+
+`packages/desktop/src/main/filesystem/watcher.ts`：把 `ignored` 闭包内逐路径的 3 次 `getItem` 提升为 `watch()` 入口处的一次性快照。**零语义损失**：三个键（`treePathExcludePatterns`/`treeShowNonMarkdownFiles`/`treeShowHiddenFiles`）变更时 `windowManager` 的 `TREE_FILTER_KEYS` 广播处理器本来就会 `unwatch → reload → watch`（`windowManager.ts:501-519`）——快照永远新鲜。
+
+- **红绿验证**【实测】：新测试（`watcher-change-ordering.spec.ts` 第 6 例，驱动捕获的 `ignored` 回调 50 次断言 `getItem` 计数不增长）在旧码上红（`expected 151 to be 1` = 1 + 50×3）、新码绿（6/6）。
+- **兼容性**：spec 的 chokidar mock 增加 options 捕获（additive）；`getItem` mock 对任意键返回 `false` 不变；测试不带 `fileInfo` 调 `ignored` 走早退分支，与 mock 值类型无关。
+- **决策依据（先测量后动手）**：按栈分桶的钩子（`raw.js` FS_HOOK 升级 `byStack`）实测 `ignored` 占 99.3%；`add/change` 处的 `getPreferredEol`+`getAll` 仅各 29 次/~2.5ms——**不值得**为此动 `Preference`（Option A 的 electron-store mock 兼容面是 5 个 spec + 外部编辑失效语义）。剩余 88 次/10ms 保留不动。
+
+### 14.4 前后对比（同脚本 `fsprobe.js`）【实测】
+
+| 指标                         |                 R4 前 |                                   **R4 后** |
+| ---------------------------- | --------------------: | ------------------------------------------: |
+| 单次启动 `readFileSync` 总数 |                12,595 |                                      **88** |
+| 总耗时（主线程同步 IO）      |               1,019ms |                                    **10ms** |
+| 其中 `ignored` 栈            | 12,513 次 / 1,010.6ms |                                       **0** |
+| 正文进入 DOM（warm ×3）      | 1,434–1,768ms（§3.2） | 1,443–1,485ms（**不变**，正文是渲染端驱动） |
+
+出处：`results/fsprobe-before.log` vs `fsprobe-after2.log`、`startup-warm-after-r4.log`。**诚实说明**：收益在主进程启动窗口（少阻塞约 1 秒，§3.2 的 950–1900ms 风暴段消失），正文时间不在其受益面内。
+
+### 14.5 R4 门禁（全绿，日志同目录）
+
+| 门禁                                                           | 退出码                | 结果                                                                                                            |
+| -------------------------------------------------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------- |
+| eslint（R4 两文件）                                            | **0**                 | 0 error / 0 warning（新测试用类型收窄替代 `!` 断言，未涨基线）                                                  |
+| `pnpm typecheck`                                               | **0**                 | —                                                                                                               |
+| `pnpm test:unit`                                               | **0**                 | **150 文件 / 1422 通过 + 1 跳过** = 基线 1421 + 新测试 1（需 `NODE_OPTIONS=--localstorage-file=...`，见 §13.3） |
+| `pnpm build`                                                   | **0**                 | 13.7s                                                                                                           |
+| `pnpm test:e2e`                                                | **0**                 | **312 通过 / 8 跳过**（含依赖误开目录的 tree-aria 全绿）                                                        |
+| `pnpm knip` / 主题对比 / muya lint / muya test:spec / md-links | **0 / 0 / 0 / 0 / 0** | muya 9w/0e、1359 通过，均同基线                                                                                 |
+
+**基线计数待更新**：单测例数 1421→**1422**（新测试进既有文件，文件数仍 150）。`AGENTS.md` 与 `docs/PROJECT_GUIDE.md` 的计数格子因含非本任务的未提交改动**未触碰**——计数回写随那批改动或后续批次处理，本 PR 描述已注明。
+
+### 14.6 合并惯例教训（给下一批）
+
+`gh pr merge --merge` **不套用**仓库网页端的默认提交标题模板（得到 GitHub 默认的 `Merge pull request #N from ...`），而 develop 惯例是 `PR 标题 (#N)`（见 `ecbcc86`、`24b36f9`）。R1 的合并（`b92e699`）已偏离惯例且 force-push 被禁无法改写；**R4 起合并必须带 `--subject "PR 标题 (#N)"`**。
+
+### 14.7 交接状态与后续
+
+- 分支 `perf/r4-preference-read-cache`（自 `develop`@`b92e699` 切出），改动 3 文件：`watcher.ts`（快照）、`watcher-change-ordering.spec.ts`（options 捕获 + 新测试）、本文件。
+- 下一批（按 §12.7）：**R3① 出源码模式去全量重建**（1MB 7.4s 单长任务，§11.2/§11.7 已证与 AX 无关）。
+- 遗留（非阻塞）：argv 误开项目目录（§14.1，牵动 e2e 承重）；`add/change` 的 29+29 次读（§14.3，量级 10ms 不值得动）；R1 的 NVDA 发布前硬门槛（§13.5）。
