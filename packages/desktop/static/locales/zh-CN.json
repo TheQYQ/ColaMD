@@ -549,7 +549,9 @@
           "dutch": "Nederlands",
           "portuguese": "Português",
           "turkish": "Türkçe"
-        }
+        },
+        "alwaysEnableAccessibility": "始终启用无障碍支持",
+        "alwaysEnableAccessibilityNotes": "即使未检测到辅助技术也构建无障碍树。关闭需要重启。"
       }
     },
     "editor": {

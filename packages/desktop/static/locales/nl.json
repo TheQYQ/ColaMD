@@ -549,7 +549,9 @@
           "dutch": "Nederlands",
           "portuguese": "Português",
           "turkish": "Türkçe"
-        }
+        },
+        "alwaysEnableAccessibility": "Toegankelijkheid altijd inschakelen",
+        "alwaysEnableAccessibilityNotes": "Bouwt de toegankelijkheidsboom ook zonder gedetecteerde hulptechnologie. Uitschakelen vereist een herstart."
       }
     },
     "editor": {

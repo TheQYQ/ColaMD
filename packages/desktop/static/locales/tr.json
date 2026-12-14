@@ -549,7 +549,9 @@
           "dutch": "Nederlands",
           "portuguese": "Português",
           "turkish": "Türkçe"
-        }
+        },
+        "alwaysEnableAccessibility": "Erişilebilirliği her zaman etkinleştir",
+        "alwaysEnableAccessibilityNotes": "Algılanan yardımcı teknoloji olmasa bile erişilebilirlik ağacını oluşturur. Kapatmak için yeniden başlatma gerekir."
       }
     },
     "editor": {
