@@ -549,7 +549,9 @@
           "dutch": "Nederlands",
           "portuguese": "Português",
           "turkish": "Türkçe"
-        }
+        },
+        "alwaysEnableAccessibility": "Activar siempre la accesibilidad",
+        "alwaysEnableAccessibilityNotes": "Construye el árbol de accesibilidad aunque no se detecte tecnología de asistencia. Para desactivarlo es necesario reiniciar."
       }
     },
     "editor": {

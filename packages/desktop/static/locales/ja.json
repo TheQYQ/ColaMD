@@ -549,7 +549,9 @@
           "dutch": "Nederlands",
           "portuguese": "Português",
           "turkish": "Türkçe"
-        }
+        },
+        "alwaysEnableAccessibility": "アクセシビリティを常に有効にする",
+        "alwaysEnableAccessibilityNotes": "支援技術が検出されなくてもアクセシビリティツリーを構築します。無効にするには再起動が必要です。"
       }
     },
     "editor": {

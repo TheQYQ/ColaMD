@@ -4,11 +4,14 @@ import { closeApp, launchWithMarkdown } from './helpers'
 
 // A11Y-11 / GUI-SC3. Chromium's accessibility tree is created lazily and its
 // screen-reader detection depends on the platform, so "it probably exists" is
-// not a claim we can make. The app now enables it explicitly at ready, and this
-// spec reads the real tree over CDP: the document (a contenteditable rich
-// editor) must surface as real heading nodes, and the chrome (sidebar tree)
-// must be present too. What this cannot check is speech quality — that is the
-// NVDA manual checklist in docs/NVDA_MANUAL_CHECKLIST.md.
+// not a claim we can make. Since R1 (docs/PERF_HANDOFF.md §12.1) the app only
+// forces the tree on when the `alwaysEnableAccessibility` preference or the
+// COLAMD_FORCE_ACCESSIBILITY env var says so — helpers.ts sets that env var
+// for every launch, so this spec still reads a real tree over CDP: the
+// document (a contenteditable rich editor) must surface as real heading nodes,
+// and the chrome (sidebar tree) must be present too. What this cannot check is
+// speech quality — that is the NVDA manual checklist in
+// docs/NVDA_MANUAL_CHECKLIST.md.
 
 interface AxNode {
   role?: { value?: string }

@@ -549,7 +549,9 @@
           "dutch": "Nederlands",
           "portuguese": "Português",
           "turkish": "Türkçe"
-        }
+        },
+        "alwaysEnableAccessibility": "접근성 항상 켜기",
+        "alwaysEnableAccessibilityNotes": "보조 기술이 감지되지 않아도 접근성 트리를 만듭니다. 끄려면 다시 시작해야 합니다."
       }
     },
     "editor": {

@@ -7,7 +7,7 @@
 1. Windows 装 [NVDA](https://www.nvaccess.org/)（免费），启动后确认语音能读屏。
 2. 建议先把 NVDA 语速调到能听清的档位，关闭"读打字字符"以外的额外提示（`NVDA+Ctrl+S` 打开语音设置），避免把回声当成缺陷。
 3. 用 `pnpm dev` 或已构建的 `colamd` 启动应用，打开一个含多级标题、列表、链接、代码块的 Markdown 文件；侧栏显示项目树（`文件` 标签）。
-4. 应用已在主进程 `ready` 时显式 `app.setAccessibilitySupportEnabled(true)`，不需要额外开关；若 NVDA 读不到任何东西，先确认应用是这次构建（旧构建没有这一步）。
+4. **R1 之后（2026-12-14）无障碍树不再无条件开启**：默认交给 Chromium 的屏幕阅读器启发式——NVDA 正常运行时应当自动触发。若 NVDA 读不到任何东西，按顺序排查：① 确认是最新构建；② 在 `设置 → 常规 → 杂项` 打开"始终启用无障碍支持"（立即生效）并重启应用；③ 或用环境变量 `COLAMD_FORCE_ACCESSIBILITY=1` 启动应用（e2e 就是这么做的，见 `test/e2e/helpers.ts`）。改动背景与实测数据见 `docs/PERF_HANDOFF.md` §12.1。**这条路径（启发式自动触发）从未被验证过——跑本清单时第一项要确认的恰恰是它。**
 
 ## 1. 编辑器本体（contenteditable 富文本）
 
