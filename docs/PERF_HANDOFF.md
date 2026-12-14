@@ -614,7 +614,9 @@ NODE_OPTIONS="--localstorage-file=$TEMP/colamd-ls" pnpm test:unit
 
 ### 13.5 交接状态
 
-- 分支 `perf/r1-ax-ondemand`（自 `develop` 切出），**未提交**——待本记录过链接门禁后与代码一起提交、推送、开 PR。
+- 分支 `perf/r1-ax-ondemand`（自 `develop` 切出），提交 `c0a3fcf`（22 文件），已推送并开 **PR #188**（https://github.com/TheQYQ/ColaMD/pull/188），目标 `develop`。
+- **CI 结果（2026-12-14）：13/13 全绿**——lint 57s、test ubuntu 2m4s / windows 2m47s、e2e linux 7m34s / macos 11m47s、coverage 4m26s、build 五腿（linux/macos-x64/macos-arm64/windows-x64/windows-arm64）全过。CI 的 Node 22 test 腿通过，反证 §13.3 的 localStorage 问题确实是本机 Node 26 环境性的。
+- **合并前残余门槛**：屏幕阅读器启发式自动触发路径本机无 NVDA 从未验证——按 `docs/NVDA_MANUAL_CHECKLIST.md` §0 在真实读屏环境跑一次（重点 §0.4 新默认），结果回写 PR。
+- **工作区注意**：本文件按批次增量提交（本段 CI 回写随 PR #188 的更新进入）；非本任务的四处未提交改动（§9）与三个外来 `.tmp-*` 文件不提交、不还原、不碰。
 - 工作区仍有非本任务的四处未提交改动（§9）与三个外来 `.tmp-*` 文件——不提交、不还原、不碰。
-- **残余风险（PR 描述必须写）**：屏幕阅读器启发式自动触发路径本机无 NVDA 从未验证；上线前按 `docs/NVDA_MANUAL_CHECKLIST.md` §0 在真实读屏环境跑一次。
 - 下一批（按 §12.7）：R4 偏好读取风暴。
