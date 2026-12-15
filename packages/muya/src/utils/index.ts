@@ -195,8 +195,28 @@ export function sanitize(html: string, purifyOptions: Config, disableHtml: boole
         return runSanitize(escapeInBlockHtml(html), purifyOptions);
 }
 
+let segmenterCache: Intl.Segmenter | undefined;
+
+/**
+ * One Segmenter for the whole process. Constructing a Segmenter loads ICU
+ * data, and `visibleLength` runs on every keystroke (through `diffToTextOp`).
+ */
+function getSegmenter(): Intl.Segmenter {
+    if (!segmenterCache)
+        segmenterCache = new Intl.Segmenter();
+
+    return segmenterCache;
+}
+
 function visibleLength(str: string) {
-    return [...new Intl.Segmenter().segment(str)].length;
+    // Counting the segments in place: spreading them into an array allocated
+    // one pointer per grapheme cluster, which on a large block was the bigger
+    // half of the cost.
+    let length = 0;
+    for (const _segment of getSegmenter().segment(str))
+        length += 1;
+
+    return length;
 }
 
 export type TDiff = (string | number | { d: string });
