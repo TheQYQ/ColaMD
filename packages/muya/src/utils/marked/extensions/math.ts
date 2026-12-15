@@ -1,4 +1,5 @@
 import katex from 'katex';
+import { cachedStart } from './startCache';
 import 'katex/dist/contrib/mhchem.mjs';
 
 export interface IMathToken {
@@ -115,9 +116,10 @@ function blockKatex(renderer: (token: IMathToken) => string) {
     return {
         name: 'multiplemath',
         level: 'block' as const,
-        start(src: string) {
-            return src.indexOf('\n$');
-        },
+        start: cachedStart((src: string) => {
+            const index = src.indexOf('\n$');
+            return index === -1 ? undefined : index;
+        }),
         tokenizer(src: string) {
             const match = src.match(blockRule);
             if (match) {
