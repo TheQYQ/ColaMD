@@ -49,3 +49,72 @@ Holds the runtime modules: `JSONState`, `InlineRenderer`, `Selection`, `Search`,
 All blocks extend `TreeNode → Parent → (Content | Format)` in `src/block/base/`. `Parent` owns a `LinkedList` of `children` plus an `attachments` list for non-state nodes (icons, checkboxes). `Content` is the leaf that owns the actual text; `Format` extends `Content` with inline-format handling.
 
 `LinkedList.offset(node)` (the sibling index every block's `path` getter needs — three times per keystroke) caches the position **on the node**, keyed by the owning list's id and revision. `insertBefore` and `remove` bump that revision, so any structural change invalidates the cached indexes while pure text edits do not. **Mutate a list only through those two methods** — a direct `node.next = …` would leave a stale index behind.
+
+### Viewport virtualization (`src/block/scrollPage/virtualizer.ts`)
+
+With the `virtualize` option on (the default), only the top-level blocks near the visible band keep their DOM; the others are replaced by **exact-height placeholders** (the block tree itself stays complete, so paths, undo and queryBlock keep working). The sweep runs on scroll/resize **and once right after a (re-)mount** — the latter matters: a sweep asked for before the container has a layout measures every height as 0 and detaches nothing, which would leave the whole document in the DOM until the user's first scroll. The post-layout sweep runs in an animation frame (before that frame is painted) and pins the caret's block so the sweep cannot take the visible caret with it.
+
+Concrete blocks live under `src/block/{commonMark,gfm,extra,content}` and **must be registered** in `src/block/index.ts::registerBlocks()`, which `Editor.init()` calls before constructing the root `ScrollPage`. `ScrollPage` (in `src/block/scrollPage/index.ts`) keeps a static `registeredBlocks` map; lookups go through `ScrollPage.loadBlock(blockName).create(muya, state)`. **Add a new block type → register it here, otherwise `loadBlock` will warn and return undefined.**
+
+`block/mixins/{containerQueryBlock,leafQueryBlock}.ts` are constructor mixins applied to block classes for `queryBlock`/path resolution (the ROADMAP notes this was a deliberate switch away from property mixins).
+
+### State and markdown round-trip (`src/state/`)
+
+- `JSONState` (`state/index.ts`) is the source-of-truth document. It exposes `ot-json1` `invert`/`compose`/`transform` statics — the architecture is set up for OT-based collaborative editing even if no transport is wired in.
+- `markdownToState.ts` parses Markdown (via `marked`) into the state tree; `stateToMarkdown.ts` serializes back; `markdownToHtml.ts` and `htmlToMarkdown.ts` (using `turndown` + `joplin-turndown-plugin-gfm`) bridge HTML. `MarkdownToHtml` is re-exported from the public API.
+- Inline text edits are encoded as `ot-text-unicode` ops nested inside the json1 ops (see the `d.es` branch in `Editor.updateContents`).
+- **Reference link/image definitions** (`[ref]: url "title"`) are NOT a first-class block type in state. `markdownToState`'s `case 'def'` re-emits the raw definition line back into a `paragraph` state node so it round-trips losslessly through the markdown serializer. `InlineRenderer.collectReferenceDefinitions()` runs over the live block tree on every render pass to populate a labels Map that the lexer consults when expanding `[text][ref]` and `![alt][ref]`. `ILinkReferenceDefinitionState` exists as a deprecated stub for compatibility — do not introduce new code paths that produce it.
+- **TOC** is derived on-demand via `getTOC(muya)` (`state/getTOC.ts`); the public method is `muya.getTOC()` (`src/muya.ts`). Slugs follow the colamd-compatible regex carried over in commit `9cb2cbe8`.
+
+### Inline rendering and DOM
+
+`src/inlineRenderer/` tokenizes inline content with a custom `lexer`/`rules` pipeline and renders to a virtual DOM via `snabbdom` (and `snabbdom-to-html` for serialization). KaTeX, Prism, Mermaid, Vega/Vega-Lite, and PlantUML are integrated for math, code highlighting, and diagrams.
+
+### UI layer (`src/ui/`)
+
+Each subfolder is a floating tool/menu (inline format toolbar, image tools, paragraph front button, table tools, emoji selector, etc.) extending `baseFloat` or `baseScrollFloat` and positioned with `@floating-ui/dom`. They're imported and re-exported from `src/index.ts` and registered by consumers via `Muya.use(...)`. `Ui` (`src/ui/ui.ts`) is the registry the editor talks to.
+
+### Public API surface
+
+`src/index.ts` is the published entrypoint. The `exports` map in `package.json` points `.` at `./src/index.ts` during development and `./lib/es/index.js` after publish — keep this file the single export hub.
+
+### Appearance contract (typography)
+
+muya renders its own content's typography from two equivalent inputs — pass
+options, or override the CSS custom properties directly (pure-CSS theming).
+The variables are set on the editor root (`.mu-editor`) and consumed by the
+bundled stylesheets; each has a default baked into the CSS, so passing nothing
+renders the standalone defaults.
+
+| Option (`IMuyaOptions`) | CSS variable | Default | Applies to |
+|---|---|---|---|
+| `fontSize` (number, px) | `--mu-font-size` | `16px` | `.mu-editor` base text |
+| `lineHeight` (number) | `--mu-line-height` | `1.6` | `.mu-editor` base text |
+| `editorFontFamily` (string) | `--mu-font-family` | Open Sans stack | `.mu-editor` base text |
+| `codeFontSize` (number, px) | `--mu-code-font-size` | `90%` | `.mu-code-block` only |
+| `codeFontFamily` (string) | `--mu-code-font-family` | DejaVu Sans Mono stack | `.mu-code-block` only |
+| `wrapCodeBlocks` (boolean) | — (`.mu-code-wrap` root class) | off (`pre`) | code-block line wrapping |
+
+Inline code (`code.mu-inline-rule`) is deliberately NOT driven by these — it
+keeps its relative `0.8em` / mono sizing. Editor column width
+(`--editor-area-width`) and the colour palette (`--editor-color-*`) are
+separate, pre-existing contracts owned by the host. All runtime changes go
+through `muya.setOptions({...})`.
+
+## Conventions enforced by tooling
+
+- **ESLint** (`eslint.config.mjs`, antfu base) adds:
+    - `complexity` ≤ 20 and `max-lines-per-function` ≤ 200 (warnings) for non-test TS.
+    - Interface names **must** start with `I[A-Z0-9]` (e.g. `IMuyaOptions`, `IPlugin`). The naming-convention rule will flag interfaces that don't.
+    - Private class members **must** be prefixed with `_` (e.g. `_uiPlugins`, `_activeContentBlock`).
+    - Style: 4-space indent, semicolons required, React rules disabled, Markdown linting disabled.
+    - Bans `value as unknown as X` double-casts outside audited boundary helpers — use type guards or named helpers instead.
+- **Madge** circular-dep check (`pnpm -C packages/muya check-circular`) runs in CI — adding a circular import will fail the build.
+- Test files (`*.test.ts`, `*.spec.ts`) and `vite.config.ts` are excluded from the strict TS lint rules above.
+
+Upstream muya had Conventional Commits + husky + lint-staged + release-it wired up. None of that wiring was migrated into **this package**: `packages/muya` has no hooks, commit linting or release tooling of its own, colamd uses neither commitlint nor release-it, and `@muyajs/core` is not published from this repo. What colamd does have sits at the monorepo root — `.husky/pre-commit` runs lint-staged (`prettier --write`, then `eslint --fix` for the `.ts`/`.vue` globs) — but it formats or lints nothing in this package: those globs only cover `packages/desktop/{src,test}/**`, and the bare `*.{json,md,yaml}` glob, though it matches at any depth, is neutralized here by `.prettierignore` (`packages/muya/`). Run `pnpm -C packages/muya lint` yourself; no commit hook runs it for you. Commit style follows colamd's root contributing guide.
+
+## Build pipeline notes
+
+- **`vite-plugin-dts@5`** (transitive via `unplugin-dts`) uses `outDirs` (plural), not `outDir`. `vite.config.ts` relies on this to emit declarations into `lib/types/`, which is the path `package.json`'s `publishConfig.exports[*].types` points to. If you ever see `lib/index.d.ts` appearing directly under `lib/`, the option name has regressed.
+- `@laynezh/vite-plugin-lib-assets` routes `*.png` to `lib/assets/icons/` and font files to `lib/assets/fonts/`.
