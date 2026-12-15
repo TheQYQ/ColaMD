@@ -182,3 +182,21 @@ describe('muya.getTOC()', () => {
         expect(toc[0].lvl).toBe(2);
     });
 });
+
+describe('muya.getTocBlockElement()', () => {
+    // The host resolves a sidebar TOC click to a heading element. Doing that by
+    // materializing the whole document is what this API exists to avoid: the
+    // slug resolves to its block in the live tree, and only that block mounts.
+    it('resolves the heading element for a TOC slug', () => {
+        const muya = bootMuya('# Alpha\n\nfiller\n\n## Beta');
+        const toc = muya.getTOC();
+        const element = muya.getTocBlockElement(toc[1].slug as string);
+        expect(element?.tagName.toLowerCase()).toBe('h2');
+        expect(element?.textContent).toContain('Beta');
+    });
+
+    it('returns null for an unknown slug', () => {
+        const muya = bootMuya('# Alpha');
+        expect(muya.getTocBlockElement('missing')).toBeNull();
+    });
+});

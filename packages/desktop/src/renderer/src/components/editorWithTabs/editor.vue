@@ -936,6 +936,17 @@ const scrollToHeader = (slug: unknown) => {
   // an early entry while scrolled deep jumped to a nearby mounted heading
   // instead of the target. Index mapping is only valid when the rendered count
   // matches the TOC length, so materialize the whole document first otherwise.
+  // SB (PERF-04): resolve the heading block straight from the TOC slug and
+  // mount only that block. Materializing the whole document just to map the
+  // slug by DOM order costs one placeholder swap per block (1.45s measured on
+  // 1MB), and the settling sweep pays it again to re-detach.
+  const element = typeof slug === 'string' ? editor.value.getTocBlockElement(slug) : null
+  if (element) {
+    scrollElementIntoView(element)
+    return
+  }
+  // Fallback: slug not in the live tree (stale TOC) - materialize and map by
+  // document order as before.
   if (countTopLevelHeadings(container) !== editorStore.listToc.length) {
     materializeDocument()
   }
@@ -1312,7 +1323,15 @@ const handleFileChange = (payload: unknown) => {
       // document is unchanged this is a no-op (returns false) and the existing
       // history/content already match — either way the caret still needs
       // remapping below.
-      editor.value.replaceContent(newMarkdown, preSourceModeSelection)
+      //
+      // The source buffer started from the engine's own markdown and CM5 keeps
+      // it verbatim, so an unedited round-trip is normally byte-identical (a
+      // trailing-newline difference can survive, hence the strict compare).
+      // Compare the strings first: replaceContent parses the whole document
+      // just to discover nothing changed (~2.3s at 1MB, see perf-baseline R3①).
+      if (newMarkdown !== editor.value.getMarkdown()) {
+        editor.value.replaceContent(newMarkdown, preSourceModeSelection)
+      }
       preSourceModeSelection = null
       // M1.2b: the source-mode content is the new baseline (any WYSIWYG
       // keystrokes were committed by the source-mode watch before entry).

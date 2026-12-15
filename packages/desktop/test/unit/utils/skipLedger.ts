@@ -118,6 +118,12 @@ export const conditionalExemptions: ConditionalExemption[] = [
     condition: "COLAMD_PERF_BENCH !== '1'",
     reason:
       'opt-in performance benchmark (§8 evidence of the 2026-11-01 GUI review, conclusions in PROJECT_GUIDE §14.2): it types into 100KB/500KB/1MB documents and builds a ~2MB wrapped fixture, adding about 1.5 min to every e2e run for numbers that only change when the typing pipeline does. Gated by an explicit env var by design — run it with COLAMD_PERF_BENCH=1, see packages/muya/docs/perf-baseline.md'
+  },
+  {
+    files: ['packages/desktop/test/e2e/perf-matrix.bench.spec.ts'],
+    condition: "COLAMD_PERF_MATRIX !== '1'",
+    reason:
+      'opt-in app-level performance matrix (Step 0 of the Rust plan; numbers in packages/muya/docs/perf-baseline.md): it opens 10KB/100KB/1MB documents in a real Electron window and on the 1MB tier types into a document whose per-key cost currently exceeds the batch timeout, adding ~6 min to every e2e run for measurement that is not a regression gate. Gated by an explicit env var by design — run it with COLAMD_PERF_MATRIX=1'
   }
 ]
 

@@ -8,6 +8,8 @@
 // BLOCK-level marked extension, so it must claim the chunk before marked's
 // paragraph tokenizer swallows the `: def` lines into the term paragraph.
 
+import { cachedStart } from './startCache';
+
 interface IDefItem {
     term: string;
     definitions: string[];
@@ -74,11 +76,11 @@ export default function () {
             {
                 name: 'def-list',
                 level: 'block' as const,
-                start(src: string) {
+                start: cachedStart((src: string) => {
                     // A candidate is a line whose NEXT line starts with `: `.
                     const match = /^[^\n]+\n {0,3}:[ \t]/m.exec(src);
                     return match ? match.index : undefined;
-                },
+                }),
                 tokenizer(src: string): IDefListToken | undefined {
                     const scanned = scanDefList(src);
                     if (!scanned)

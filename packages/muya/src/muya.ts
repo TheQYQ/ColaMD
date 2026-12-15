@@ -26,8 +26,11 @@ import {
     injectSentinels,
     injectStateSentinels,
     locateSentinelOffsets,
-    resolveSentinelCursor,
+    resolveSentinelCursorFromState,
+    resolveSentinelCursorInBlocks,
 } from './selection/offsetCursor';
+import { findTocBlock } from './state/getTOC';
+import ExportMarkdown from './state/stateToMarkdown';
 import { isAnyListState, isAtxHeadingState, isCodeBlockState } from './state/types';
 import { Ui } from './ui/ui';
 import { deepClone } from './utils';
@@ -240,6 +243,23 @@ export class Muya {
 
     getTOC(): ITocItem[] {
         return this.editor.jsonState.getTOC();
+    }
+
+    /**
+     * Resolve a TOC slug to its heading element, mounting only that block.
+     *
+     * The TOC slug is a stable per-block id that is not stamped onto the DOM,
+     * so hosts otherwise have to materialize the whole document to map the
+     * slug by document order (the DOM heading list is a sparse subset while
+     * virtualization is active). The block is pinned in the virtual window
+     * until the next user scroll, so the caller can measure it right away.
+     */
+    getTocBlockElement(slug: string): HTMLElement | null {
+        const block = findTocBlock(this, slug);
+        if (!block)
+            return null;
+        this.editor.scrollPage?.mountFor(block);
+        return (block.domNode as HTMLElement | null) ?? null;
     }
 
     undo() {
@@ -1137,14 +1157,30 @@ export class Muya {
         if (sentinelMarkdown == null)
             return false;
 
-        // Preserve the undo history across the internal setContent rebuild
-        // (setContent clears it) so this stays a caret-only operation.
-        const savedHistory = this.getHistory();
+        // Resolve the sentinels against a parsed state instead of rebuilding
+        // the live tree twice (sentinel markdown, then clean markdown) and
+        // saving/restoring the undo history around it: at 1MB each setContent
+        // costs a full markdown parse (~1s), and the caret remap does not
+        // need the DOM at all. The state's json paths are the same ones
+        // Content.path produces, so setCursor resolves them against the
+        // untouched live tree.
+        //
+        // Fast path first: serialize one top-level block at a time and parse
+        // only the block carrying each sentinel. The full parse is the
+        // fallback when a fragment does not round-trip.
+        const blocks: TState[] = [];
+        scrollPage.children.forEach(child => blocks.push((child as Parent).getState()));
 
-        this.editor.setContent(sentinelMarkdown);
-        const cursor = resolveSentinelCursor(this.editor.scrollPage!);
-        this.editor.setContent(cleanMarkdown);
-        this.setHistory(savedHistory);
+        const fastCursor = resolveSentinelCursorInBlocks(
+            sentinelMarkdown,
+            cleanMarkdown,
+            blocks,
+            markdown => this.editor.jsonState.markdownToState(markdown),
+            states => new ExportMarkdown().generate(states),
+        );
+        const cursor = fastCursor ?? resolveSentinelCursorFromState(
+            this.editor.jsonState.markdownToState(sentinelMarkdown),
+        );
 
         if (!cursor)
             return false;

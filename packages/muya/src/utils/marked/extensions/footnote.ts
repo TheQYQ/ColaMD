@@ -1,4 +1,5 @@
 import type { Lexer, MarkedExtension, Tokens } from 'marked';
+import { cachedStart } from './startCache';
 
 // marked's `tokenizer`/`renderer` hooks are bound to a context object that
 // exposes the active `lexer` (for nested block tokenisation) and `parser`
@@ -35,7 +36,7 @@ export default function footnoteExtension(): MarkedExtension {
             {
                 name: 'footnote',
                 level: 'block',
-                start(src: string) {
+                start: cachedStart((src: string) => {
                     // Marked calls start() with `src.slice(1)` to look for the
                     // earliest position the paragraph should terminate at.
                     // Only signal a match when `[^id]:` follows an actual
@@ -44,7 +45,7 @@ export default function footnoteExtension(): MarkedExtension {
                     // at inline footnote references like `Lorem [^1] ipsum`.
                     const m = /\n\[\^[^^[\]\s]+(?<!\\)\]:/.exec(src);
                     return m ? m.index + 1 : undefined;
-                },
+                }),
                 tokenizer(src: string): IFootnoteToken | undefined {
                     const match = BLOCK_RULE.exec(src);
                     if (!match)

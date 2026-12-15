@@ -230,38 +230,7 @@ export class ScrollPage extends Parent {
         // block and re-creates only the changed ones. All tree/DOM
         // mutations run with 'api' source — this path must never dispatch
         // history operations.
-        const oldChildren: Parent[] = [];
-        this.children.forEach(child => oldChildren.push(child as Parent));
-
-        const keepCount = Math.min(oldChildren.length, state.length);
-
-        // Truncate the surplus tail first: removals from the end keep the
-        // linked-list positions of the survivors valid for the loop below.
-        for (let i = oldChildren.length - 1; i >= keepCount; i--)
-            this.removeChild(oldChildren[i], 'api');
-
-        for (let i = 0; i < keepCount; i++) {
-            const old = oldChildren[i];
-            const item = state[i];
-            const detached = this._virtualizer?.isDetached(old) ?? false;
-            if (
-                !detached
-                && old.blockName === item.name
-                && JSON.stringify(old.getState()) === JSON.stringify(item)
-            ) {
-                continue;
-            }
-
-            // A detached block's real domNode is out of the container —
-            // replaceWith anchors on it and would throw. Re-attach first; the
-            // sweep at the end re-detaches it if it stays outside the window.
-            this._virtualizer?.mount(old);
-            old.replaceWith(ScrollPage.loadBlock(item.name).create(muya, item), 'api');
-        }
-
-        for (let i = keepCount; i < state.length; i++) {
-            this.insertBefore(ScrollPage.loadBlock(state[i].name).create(muya, state[i]), null, 'api');
-        }
+        this._reconcileBlocks(state);
 
         this._virtualizer?.requestSweep(true);
 
@@ -282,6 +251,75 @@ export class ScrollPage extends Parent {
             const affected = new Set([...previous.keys(), ...labels.keys()]);
             for (const label of affected) this.updateRefLinkAndImage(label);
             this._labelsSnapshot = labelsSnapshot;
+        }
+    }
+
+    /**
+     * Reconcile the mounted top-level blocks against `state` (keyed path of
+     * `updateState`, split out to keep that method's complexity in bounds).
+     *
+     * The common prefix/suffix is trimmed before comparing: a single edit
+     * shifts every following top-level index, and an index-wise compare reads
+     * each shifted block as "changed" and re-creates its DOM (a one-paragraph
+     * insertion at 10% of a 1MB doc produced ~13k replacements and 65s in the
+     * source-handoff bench). Only the differing middle is reconciled.
+     */
+    private _reconcileBlocks(state: TState[]) {
+        const { muya } = this;
+        const oldChildren: Parent[] = [];
+        this.children.forEach(child => oldChildren.push(child as Parent));
+
+        // Serialize each side ONCE: the compare below is then a plain string
+        // compare, and the same keys feed the common-affix trimming.
+        const oldKeys = oldChildren.map(child => JSON.stringify(child.getState()));
+        const newKeys = state.map(item => JSON.stringify(item));
+
+        let start = 0;
+        const maxStart = Math.min(oldChildren.length, state.length);
+        while (start < maxStart && oldKeys[start] === newKeys[start]) start++;
+
+        let oldEnd = oldChildren.length;
+        let newEnd = state.length;
+        while (
+            oldEnd > start
+            && newEnd > start
+            && oldKeys[oldEnd - 1] === newKeys[newEnd - 1]
+        ) {
+            oldEnd--;
+            newEnd--;
+        }
+
+        const pairCount = Math.min(oldEnd - start, newEnd - start);
+        // First unchanged suffix block, captured before the middle mutates:
+        // new middle blocks are inserted in front of it to keep their order.
+        const refNode = oldEnd < oldChildren.length ? oldChildren[oldEnd] : null;
+
+        // Remove the surplus old middle tail first: removals from the end
+        // keep the linked-list positions of the survivors valid.
+        for (let i = oldEnd - 1; i >= start + pairCount; i--)
+            this.removeChild(oldChildren[i], 'api');
+
+        for (let i = 0; i < pairCount; i++) {
+            const old = oldChildren[start + i];
+            const item = state[start + i];
+            if (oldKeys[start + i] === newKeys[start + i])
+                continue;
+
+            // A detached block's real domNode is out of the container —
+            // replaceWith anchors on it and would throw. Re-attach first; the
+            // sweep re-detaches it if it stays outside the window.
+            this._virtualizer?.mount(old);
+            old.replaceWith(ScrollPage.loadBlock(item.name).create(muya, item), 'api');
+        }
+
+        // The insertion anchor must be mounted: `insertBefore` anchors on its
+        // domNode, and a virtualized-away suffix block has no DOM in the
+        // container. Repeated insertions in front of the same anchor keep
+        // their order (A, then B → A B anchor).
+        if (refNode && this._virtualizer?.isDetached(refNode))
+            this._virtualizer.mount(refNode);
+        for (let i = start + pairCount; i < newEnd; i++) {
+            this.insertBefore(ScrollPage.loadBlock(state[i].name).create(muya, state[i]), refNode, 'api');
         }
     }
 

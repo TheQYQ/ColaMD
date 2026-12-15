@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import type Content from '../block/base/content';
+import type Parent from '../block/base/parent';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Muya } from '../muya';
 
@@ -167,6 +168,32 @@ describe('muya replaceContent — single undo boundary', () => {
         expect(muya.replaceContent('same\n')).toBe(false);
         expect(undoDepth(muya)).toBe(depth);
         expect(muya.getMarkdown().trim()).toBe('same');
+    });
+
+    it('keeps the shifted tail blocks alive on a middle insertion', async () => {
+        // Regression: comparing top-level blocks by index turned one inserted
+        // block into a replacement for every shifted block after it (~13k at
+        // 1MB, 65s). The reconcile trims the common prefix/suffix first, so the
+        // trailing blocks keep their identity (and their DOM).
+        const muya = bootMuya('A\n\nB\n\nC\n\nD\n');
+        await vi.waitFor(() => expect(muya.getMarkdown().trim()).toBe('A\n\nB\n\nC\n\nD'));
+        placeCursorOnFirstBlock(muya);
+
+        const scrollPage = muya.editor.scrollPage!;
+        const before: Parent[] = [];
+        scrollPage.children.forEach(child => before.push(child as Parent));
+        expect(before.length).toBe(4);
+        const lastDom = before[3]!.domNode;
+
+        muya.replaceContent('A\n\nB\n\nNEW\n\nC\n\nD\n');
+
+        const after: Parent[] = [];
+        scrollPage.children.forEach(child => after.push(child as Parent));
+        expect(after.length).toBe(5);
+        // C and D were only shifted, not re-created.
+        expect(after[3]).toBe(before[2]);
+        expect(after[4]).toBe(before[3]);
+        expect(after[4]!.domNode).toBe(lastDom);
     });
 
     it('remains lossless across repeated undo/redo toggles (remove-heavy op)', async () => {
