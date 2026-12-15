@@ -70,5 +70,10 @@
     "tsx": "^4.22.4",
     "typescript-eslint": "^8.61.1",
     "vue-eslint-parser": "^10.4.1"
+  },
+  "allowScripts": {
+    "file:.pnpm/esbuild@0.28.1/node_modules/esbuild": true,
+    "file:../../esbuild@0.25.12/node_modules/esbuild": true,
+    "file:../../esbuild@0.28.1/node_modules/esbuild": true
   }
 }
