@@ -573,3 +573,89 @@ Profile（临时 spec，复刻矩阵序列：先 30 步滚动，再点最后一�
 结果：wall 1,998ms、profile 2,136ms；self time 前几位是 `replaceWith` 644.5ms、`getBoundingClientRect` 382.4ms、(program) 160.7ms、`tokenizerFac` 62.3ms、`tryChunks` 52.7ms、`scrollToCords` 40.8ms、`verticalMargins` 37.5ms；markdown 解析相关函数合计 **7.8ms（0.4%）**。
 
 结论：切标签恢复的是引擎状态（buffer），不会重新解析 markdown。**Rust 解析器在切标签上没有份额**；这条路径的 2s 花在 DOM replaceWith 与布局读取上，正是 Rust 拿不走的部分。
+
+## G1 后复测与 Rust 判定（2026-12-15 · 分支 `perf/g1-hot-paths`）
+
+> 空机复测（无并行任务），Node v26.13.1 驱动 Playwright，Electron 42.10.1，无障碍为出厂默认（R1 之后按需开启）。G1 的四个提交（`77246c0` reconcile、`b35d807` sentinel/TOC、`24d7a3a` marked start() 缓存、`5f33304` 虚拟化带尾截断）已合入本分支。完整评估见 **`docs/PERF_PROFILE_RUST_REWRITE.md`**。
+
+### 引擎微基准（`pnpm -C packages/muya test:perf`，p50 ms）
+
+| 操作 | 100KB | 500KB | 1MB | 对照 1MB 记录值 |
+| --- | ---: | ---: | ---: | ---: |
+| setContent | 5.7 | 20.4 | 31.0 | 28.8 |
+| getState | 1.8 | 7.9 | 18.0 | 12.2 |
+| getMarkdown | 3.3 | 13.9 | 28.0 | 22.5 |
+| getTOC | 2.5 | 12.1 | 28.2 | 24.9 |
+| **edit+flush** | 0.3 | 0.8 | **1.4** | 1.7 |
+| updateState | 4.8 | 17.8 | 40.5 | 34.9 |
+| updateState（单块变更） | 4.2 | 18.4 | 34.9 | 33.6 |
+| DOM 节点数 | 13,252 | 65,551 | 129,752 | 129,752 |
+
+`edit+flush` 已与文档体积脱钩（0.3 / 0.8 / 1.4ms）——**引擎击键管线不再是瓶颈**；`getState`/`getMarkdown`/`getTOC` 仍随体积线性，但都不在每击键路径上。
+
+### 应用级矩阵（`perf-matrix.bench.spec.ts`，`forceAccessibility: false`）
+
+| 路径 | 10KB | 100KB | 1MB | G1 前记录值（1MB） |
+| --- | ---: | ---: | ---: | ---: |
+| startup（空文档） | 1,478ms | — | — | 1,458ms |
+| open | 1,486 | 1,424 | **2,312ms** | 4,938ms |
+| WYSIWYG 击键 p50 | 8.60 | 9.88 | **51.05ms/键** | 52.27ms/键 |
+| 滚动（rAF） | 308.6fps | 192.3fps | 79.9fps | 83.4fps |
+| 目录跳转 | 63ms | 31ms | **95ms** | 1,947ms |
+| 进入/退出源码模式 | 107 / 21ms | 100 / 45ms | **178 / 166ms** | 484 / 526ms |
+| 保存 | 115 | 116 | 138ms | 141ms |
+| 打开后 RSS | 461MB | 503MB | **711MB** | 887MB |
+
+⚠️ 同一台机器上、**有 3 个并行任务在跑**时同一脚本给出 1MB 击键 139.5ms/键、滚动 23.4fps——并行任务会污染读数，比较务必同机同负载。
+
+### 函数级 profile（CDP Profiler 200µs，本轮新测）
+
+- **打开 1MB**（wall 2,743ms，profile 2,830.9ms）：`getBoundingClientRect` **836.61ms（29.6%）**、`(idle)` 785.36ms、`(program)` 132.48ms、`patch` 70.09ms、`tokenizerFac` 67.02ms、`tryChunks` 56.45ms、`replaceWith` 30.95ms、`deepClone$1` 26.84ms。→ **单项第一是布局测量**。
+- **击键 20 键**（wall 811ms，profile 868.7ms）：`(idle)` 438.50ms、`(program)` 191.40ms、**`offset` 79.54ms**、**`iterator` 48.34ms**、`hashContent` 18.66ms、`(garbage collector)` 11.22ms、`wordCount` 5.78ms。→ `offset` + `iterator` = **127.9ms，占非 idle 部分的 30%**。
+
+`offset`/`iterator` 即 `linkedList.offset` → `[...this.iterator()].indexOf(node)`（`src/block/base/linkedList/linkedList.ts:65-67`）：每击键 3 次（`content.ts:370` setter 1 次 + `content.ts:585-586` setCursor 2 次），1MB 文档下即 3 次 14,000 元素数组物化 + 线性扫描。
+
+### Rust 判定（G0 门禁的"重新测量后再判定"这一步）
+
+| 候选 | 实测份额 | 判定 |
+| --- | --- | --- |
+| Markdown 解析（WASM/原生） | `setContent` 31ms = 打开的 1.3% | 不达标；且五个扩展 + lookbehind 正则的一致性风险最高 |
+| state→markdown 序列化 | `getMarkdown` 28ms；停顿层 4 次全文遍历 | 不达标（不在用户可感关键路径） |
+| TOC 提取 | 28.2ms | 不达标 |
+| 击键 O(N)（`offset`/`path`/`visibleLength`） | **击键非 idle 部分的 30%** | **Rust 不适用**：正解是 O(1) 索引 + 缓存 `Intl.Segmenter`（TS 改动） |
+| 撤销栈 `structuredClone` | 每击键整栈 | Rust 无效（平台 API 语义）；正解是脏标记 + 按需取 |
+| versionHistory（主进程原生模块，有真线程） | **已实测**：保存 26ms → **424ms**（50 份快照、49.5MB 历史文件）；主进程 profile = 读 309ms + 写 214ms + **parse 仅 25.4ms（4.9%）** | **不达标**（门槛内唯一"像 Rust"的候选，实测后出局）；serde_json 快 5× 也只省 4.7%。正解是改存储形状（每快照一文件 / append-only），TS 改动拿 ≈100% |
+| ripgrep stdout 解析 | 主进程 5ms/次 | 不达标（rg 本身已是 Rust） |
+| 偏好存储 | 12 次读 / 2ms | 不达标（R4 已修） |
+
+**结论：G2 的 Rust spike 维持不启动。** 三条硬约束决定了这个结果：
+
+1. 渲染端 `contextIsolation: true` + `sandbox: true` + `nodeIntegration: false`（`packages/desktop/src/main/config.ts:11-26`）→ Rust 只能是 WASM；
+2. 生产态 `file://` 加载（`main/windows/base.ts:124`）→ 无跨源隔离 → **无 SharedArrayBuffer → WASM 无线程**，Rust 的并行性优势在渲染端归零；CSP `script-src 'self'`（`renderer/index.html:8-10`）下 `blob:` worker 被禁、同源 module worker 在不透明源下不可靠（仓库自己的正则探针就是 `try/catch` + 降级，`renderer/src/components/search/searchRegexProbe.ts:39-49`）；
+3. 主进程虽可上原生模块（有 `ced`/`native-keymap` 先例），但要把 14,000 块的 state 树跨进程搬过去——那正是 M1.2/M1.2b 消除的成本。
+
+剩余 Top-5 的成分是 Chromium 的 layout/style（打开路径 722ms layout + 180ms style）与 DOM 重建（切标签 script 822ms 里 markdown 解析仅占 0.4%）——**没有一条是"换语言能赢"的**。下一批应做 TS/架构修复：`LinkedList.offset` O(1) 化、`Intl.Segmenter` 实例缓存、`getHistory` 按需取、打开路径视口优先首挂。
+
+### 已实施：versionHistory 改存储形状（2026-12-15，桌面侧）
+
+上一节把 versionHistory 列为 Rust 候选，本轮先把它测了、改了，结论已定。
+
+**改前**（实测，`node vh-cost.js`，1MB 文档、连续保存 50 次）：每次保存把全部快照读回来、解析、去重、再原子写回——保存墙钟随快照数线性劣化，**save#1 = 26ms → save#50 = 424ms**，主进程同步阻塞 406ms/次（49.5MB 文件）。主进程 profile 分解：**读 309ms + 写 214ms，而 `JSON.parse` 只占 25.4ms（4.9%）**——所以 serde_json 即便快 5× 也只省 4.7%，不达门槛。
+
+**改法**（`packages/desktop/src/main/versionHistory/index.ts`）：每文档一个目录——`{userData}/versionHistory/{sha1(path)}/index.json` 只放元数据与正文 sha1，每份快照一个 `{file}.md` 存正文。保存变成"写一份正文 + 更新小索引"，列表面板只读索引。**IPC 契约与载荷一字未改**；旧版单文件 `{sha1(path)}.json` 首次访问自动迁移。
+
+| 50 份快照时的一次保存 | 改前 | 改后 | 变化 |
+| --- | ---: | ---: | ---: |
+| 保存墙钟 | 424ms | **27ms** | **−94%** |
+| 主进程 CPU | 406ms | **0–31ms** | −93% |
+| 边际成本（每多一份快照） | ≈8ms | **≈0ms** | 不再随历史增长 |
+| 列表面板 | 读 49.5MB | 读 ~10KB 索引 | −99.98% |
+| 磁盘占用 | 49.5MB（1 文件） | 51.0MB（51 文件） | 数据量不变 |
+
+正确性与门禁（本机实测，2026-12-15）：
+
+- `version-history.spec.ts` 扩到 **20 例**（新增"索引与正文分离""保存不重写旧正文""不读正文也能列""旧版单文件迁移""损坏的旧文件按空历史处理""迁移被截断时可重跑"）；`history-clear-identity` / `history-preview-stale` / `version-restore-flow` / `flush-before-save` 20 例与 `version-history-panel.spec.ts` e2e 全绿。
+- `pnpm test:unit`：**150 文件 / 1426 通过 + 1 跳过**（基线 1421 → **+5**，全是本批新增用例）。
+- `pnpm test:e2e`：**308 通过 / 16 跳过 / 0 失败**；16 个跳过全是环境条件性（pandoc CLI 未装 4 条、opt-in 基准 8 条、其余 4 条登记在 `skipLedger`）。
+- `pnpm --filter colamd typecheck` 0；`pnpm knip` 与 `pnpm knip:full` 均 0；`pnpm build` 0。
+- 仓库根 `pnpm lint`：**86 warnings（与基线一致，本批零新增）+ 58 errors**——58 条 error **全部**来自仓库根两个外来未跟踪文件 `.tmp-contents-probe.mjs`（38）与 `.tmp-check-trust.mjs`（20），系另一会话于 20:36 留下的探针文件，与本批无关；本批触及的文件单独 lint 为 **0 error / 0 warning**。
