@@ -1,12 +1,29 @@
 import type { Nullable } from '../../../types';
 import type { ILinkedNode } from './linkedNode';
 
+/**
+ * Every list gets a process-unique id. A node caches its position together
+ * with the id of the list it was measured in, so a node that moves to another
+ * list can never hit a stale cache entry.
+ */
+let listIdCounter = 0;
+
 export class LinkedList<T extends ILinkedNode> {
     head: Nullable<T> = null;
 
     tail: Nullable<T> = null;
 
     length: number = 0;
+
+    /** Unique id of this list — part of the node index cache key. */
+    private readonly _id: number = ++listIdCounter;
+
+    /**
+     * Bumped on every structural change. A cached node index is valid exactly
+     * while the revision it was measured under still holds, which is what makes
+     * `offset` O(1) on the read side without paying for re-indexing on writes.
+     */
+    private _revision: number = 0;
 
     * iterator(curNode = this.head, length = this.length) {
         let count = 0;
@@ -60,14 +77,43 @@ export class LinkedList<T extends ILinkedNode> {
             this.head = this.tail = node;
         }
         this.length += 1;
+        this._revision += 1;
     }
 
+    /**
+     * Position of `node` among its siblings, or -1 when it is not in this list.
+     *
+     * The position is cached on the node: every keystroke asks for it (the
+     * `path` getter of the edited block and of the caret), and the previous
+     * implementation materialised the whole sibling list into an array for
+     * every one of those calls. The cache is keyed by this list's id and
+     * revision, so it survives text edits but never a structural change.
+     */
     offset(node: T) {
-        return [...this.iterator()].indexOf(node);
+        if (
+            node.linkedIndex >= 0
+            && node.linkedListId === this._id
+            && node.linkedRevision === this._revision
+        ) {
+            return node.linkedIndex;
+        }
+
+        let index = 0;
+        for (const cur of this.iterator()) {
+            if (cur === node) {
+                node.linkedIndex = index;
+                node.linkedListId = this._id;
+                node.linkedRevision = this._revision;
+                return index;
+            }
+            index += 1;
+        }
+
+        return -1;
     }
 
     remove(node: T) {
-    // If linkedList does not contain this node, just return
+        // If linkedList does not contain this node, just return
         if (!this.contains(node))
             return;
         if (node.prev)
@@ -83,16 +129,27 @@ export class LinkedList<T extends ILinkedNode> {
             this.tail = node.prev as T;
 
         this.length -= 1;
+        this._revision += 1;
     }
 
     find(index: number) {
         if (index < 0 || index >= this.length)
             return null;
 
-        return [...this.iterator()][index];
+        let i = 0;
+        for (const node of this.iterator()) {
+            if (i === index)
+                return node;
+            i += 1;
+        }
+
+        return null;
     }
 
     forEach(callback: (cur: T, i: number) => void) {
+        // Snapshot first: callers may mutate the list while iterating (the
+        // `reduce` case below does), and a lazy walk would then follow the
+        // mutated pointers.
         return [...this.iterator()].forEach(callback);
     }
 
@@ -109,9 +166,14 @@ export class LinkedList<T extends ILinkedNode> {
     }
 
     map<M>(callback: (cur: T, i: number) => M): M[] {
-        return this.reduce((acc: M[], node: T, i: number) => {
-            return [...acc, callback(node, i)];
-        }, []);
+        // Snapshot + push: the old `[...acc, ...]` spread was quadratic in the
+        // number of children.
+        const result: M[] = [];
+
+        for (const node of [...this.iterator()])
+            result.push(callback(node, result.length));
+
+        return result;
     }
 
     reduce<M>(callback: (memo: M, cur: T, i: number) => M, memo: M): M {

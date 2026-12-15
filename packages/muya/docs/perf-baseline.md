@@ -659,3 +659,118 @@ Profile（临时 spec，复刻矩阵序列：先 30 步滚动，再点最后一�
 - `pnpm test:e2e`：**308 通过 / 16 跳过 / 0 失败**；16 个跳过全是环境条件性（pandoc CLI 未装 4 条、opt-in 基准 8 条、其余 4 条登记在 `skipLedger`）。
 - `pnpm --filter colamd typecheck` 0；`pnpm knip` 与 `pnpm knip:full` 均 0；`pnpm build` 0。
 - 仓库根 `pnpm lint`：**86 warnings（与基线一致，本批零新增）+ 58 errors**——58 条 error **全部**来自仓库根两个外来未跟踪文件 `.tmp-contents-probe.mjs`（38）与 `.tmp-check-trust.mjs`（20），系另一会话于 20:36 留下的探针文件，与本批无关；本批触及的文件单独 lint 为 **0 error / 0 warning**。
+
+### R2 实测：击键管线去 O(文档) · 链表 offset O(1) + Segmenter 缓存（2026-12-15，引擎侧）
+
+上一轮把"击键 O(N)"定位到两处：`LinkedList.offset()`（每次把整条兄弟链表物化成数组再 `indexOf`）与 `visibleLength`（每次新建 `Intl.Segmenter` 并物化分段数组）。本批改这两处，第三项（`getHistory()`）**实测后决定不做**（见下）。
+
+实现：
+
+- `src/block/base/linkedList/linkedList.ts`：`offset(node)` 改为**在节点上缓存下标**，缓存键 =（列表 id，列表 revision）；`insertBefore`/`remove` 各把 revision +1，于是任何结构变化都会让旧缓存失效，而纯文本编辑不会。查找语义不变（不在列表里仍返回 -1）。顺带把 `find`/`map`/`forEach`/`forEachAt`/`reduce` 改成不物化数组（`map` 原本 `[...acc, ...]` 是 O(N²)）。**`forEach`/`forEachAt`/`reduce` 仍保留快照语义**——`reduce` 的既有用例会在迭代中改动链表，惰性迭代会跟着改后的指针走。
+- `src/block/base/linkedList/linkedNode.ts` + `treeNode.ts`：节点新增 `linkedIndex`/`linkedListId`/`linkedRevision` 三个字段（`ILinkedNode` 的唯一实现者是 `TreeNode`）。
+- `src/utils/index.ts`：`visibleLength` 复用一个模块级 `Intl.Segmenter`，并改为**就地计数**不再把分段数组物化出来。
+
+**同机背靠背 A/B**（同一脚本 `vitest.perf.config.ts`，改前/改后紧挨着跑；先前一次"改后"跑出整体慢 1.7 倍的读数是机器状态问题——连没碰过的 `getState` 都慢了 47%——已作废）：
+
+| 操作（p50, ms） | 100KB 前→后 | 500KB 前→后 | 1MB 前→后 |
+| --- | ---: | ---: | ---: |
+| **edit+flush（击键热路径）** | 0.3 → **0.2** | 0.8 → **0.0** | **1.7 → 0.1（−94%）** |
+| setContent | 6.1 → 5.9 | 15.2 → 14.7 | 28.5 → 26.3 |
+| getState | 1.5 → 1.4 | 6.0 → 5.7 | 12.8 → 12.4 |
+| getMarkdown | 2.6 → 2.6 | 10.1 → 10.3 | 22.7 → 22.1 |
+| getTOC | 2.3 → 2.5 | 12.8 → 12.2 | 27.2 → 24.4 |
+| updateState（全量重建） | — | 22.9 → 21.0 | 32.3 → 42.5 / 36.4（n=2，噪声） |
+
+函数级 profile（真实 Electron，1MB，20 键）：改前 `offset` 79.5ms + `iterator` 48.3ms（占非 idle 部分的 30%），改后两者**从 top-18 里消失**（榜尾 <2ms）。
+
+**应用级矩阵（真实 Electron，空机）**：
+
+| 路径 | 10KB 前→后 | 100KB 前→后 | 1MB 前→后 |
+| --- | ---: | ---: | ---: |
+| **WYSIWYG 击键 p50** | 8.60 → **6.55（−24%）** | 9.88 → **8.85（−10%）** | **51.05 → 43.35（−15%）** |
+| open | 1,486 → 1,402 | 1,424 → 1,403 | 2,312 → 2,302 |
+| 滚动 fps | 308.6 → 313.2 | 192.3 → 186.9 | 79.9 → 72.9（噪声） |
+| 目录跳转 | 63 → 57 | 31 → 47 | 95 → 99 |
+| 源码进/出 | 107/21 → 91/20 | 100/45 → 104/44 | 178/166 → 197/164 |
+| 保存 | 115 → 133 | 116 → 135 | 138 → 143 |
+| RSS | 461MB → 466MB | 503MB → 508MB | 711MB → 713MB |
+
+**第三项 `getHistory()`：实测后决定不做。** 旧审计说"`replaceContent` 之后每键变成 O(文档)"，这个前提**已被 G1 推翻**：`buildReplaceOp` 现在只对差异中段生成 op（1MB / 14,393 块时 opLen 12,924 → 2），重建记录的大小正比于**改动量**而非文档。实测：真实源码模式编辑后（CM 文本 768,873 → 768,874 字符），每键的历史成本仍是 `structuredClone` ≈ 0.1ms（20 键合计 2.0ms），不构成瓶颈；要改就得动引擎公开 API 的拷贝语义或桌面端跨标签撤销机制，收益（常见场景 0.1ms/键 ≈ 击键预算的 0.2%）远小于风险。**只有"在源码模式里整篇改写"这种最坏场景**才把原生克隆时间推高约 10ms/键——若要覆盖它，建议届时单独评估。
+
+正确性与门禁（本机实测）：引擎单测 **225 文件 / 1516 通过**；引擎 lint **9 warnings / 0 errors**（= 基线）；引擎一致性 **5 文件 / 1359 通过**（CommonMark 88.0% / GFM 86.6% 未回退）；`linkedlist.spec.ts` 扩到 **13 例**（新增"结构变化使缓存失效""节点换表后不复用旧缓存"）；桌面单测 **150 文件 / 1426 通过 + 1 跳过**；`pnpm test:e2e` **308 通过 / 16 跳过 / 0 失败**。
+
+### 主进程每键原生 CPU 的归因（2026-12-16）
+
+上一轮留下一个没定位的数字：**击键时主进程（= Electron 主进程 = Chromium 浏览器进程）每键烧 ~21.85ms 原生 CPU，而主进程 JS profile 几乎是空的**。本轮把它拆开了。
+
+**方法**：`main-cost.js`（仓库外）做逐层剥离，content trace（`trace.js` + `browser-main.js`）做线程级归因。1MB 文档、20 键、AX 默认关。
+
+**剥离阶梯**（mainCpu/键）：
+
+| 变体 | mainCpu/键 | 与基线差 |
+| --- | ---: | ---: |
+| V0 基线 | 18.75ms | — |
+| V1 移除主进程侧 `mt::editor-selection-changed` 处理器 | 17.15ms | **−1.6ms**（原生菜单同步） |
+| V2 编辑区关拼写检查 | 19.5ms | +0.75ms（噪声；编辑区本就无拼写检查） |
+| V3 隐藏窗口 | 8.6ms | **−10.15ms**（窗口可见时的帧管线） |
+| （另起一次启动）**强制开无障碍** | **2,240.65ms** | **AX 是 R1 解决的那个 119 倍量级的开关** |
+
+**线程级归因**（content trace，1MB / 20 键 / 墙钟 1,207.7ms）：
+
+| 线程 | 忙时 | 每键 |
+| --- | ---: | ---: |
+| Renderer/CrRendererMain | 1,192ms | 59.6ms |
+| **Browser/CrBrowserMain** | **391ms** | **19.6ms** ← 主进程原生 CPU 的全部 |
+| GPU/GpuVSyncThread | 1,206ms | 60.3ms（等 vsync） |
+| Renderer/Compositor | 71ms | 3.6ms |
+
+浏览器主线程的自耗时构成：
+
+| 事件 | 1MB | 10KB | 次数（每 20 键） |
+| --- | ---: | ---: | ---: |
+| **`TSFTextStore::CalculateTextandSelectionDiffAndNotifyIfNeeded`**（Windows 文本服务框架） | **212.64ms** | **3.69ms** | 359 / 348（**每键 18 次**） |
+| `TextInputManager::UpdateTextInputState` | 68.01ms | 35.99ms | 60（每键 3 次） |
+| `TSFTextStore::SendOnLayoutChange` | 8.15ms | 6.73ms | **120（每键 6 次布局）** |
+| 无障碍相关事件 | **0.2ms** | — | 51（AX 关时基本为零） |
+
+**结论【实测 + 推断】**：
+
+1. **残余主进程成本不在我们的 JS 里，也与无障碍无关**（AX 关时无障碍事件只有 0.2ms）；它几乎全部是 **Windows 的 TSF 文本输入服务**在浏览器主线程上做文本差分。
+2. **TSF 差分的调用次数与文档体积无关（359 vs 348），但每次调用的成本随文本长度暴涨（212.64ms vs 3.69ms，57.6 倍）** ——【推断】Chromium 把**整个可编辑宿主**（我们的编辑器是**一个** contenteditable 容器）的文本交给了 TSF，于是每次按键后的文本/选区同步都要对**全文**做差分。合起来就是：**每击键 ≈ 18 × O(文档大小) 的浏览器主线程开销**。
+3. **这与渲染端 layout 同源**：`TSFTextStore::SendOnLayoutChange` 每键 6 次，对应引擎"innerHTML 整块重写 + 选区复原"引发的多次布局。**每键少一次布局，就少 3 次 TSF 全文差分**。
+
+**因此 R2③（内联渲染从 `innerHTML` 整块替换改为文本节点级 diff）现在是性价比最高的一批**：它同时打掉渲染端 layout（1MB 档 7.4ms/键）与浏览器主进程 TSF（10.6ms/键），合计约 18ms/键。验收指标：TSF 调用次数/键（现为 18）+ 应用级击键 p50（1MB 现为 43.35ms/键）。
+
+### 修正：布局次数不是乘数，"活着的文档量"才是（2026-12-16）
+
+上一节把 TSF 成本归因到"每键 6 次布局"，本轮用**渲染端运行时仪表化**（`layout-count.js`）复核后，那句话**需要改写**。
+
+**仪表化实测**（1MB、20 键，patch 掉 `offsetHeight`/`offsetWidth`/`getComputedStyle`/`getBoundingClientRect`/`innerHTML`/选区 API 并抓调用栈）：
+
+| 指标 | 值 |
+| --- | ---: |
+| `Performance.getMetrics` 的 **LayoutCount** | 24 → 48 = **1.20 次/键**（不是 6） |
+| LayoutDuration | 143.8ms = **7.19ms/键**（即每次布局约 6ms） |
+| RecalcStyleCount | 0.60 次/键；RecalcStyle 0.14ms/键 |
+| 布局强制读取（offsetHeight / getComputedStyle / getBoundingClientRect） | **0 次** → 虚拟化的测高**没有**在打字路径上跑 |
+| `innerHTML` 写入 | **仅 2 次/20 键**（调用方 `InlineRenderer.patch` ← `AtxHeadingContent.update`）→ 内联渲染**不是**每键整块重写 |
+| 选区变更 | `removeAllRanges` 20 + `addRange` 20（各 1/键，`TextSelection._selectRange`） |
+
+**判定实验**（`dom-scope.js`，零代码改动）：同一份 1MB 文档，先打字 vs **先滚动触发虚拟化清扫**再打字：
+
+| | A) 刚打开 | B) 清扫后 | 变化 |
+| --- | ---: | ---: | ---: |
+| 活 DOM 节点 | 73,519 | **7,804** | −89% |
+| **每键墙钟** | **51.0ms** | **8.3ms** | **−84%** |
+| 渲染端 task/键 | 47.18ms | 6.37ms | −87% |
+| ├ script / layout / style | 6.65 / 6.91 / 9.86ms | 1.28 / 1.73 / 0ms | — |
+| 布局次数/键 | 1.25 | 1.0 | **几乎不变** |
+| **主进程原生 CPU/键** | **19.5ms** | **6.3ms** | **−68%** |
+
+**结论**：
+
+1. **布局次数从来不是乘数**（DOM 侧 1.2 次/键；trace 里那个"6 次"是 **TSF 自己的文本控件布局**，不是 DOM 布局）。真正随文档放大的是**每次布局的代价**（6.91 → 1.73ms）和 **TSF 差分的文本范围**。
+2. **两者的共同根因是"活着的文档量"**：引擎的视口虚拟化**只在第一次滚动后才清扫**，所以刚打开的 1MB 文档在打字期间 DOM 里仍是全文（73,519 节点），而 IME 文本控件也持有全文 → 布局贵、TSF 差分贵。
+3. **一旦清扫生效，打字成本降 84%**（51 → 8.3ms/键），**主进程原生 CPU 降 68%**（19.5 → 6.3ms/键）。
+4. 因此**下一批的目标不是"少几次布局"，而是"打开文档时就让虚拟化生效"**（首屏只挂视口 / 首挂即清扫）：预期 1MB 打字 43.35 → ~10ms/键，并顺带把打开路径的 layout 722ms 一起压下来。
+   - 代价：打开时首屏只渲染视口内的块，其余是精确高度占位 —— **这是可见的行为变化，需要用户认可**；滚回时按需重挂（materialize）的正确性由现有 e2e 护栏覆盖。

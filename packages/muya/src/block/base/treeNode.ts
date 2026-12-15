@@ -13,6 +13,13 @@ class TreeNode implements ILinkedNode {
 
     next: Nullable<TreeNode> = null;
 
+    /** Cached position in the owning list — maintained by `LinkedList`. */
+    linkedIndex: number = -1;
+
+    linkedListId: number = -1;
+
+    linkedRevision: number = -1;
+
     parent: Nullable<Parent> = null;
 
     domNode: Nullable<HTMLElement> = null;
