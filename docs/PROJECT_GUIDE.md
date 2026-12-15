@@ -407,6 +407,9 @@ pnpm -C packages/muya exec vitest run src/<path>/<name>.spec.ts
 | `AGENTS.md`                                                   | 面向 AI 代理与新贡献者的动手须知：环境、门禁基线、四条必读规矩与流程（取代已删除的 `CLAUDE.md`）                                                                          |
 | `packages/muya/ENGINE_GUIDE.md`                               | 引擎架构、约定、构建细节                                                                                                                                                  |
 | `docs/UI_REDESIGN_GUIDE.md`                                   | V1 设计系统、布局与微交互规范（已落地；同名的 `.html` 导出快照零引用，已于 2026-10-03 删除，历史在 git 可考）                                                             |
+| `docs/PERF_HANDOFF.md`                                        | 流畅度探索的交接文档：实测基线、代码审计要点、R1–R6 最终方案与各分支实施记录（2026-12-14 写）                                                                             |
+| `docs/PERF_PROFILE_RUST_REWRITE.md`                           | G1 落地后的性能剖析与 Rust 重写可行性评估（2026-12-15）：实测矩阵、逐操作归因、函数级 profile、逐候选 Rust 判定                                                           |
+| `docs/CODEBASE_ORIENTATION.md`                                | 面向新人的代码库速览：架构、核心流程、接口面、数据模型、配置与部署（2026-12-15）                                                                                          |
 | ~~`docs/GUI_FIX_PLAN.md`~~（已退役删除，2026-11-04）          | GUI 四维审查的 58 项、8 簇根因与 14 批计划；结论已迁入 §14.2，逐项总表在 git 可考（`git show e931563:docs/GUI_FIX_PLAN.md`）                                              |
 | `docs/NVDA_MANUAL_CHECKLIST.md`                               | SC-3 的屏幕阅读器手测清单（逐场景"应该听到什么"）；维护者为自用场景未跑，播报质量保持"未验证"                                                                             |
 | ~~`docs/OPTIMIZATION_ROADMAP.md`~~（已退役删除，2026-09-29）  | §8 功能候选经重评估全部关闭（不做处置+重启条件留档），基线面板迁入本文 §14，历史证据在 git（v0.1.4 之前）                                                                 |
