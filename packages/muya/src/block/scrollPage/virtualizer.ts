@@ -240,14 +240,31 @@ export class ScrollPageVirtualizer {
      * viewport rect already accounts for every scrolling ancestor.
      */
     private _visibleWindow(children: object[], container: HTMLElement): IVirtualWindow {
-        const heights = children.map((block) => {
-            const placeholder = this._placeholders.get(block);
-            if (placeholder)
-                return this._measured.get(block) ?? 0;
-            return this._getDomNode(block)?.offsetHeight ?? 0;
-        });
         const bandStart = Math.max(0, -container.getBoundingClientRect().top);
         const viewHeight = window.innerHeight || 0;
+        // computeWindow's upper test is `top < bandStart + viewHeight + margin`:
+        // once the running offset reaches it, no later block can enter the
+        // window, so the height array (and its layout reads) can end there.
+        const bandEnd = bandStart + viewHeight + WINDOW_MARGIN_PX;
+
+        const heights: number[] = [];
+        let offset = 0;
+        for (const block of children) {
+            const placeholder = this._placeholders.get(block);
+            const height = placeholder
+                ? this._measured.get(block) ?? 0
+                : this._getDomNode(block)?.offsetHeight ?? 0;
+            heights.push(height);
+            offset += height;
+            // `height > 0` keeps the no-layout contract: with happy-dom every
+            // height is 0, the offset never advances, and nothing is truncated.
+            if (height > 0 && offset >= bandEnd)
+                break;
+        }
+
+        // Truncating cannot turn start into -1: the block that crossed bandEnd
+        // has bottom > bandStart - margin and top < bandEnd, so it always
+        // matches, and the never-empty fallback is only reached without a break.
         return computeWindow(heights, bandStart, viewHeight, WINDOW_MARGIN_PX);
     }
 

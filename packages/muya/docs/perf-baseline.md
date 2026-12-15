@@ -340,3 +340,236 @@ Fixture 与击键基准同源（`makeDoc`：标题/段落/列表/代码块混排
 - **复跑**：bash `COLAMD_PERF_BENCH=1`（PowerShell `$env:COLAMD_PERF_BENCH='1'`）后 `pnpm -C packages/desktop exec playwright test --config=test/e2e/playwright.config.ts test/e2e/source-mode-perf.bench.spec.ts`。默认不进 CI（spec 内 `test.skip`），否则每个 PR 多 4 条 skip 与约 1.3 分钟基准。
 - **#151 折行补充（已修复，PR #160）**：同一 spec 的另一条用 5,100 行 × 400 字符（约 2MB）量 `lineWrapping` + `viewportMargin: 200`。scrollHeight 顶部/底部/回顶 **453,765 / 453,765 / 453,765**（另一轮 453,765 / 453,757 / 453,757，≤8px），末行可达（`lineAtHeight` 返回末行）。修前 TOC 远跳落点 `headingTop = −17,796 ~ −17,823px`：目标行始终在渲染窗口外，`heightAtLine` 的估算偏差超过 200 行 margin，±2px 修正回路没有可测对象；根因是 `scrollend` 早于 CodeMirror 测量新窗口（当时 ~10px/行 vs 真实 ~88px/行），而未测量行的估算又会塌缩到让 delta≈0。修法是 `scrollend` 后等两帧再决策 + 按行号比例对 `scrollHeight` 做最多 5 次粗定位，最后回到 ±2px 精修。**修复后 `headingTop = 0px`**，bench 现在断言 `<150 / >-5`。
 
+---
+
+# 应用级性能矩阵基线（Step 0 · Rust 计划）
+
+> 记录：2026-12-15 · Windows 11 (26300) · Intel i7-14650HX (16C/24T) · 31.7GB RAM · Node v26.13.1 · pnpm 10.33.4 · Electron 42.10.1 · 分支 `perf/r4-preference-read-cache` @ `4844471`（工作树另有 AGENTS/PROJECT_GUIDE/package.json/ENGINE_GUIDE 修改）
+> 目的：回答「Rust 值不值得投、投哪条路径」。结论先行：**本轮 Top-5 全是 DOM/渲染/布局路径，Rust 无直接解；先做算法修复（G1）**。
+
+## 引擎微基准（本次复跑，`pnpm -C packages/muya test:perf`）
+
+| 操作（p50, ms） | 100KB | 500KB | 1MB |
+| --- | ---: | ---: | ---: |
+| setContent | 5.6 | 14.8 | 28.8 |
+| getState | 1.5 | 5.9 | 12.2 |
+| getMarkdown | 2.7 | 10.6 | 22.5 |
+| getTOC | 2.2 | 12.3 | 24.9 |
+| edit+flush | 0.4 | 0.9 | 1.7 |
+| ScrollPage updateState | 4.8 | 19.4 | 34.9 |
+| ScrollPage 单块变更 | 3.7 | 17.8 | 33.6 |
+| DOM 节点数 | 13,252 | 65,551 | 129,752 |
+
+1MB 档 setContent 28.8ms 与 M1.3 记录一致；edit+flush 1.7ms 仍在 M1 验收线（p95 <16ms）内。ScrollPage updateState 34.9ms 是 SB keyed 差量后的残值（文档记 28.4ms，本轮后台负载略高）。
+
+## 应用级矩阵（本次新测，`packages/desktop/test/e2e/perf-matrix.bench.spec.ts`）
+
+| 路径 | 10KB | 100KB | 1MB |
+| --- | ---: | ---: | ---: |
+| startup（空文档，到编辑器+菜单就绪） | 1,436ms | — | — |
+| open（启动 → 编辑器就绪） | 1,451ms | 1,545ms | **10,499ms** |
+| WYSIWYG 击键 p50（ms/键，含 ~5ms CDP 常量） | 12.75 | **111.50** | **>1,500（5×40 键均超时 60s）** |
+| 滚动（rAF 帧间隔） | 3.2ms/帧 | 6.3ms/帧 | **21ms/帧** |
+| 目录跳转 | 60ms | 318ms | **6,465ms** |
+| 进入/退出源码模式 | 135 / 53ms | 293 / 469ms | 进入成功未记时；**退出 >10s（helper 10s 超时）** |
+| 保存（菜单 IPC → tab 变干净） | 129ms | 119ms | 136ms |
+| 打开后 RSS | 472MB | 549MB | **1,233MB** |
+
+原始输出（每项 5 样本，击键取 p50）：
+
+```
+[perf-matrix] startup ms=1436 rssKB=340956
+[perf-matrix] 10KB openMs=1451 rssKB=472064
+[perf-matrix] 10KB keyP50=12.75 keySamples=13.22,12.55,12.95,12.75,12.03
+[perf-matrix] 10KB fps=309.3 frames=30
+[perf-matrix] 10KB tocJumpMs=60
+[perf-matrix] 10KB sourceInMs=135 sourceOutMs=53
+[perf-matrix] 10KB saveMs=129
+[perf-matrix] 100KB openMs=1545 rssKB=549340
+[perf-matrix] 100KB keyP50=111.50 keySamples=114.80,105.40,111.50,114.83,104.95
+[perf-matrix] 100KB fps=159.6 frames=30
+[perf-matrix] 100KB tocJumpMs=318
+[perf-matrix] 100KB sourceInMs=293 sourceOutMs=469
+[perf-matrix] 100KB saveMs=119
+[perf-matrix] 1MB openMs=10499 rssKB=1233012
+[perf-matrix] 1MB keystroke#0..4 error=timeout 60000ms
+[perf-matrix] 1MB fps=47.8 frames=30
+[perf-matrix] 1MB tocJumpMs=6465
+[perf-matrix] 1MB sourceToggle error=page.waitForFunction: Timeout 10000ms exceeded.
+[perf-matrix] 1MB saveMs=136
+```
+
+注意：`fps` 是 headless 下 rAF 的 tick 速率，不是显示器帧率；它衡量「滚动工作每帧要花多少时间」，横向比较用，不要当绝对 fps。`startup` 含 `launchElectron()` 内固定 500ms settle，比较时看相对值。
+
+## 更正：上面整张表都带着无障碍树（同日复测）
+
+e2e 助手默认强制开启无障碍树（R1 的 `COLAMD_FORCE_ACCESSIBILITY=1`，见 `packages/desktop/test/e2e/helpers.ts`），所以上表的每个数字都包含 Chromium 无障碍树的开销。1MB 时这项开销压倒一切：
+
+- 单次 1MB 击键：wall 8.9s，但渲染端 JS 只有 40ms、布局 10ms；主（浏览器）进程里一条非 JS 线程烧了 8.5s。把窗口隐藏后同一击键 41ms；以 `forceAccessibility: false` 启动后 58ms。
+- 也就是说「1MB 击键 >1.5s/键」是测试环境强制无障碍的产物，不是默认配置下的行为。真实用户只有在运行屏幕阅读器时才会付这笔钱（R1 已把它改成按需开启）。
+
+以 `forceAccessibility: false`（shipped default）重跑全矩阵：
+
+| 路径 | 10KB | 100KB | 1MB |
+| --- | ---: | ---: | ---: |
+| startup（空文档） | 1,458ms | — | — |
+| open | 1,414ms | 1,412ms | 4,938ms |
+| WYSIWYG 击键 p50 | 6.75ms | 9.38ms | 52.27ms |
+| 滚动（rAF） | 246.9fps | 167.4fps | 83.4fps |
+| 目录跳转 | 60ms | 113ms | 1,947ms |
+| 进入/退出源码模式 | 101 / 18ms | 145 / 59ms | 484 / 526ms |
+| 保存 | 120ms | 125ms | 141ms |
+| 打开后 RSS | 349MB | 505MB | 887MB |
+
+1MB 前后对比（无障碍开 → 关）：open 10,499 → 4,938ms；击键 >1,500 → 52.27ms；目录跳转 6,465 → 1,947ms；滚动 47.8 → 83.4fps；RSS 1,233 → 887MB。
+
+- `perf-matrix.bench.spec.ts` 现在显式 `forceAccessibility: false`；只有无障碍相关 spec 才该强制开启。
+- Top-5 随之改写：击键在默认配置下不再是瓶颈（52ms/键）；打开（4.9s）与目录跳转（1.9s）仍是前两名，依旧是建树 + 渲染 + DOM。
+- G0 结论不变：Rust 最擅长的解析/序列化/TOC 仍不在 Top-5，先做 G1。
+
+
+## Top-5 瓶颈与分类
+
+> 下表是无障碍树强制开启时的排序；默认配置（没有屏幕阅读器）的数字与排序见上一节「更正」。
+
+| 排名 | 路径 | 数字 | 瓶颈类型 | Rust 能否解决 |
+| --- | --- | --- | --- | --- |
+| 1 | 1MB WYSIWYG 击键 | >1.5s/键 | 应用层 O(N) + inline 渲染/DOM | **不能直接解决**；先 profile 找 O(N) 调用 |
+| 2 | 1MB 打开 | 10.5s | 建树 + 渲染 + DOM（解析仅 28.8ms） | 只能救解析那一小块 |
+| 3 | 1MB 源码模式退出 | >10s | 全量重建/DOM | 不能；对应 R3① |
+| 4 | 1MB 目录跳转 | 6.5s | 布局/渲染 | 不能 |
+| 5 | 1MB 滚动 | 21ms/帧 | 布局/DOM | 不能 |
+
+补充：1MB 文档 RSS 1.2GB 是结构性问题（块树 + DOM + 快照），也不在 Rust 的射程内。
+
+## 对 Rust 决策的意义（G0 结论）
+
+- Rust 最擅长的引擎路径（setContent 28.8ms、getMarkdown 22.5ms、getTOC 24.9ms）**都不在 Top-5**，且都不到两帧预算（16ms）的 2 倍。按计划条件（Top-5、≥50% CPU、粗粒度、预计 ≥2×），**本轮没有一条路径达标**。
+- 100KB 击键 111.5ms/键 vs 引擎 edit+flush 0.4ms 是数量级差异，说明慢在引擎之外（desktop json-change、Vue、TOC/字数、序列化防抖或 inline 渲染）。这是 G1 最值得 profile 的一条：若是 JS CPU，用 TS 修；若是 DOM/布局，Rust 无效。
+- 因此：**G2 的 Rust spike 暂不启动**；先做 G1（R3① 出源码模式去全量重建、R5、R6），重新测量后再判定。若 profile 证明某路径 ≥50% CPU 且可期 2×，再按计划做单路径 spike。
+- 10MB 档与 find/export/文件夹搜索/tab switch/主进程 IO 尚未纳入矩阵（下一轮补）；它们不改变本轮 Top-5 的结论。
+
+## 复跑方法
+
+```powershell
+# 引擎微基准（约 20s）
+pnpm -C packages/muya test:perf
+
+# 应用级矩阵（约 6-10 分钟；1MB 击键会超时，这是当前基线的一部分）
+Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+$env:COLAMD_PERF_MATRIX='1'
+pnpm -C packages/desktop exec playwright test --config=test/e2e/playwright.config.ts test/e2e/perf-matrix.bench.spec.ts
+
+# 加 10MB 档
+$env:COLAMD_PERF_MATRIX_FULL='1'
+```
+
+环境坑：本机 shell 里若有 `ELECTRON_RUN_AS_NODE=1`，Electron 会以纯 Node 模式启动，Playwright 只报 `Process failed to launch!`；先 `Remove-Item Env:ELECTRON_RUN_AS_NODE`（AGENTS.md 已记）。
+
+## R3① 实测（出源码模式增量 reconcile · 2026-12-15）
+
+> 2026-12-15 · Windows 11 · Node 26.13.1 · 引擎侧微基准 + 真实 Electron 应用级矩阵（`perf-matrix.bench.spec.ts`）。G1 的第一项（`docs/PERF_HANDOFF.md` §12.3 R3①）。
+
+实现：
+
+- `JSONState.buildReplaceOp`（`packages/muya/src/state/index.ts`）与 `ScrollPage.updateState`（`packages/muya/src/block/scrollPage/index.ts`）在 diff 前先裁剪公共前缀/后缀，只对中间段生成 op / 做 DOM reconcile。修复前按索引比较，把一次插入放大成约 1.3 万个块替换（1MB、14,393 块时 opLen=12,924）。
+- `Muya.setCursorByOffset`（`packages/muya/src/muya.ts`）不再做两次全文 `setContent`（sentinel markdown + clean markdown）并在外面存取 history；改为在 state 上解析出与 `Content.path` 同形的光标路径，交给 `setCursor`。
+  - 第一步：解析一次 sentinel markdown，用 `resolveSentinelCursorFromState`（`packages/muya/src/selection/offsetCursor.ts`）。
+  - 第二步（分块快速路径）：`resolveSentinelCursorInBlocks` 逐块序列化并校验 `fragments.join('\n') === cleanMarkdown`，把 sentinel 的扁平索引映射到所属顶层块，只解析该块片段；任一校验失败回落整篇解析。
+
+归因微基准（1MB；临时 bench，未入库）：
+
+| 指标 | 修复前 | 修复后 |
+| --- | ---: | ---: |
+| parse | 999.4ms | ~1,007ms（未变） |
+| updateState（同状态） | 45.2ms | 46.0ms |
+| replaceContent（最小编辑） | 1,168ms | 1,150–1,221ms |
+| replaceContent（10% 处插入） | **65,843ms**（opLen 12,924） | **1,167–1,195ms**（opLen 2） |
+| 10% 处插入（500KB） | 31,078ms | 267ms |
+| 10% 处插入（100KB） | 1,771ms | 14.7ms |
+| setCursorByOffset（1MB） | 3,428ms | 1,192ms |
+
+应用级（1MB 档，真实 Electron，重建后）：
+
+| 指标 | 值 |
+| --- | ---: |
+| 进入源码模式 | 681ms |
+| 退出源码模式 | **4,770ms**（修复前 7,112ms） |
+| 目录跳转 | 7,304ms |
+| 打开 | 7,505ms |
+| 滚动 | 48.2fps |
+| 保存 | 135ms |
+| RSS | 718,544KB |
+
+判读：
+
+- 增量 reconcile 消除了出源码模式的超线性放大；剩余成本主要是整篇 markdown 解析（~1s）、`setCursorByOffset` 的一次解析（~1.2s）与应用层其它开销（~3.5s）。
+- 距 R3① 的 <1s 目标仍有差距。下一步应 profile 应用层那 3.5s（Vue/CM5 卸载、TOC 更新、滚动/布局），再决定是否继续收。
+- 正确性：引擎 225 文件 / 1511 例通过（新增「中部插入不重建后缀块」回归例）；`replaceContent.spec.ts` 29/29；`setCursorByOffset.spec.ts` 6 + `getCursorOffset.spec.ts` 6；源码模式相关 e2e 8 个文件 20 例通过。
+
+### R3① 续：应用层 profile 与 setCursorByOffset 分块解析（同日）
+
+CDP CPU profile（真实 Electron、1MB、临时 spec，未入库）显示退出源码模式的时间几乎全在两个整篇 `markdownToState` 上：`replaceContent → buildReplaceOp` 约 2.26s、`setCursorByOffset` 约 2.3s；原生/布局项很小（`getClientRects` 52ms，来自 `getCursorY`）。
+
+- 分块快速路径（`resolveSentinelCursorInBlocks`）：上表 `setCursorByOffset` 的 1,192ms 里绝大部分是那一次整篇解析；只解析 sentinel 所在块后，应用级退出源码模式从 **4,770ms 降到 337ms**（1MB，`perf-matrix.bench.spec.ts` 实测）。
+- 关键正确性细节：块的 state 序列化里没有 sentinel（它只存在于 markdown 字符串），所以必须用「块序列化拼接 == 文档 markdown」做精确索引映射，而不是在块里搜 sentinel；映射校验失败即回落整篇解析。
+- 渲染端 `editor.vue` 的源码模式交还分支另加了等值跳过（markdown 未变时不调 `replaceContent`）。
+- 剩余：1MB 出源码模式 337ms，已进入 <1s；1MB 打开、目录跳转与击键的当前数字见「更正」一节与下节（均为无障碍关的实测）。
+
+### marked 扩展 `start()` 的 O(N²) 扫描（同日，1MB 打开）
+
+CDP profile（`mt::open-file` 在已启动窗口里打开第二个 1MB 标签，临时 spec 未入库）显示 1MB 打开的时间里有很大一块不在解析器本身，而在 marked 每个块都会调用的扩展 `start()`：marked 对每个块把剩余源码再传给每个 block 扩展的 `start()`，而 `start()` 扫整段剩余源码，于是 O(N²)。三个扩展各扫一遍：
+
+- `footnote.ts`：`/\n\[\^[^^[\]\s]+(?<!\\)\]:/` 约 2s；
+- `math.ts` 的 `blockKatex`：`src.indexOf('\n$')`；
+- `defList.ts`：`/^[^\n]+\n {0,3}:[ \t]/m`；后两者合计约 2.5s。
+
+修复：新增 `packages/muya/src/utils/marked/extensions/startCache.ts` 的 `cachedStart(scan)`，按 source 长度记忆「无匹配」。marked 只会把更短的剩余后缀（或嵌套片段）传给 `start()`，而无匹配字符串的任何子串也不可能匹配，所以否定答案可以安全复用；命中时仍照常扫描。
+
+| 1MB 场景 | 修前 | 修后 |
+| --- | ---: | ---: |
+| 第二标签打开（`mt::open-file`，profile wall） | 6,764ms | 2,137ms |
+| 矩阵 open（启动流程内打开） | 4,938ms | 2,721ms |
+| 目录跳转 | 1,947ms | 2,058ms |
+| 击键 p50 | 52.27ms | 54.48ms |
+| 源码模式进入/退出 | 484 / 526ms | 505 / 480ms |
+| 保存 | 141ms | 138ms |
+
+10KB/100KB 档不变（open 1,420/1,422ms，击键 6.67/9.40ms）。剩余热点是 `replaceWith` 约 660ms 与一个匿名函数约 390ms，尚未定位。
+
+### 目录跳转：按 slug 挂载单块，不再全量 materialize（同日，1MB）
+
+Profile（临时 spec，复刻矩阵序列：先 30 步滚动，再点最后一个目录项）显示 1MB 目录跳转 2,167ms，其中 `replaceWith` 1,453ms、`getBoundingClientRect` 380ms。根因：`editor.vue` 的 `scrollToHeader` 在 DOM 标题数与 TOC 长度不一致时先 `materializeAll()`（把 1.4 万个 placeholder 全换回 DOM），动画结束后 sweep 又把窗口外的块逐个 detach，两次都走 `replaceWith`。
+
+修复：
+
+- 引擎：`getTOC.ts` 新增 `findTocBlock(muya, slug)`（遍历顶层 heading 块比较 `stableSlug`）；`muya.ts` 新增 `getTocBlockElement(slug)`（`scrollPage.mountFor(block)` 只挂载这一块并返回 `domNode`）。
+- 渲染端：`editor.vue` 的 `scrollToHeader` 先走 `getTocBlockElement(slug)`，拿到元素就滚动并返回；解析不到才回落到原来的 materialize + 按文档顺序解析路径。
+
+| 1MB 目录跳转 | 修前 | 修后 |
+| --- | ---: | ---: |
+| 矩阵 `tocJumpMs` | 1,947–2,058ms | 96ms |
+| profile total | 2,167ms | 286ms |
+| `replaceWith` | 1,453ms | 0.9ms |
+
+正确性：`getTOC.spec.ts` 新增 2 例（slug 解析到 h2、未知 slug 返回 null）；TOC 相关 e2e 8 passed / 1 failed，失败项 `toc-collapse-state-3028.spec.ts:107` 用 `git stash` 对照在未改动的 HEAD 构建上同样失败，属既有失败。
+
+### 虚拟化窗口：到带尾即停止测量（同日，1MB）
+
+`_visibleWindow` 原来对全部 1.4 万个块逐个读 `offsetHeight`，但 `computeWindow` 只关心 `top < bandStart + viewportHeight + margin` 之前的块：越过这条线的块无论高度如何都不会进窗口。现在累计偏移一旦越过带尾就停止（`height > 0` 时；全零高度的 happy-dom 契约不变），并把已测量部分交给 `computeWindow`。截断不会让 `start` 变成 -1（跨界块必然同时满足上下界），`virtualWindow.spec.ts` 5 例仍通过。
+
+矩阵复测（1MB，无障碍关）：open 2,407→2,448ms、目录跳转 95ms、击键 p50 56.1ms、源码 189/174ms、保存 138ms。**打开没有可测变化**：profile 里剩下的 O(N) 在 `_reconcileSlots` 的 detach 测量段（每块 `offsetHeight` + 最多 3 次 `getComputedStyle`）与 1.4 万次 `replaceWith`，本次截断只去掉了窗口数组那一段。下一步是子代理给出的方案：把 detach 的 placeholder 交换按空闲时段分块，并给已挂载块的高度做带失效点的缓存。
+
+### 尝试：detach 交换按空闲时段分块（同日，已回退）
+
+方案：读相位照常测量，`replaceWith` 放进 `requestIdleCallback`（没有则 `setTimeout`）按每块 100 个排空；交换前按 `_pinned`、最新窗口与占位符状态重校验；`mount()` 先 pin 再判占位符；`release` / `restoreAll` / `detach` 取消队列；动画抑制期内顺延。
+
+实测（1MB 矩阵）：open 2,494→2,495ms（**无变化**），但 fps 82.4→34.6、目录跳转 96→359ms、源码模式进入/退出 188/199→528/474ms。延后的交换落进了后续交互的空闲时段，等于把打开时的阻塞挪进了滚动与跳转。结论：不采用；改动留在 git stash `batching-experiment`。要再试，需要更大的块，或只在确认没有后续交互时排空。
+
+### 切标签的解析份额（1MB，探针）
+
+方法：CDP Profiler 200µs 采样；启动 1MB 文档 → 再开一个小文档 → 切回 1MB 标签 → 等 DOM 元素数过阈值后停止。
+
+结果：wall 1,998ms、profile 2,136ms；self time 前几位是 `replaceWith` 644.5ms、`getBoundingClientRect` 382.4ms、(program) 160.7ms、`tokenizerFac` 62.3ms、`tryChunks` 52.7ms、`scrollToCords` 40.8ms、`verticalMargins` 37.5ms；markdown 解析相关函数合计 **7.8ms（0.4%）**。
+
+结论：切标签恢复的是引擎状态（buffer），不会重新解析 markdown。**Rust 解析器在切标签上没有份额**；这条路径的 2s 花在 DOM replaceWith 与布局读取上，正是 Rust 拿不走的部分。

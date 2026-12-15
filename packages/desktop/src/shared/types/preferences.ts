@@ -24,6 +24,7 @@ export interface IUserPreferences {
   openFilesInNewWindow?: boolean
   openFolderInNewWindow?: boolean
   hideScrollbar?: boolean
+  alwaysEnableAccessibility?: boolean
   sidebarColumn?: number
   sideBarOverlay?: boolean
   fileSortBy?: string

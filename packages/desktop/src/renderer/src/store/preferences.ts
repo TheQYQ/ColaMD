@@ -27,6 +27,7 @@ export interface PreferencesState {
   openFolderInNewWindow: boolean
   zoom: number
   hideScrollbar: boolean
+  alwaysEnableAccessibility: boolean
   wordWrapInToc: boolean
   fileSortBy: FileSortBy | string
   fileSortOrder: FileSortOrder | string
@@ -153,6 +154,7 @@ export const usePreferencesStore = defineStore('preferences', {
     openFolderInNewWindow: false,
     zoom: 1.0,
     hideScrollbar: false,
+    alwaysEnableAccessibility: false,
     wordWrapInToc: false,
     fileSortBy: 'created',
     fileSortOrder: 'asc',

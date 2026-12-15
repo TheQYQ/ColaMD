@@ -193,6 +193,12 @@
           :options="getLanguageOptions()"
           :on-change="(value) => onSelectChange('language', value)"
         />
+        <bool
+          :description="t('preferences.general.misc.alwaysEnableAccessibility')"
+          :notes="t('preferences.general.misc.alwaysEnableAccessibilityNotes')"
+          :bool="alwaysEnableAccessibility"
+          :on-change="(value) => onSelectChange('alwaysEnableAccessibility', value)"
+        />
       </template>
     </compound>
   </div>
@@ -240,7 +246,8 @@ const {
   openedFilesInSidebar,
   treeShowNonMarkdownFiles,
   treeShowHiddenFiles,
-  sideBarOverlay
+  sideBarOverlay,
+  alwaysEnableAccessibility
 } = storeToRefs(preferenceStore)
 
 const startUpAction = computed<StartUpAction>({

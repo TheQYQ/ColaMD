@@ -135,31 +135,56 @@ class JSONState {
         const nextState
             = typeof content === 'string' ? this.markdownToState(content) : deepClone(content);
 
-        const components: JSONOpList[] = [];
-        const max = Math.max(prevState.length, nextState.length);
+        // Serialize each side ONCE, then align on the common prefix/suffix
+        // before diffing. An edit shifts every following top-level index, and
+        // the plain index-wise compare turns one inserted block into a
+        // replacement for the whole shifted tail (1MB source handoff: ~13k
+        // components and a 65s DOM rebuild). The trim keeps the op local.
+        const prevKeys = prevState.map(block => JSON.stringify(block));
+        const nextKeys = nextState.map(block => JSON.stringify(block));
 
-        for (let i = 0; i < max; i++) {
-            if (i < prevState.length && i < nextState.length) {
-                if (
-                    JSON.stringify(prevState[i]) !== JSON.stringify(nextState[i])
-                ) {
-                    components.push(
-                        json1.replaceOp(
-                            [i],
-                            asDoc(prevState[i]),
-                            asDoc(nextState[i]),
-                        )!,
-                    );
-                }
-            }
-            else if (i < nextState.length) {
-                components.push(json1.insertOp([i], asDoc(nextState[i]))!);
-            }
+        let start = 0;
+        const maxStart = Math.min(prevState.length, nextState.length);
+        while (start < maxStart && prevKeys[start] === nextKeys[start]) start++;
+
+        let prevEnd = prevState.length;
+        let nextEnd = nextState.length;
+        while (
+            prevEnd > start
+            && nextEnd > start
+            && prevKeys[prevEnd - 1] === nextKeys[nextEnd - 1]
+        ) {
+            prevEnd--;
+            nextEnd--;
         }
 
-        // Remove surplus trailing blocks from the end so earlier indices stay
-        // stable while composing.
-        for (let i = prevState.length - 1; i >= nextState.length; i--)
+        const components: JSONOpList[] = [];
+        const pairCount = Math.min(prevEnd - start, nextEnd - start);
+
+        // 1) Replace the paired middle blocks that still differ. Replaces do
+        //    not shift indices, so the later components see stable paths.
+        for (let i = 0; i < pairCount; i++) {
+            const index = start + i;
+            if (prevKeys[index] === nextKeys[index])
+                continue;
+
+            components.push(
+                json1.replaceOp(
+                    [index],
+                    asDoc(prevState[index]),
+                    asDoc(nextState[index]),
+                )!,
+            );
+        }
+
+        // 2) Insert the new middle tail (only when the next side is longer;
+        //    then there is nothing to remove).
+        for (let i = start + pairCount; i < nextEnd; i++)
+            components.push(json1.insertOp([i], asDoc(nextState[i]))!);
+
+        // 3) Remove the surplus old middle tail, highest index first
+        //    (only when the previous side is longer; there were no inserts).
+        for (let i = prevEnd - 1; i >= start + pairCount; i--)
             components.push(json1.removeOp([i])!);
 
         // Compose the components into one op. `json1.type.compose` returns

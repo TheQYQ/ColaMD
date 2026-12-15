@@ -57,6 +57,12 @@ export interface LaunchOptions {
   // Pass false only for specs that must exercise the real dialog (crash-guard
   // class); the counter is installed either way.
   suppressErrorDialog?: boolean
+  // R1: every launch forces the accessibility tree on via
+  // COLAMD_FORCE_ACCESSIBILITY (see src/main/app/index.ts ready()) so the suite
+  // keeps testing the tree the A11Y-11 specs assert against. Pass false to run
+  // with the shipped default — the screen-reader heuristic decides — which is
+  // what accessibility-default.spec.ts pins.
+  forceAccessibility?: boolean
 }
 
 export const launchElectron = async (
@@ -76,6 +82,9 @@ export const launchElectron = async (
   // class). Note: must stay UNSET (not empty) for the dialog to come back —
   // exceptionHandler reads the key's truthiness.
   if (options.suppressErrorDialog !== false) env.COLAMD_ERROR_INTERACTION = '1'
+  // R1: force the accessibility tree on unless a spec opts into the shipped
+  // default (accessibility left to Chromium's screen-reader heuristic).
+  if (options.forceAccessibility !== false) env.COLAMD_FORCE_ACCESSIBILITY = '1'
   const app = await _electron.launch({
     executablePath,
     args,

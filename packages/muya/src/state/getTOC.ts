@@ -71,3 +71,26 @@ export function getTOC(muya: Muya): ITocItem[] {
 
     return items;
 }
+
+/**
+ * The top-level heading block behind a TOC slug, without touching the DOM.
+ *
+ * Slugs are stable per-block ids (`stableSlug`), so the block can be resolved
+ * from the live tree even while virtualization has it detached: callers mount
+ * just this block instead of materializing the whole document.
+ */
+export function findTocBlock(muya: Muya, slug: string): Parent | null {
+    const { scrollPage } = muya.editor;
+    if (!scrollPage)
+        return null;
+
+    for (const node of scrollPage.children.iterator()) {
+        const { blockName } = node;
+        if (blockName !== 'atx-heading' && blockName !== 'setext-heading')
+            continue;
+        if (stableSlug(node as Parent) === slug)
+            return node as Parent;
+    }
+
+    return null;
+}

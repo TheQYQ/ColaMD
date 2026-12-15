@@ -549,7 +549,9 @@
           "dutch": "Nederlands",
           "portuguese": "Português",
           "turkish": "Türkçe"
-        }
+        },
+        "alwaysEnableAccessibility": "Barrierefreiheit immer aktivieren",
+        "alwaysEnableAccessibilityNotes": "Baut den Accessibility-Baum auch ohne erkannte Hilfstechnologie. Zum Deaktivieren ist ein Neustart erforderlich."
       }
     },
     "editor": {

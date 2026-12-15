@@ -355,6 +355,18 @@ class Watcher {
     const usePolling =
       isOsx || isUncPath(watchPath) ? true : this._preferences.getItem<boolean>('watcherUsePolling')
 
+    // chokidar consults `ignored` for EVERY path it considers — thousands of times
+    // during a directory scan — and Preference.getItem reads preferences.json from
+    // disk each call (conf has no read cache), so reading these per path turned the
+    // startup scan into a multi-second sync-IO storm (5-12k reads, docs/PERF_HANDOFF
+    // §11.6/§14). Snapshot once per watch instead: all three keys restart every
+    // watcher when they change (the TREE_FILTER_KEYS rescan in windowManager's
+    // broadcast handler), so a per-watch snapshot can never go stale.
+    const treePathExcludePatterns =
+      this._preferences.getItem<readonly string[]>('treePathExcludePatterns')
+    const treeShowNonMarkdownFiles = this._preferences.getItem<boolean>('treeShowNonMarkdownFiles')
+    const treeShowHiddenFiles = this._preferences.getItem<boolean>('treeShowHiddenFiles')
+
     const id = getUniqueId()
 
     const watcher = chokidar.watch(watchPath, {
@@ -363,12 +375,9 @@ class Watcher {
           pathname,
           fileInfo,
           {
-            treePathExcludePatterns:
-              this._preferences.getItem<readonly string[]>('treePathExcludePatterns'),
-            treeShowNonMarkdownFiles: this._preferences.getItem<boolean>(
-              'treeShowNonMarkdownFiles'
-            ),
-            treeShowHiddenFiles: this._preferences.getItem<boolean>('treeShowHiddenFiles')
+            treePathExcludePatterns,
+            treeShowNonMarkdownFiles,
+            treeShowHiddenFiles
           },
           type
         ),

@@ -37,6 +37,11 @@
     "type": "boolean",
     "default": false
   },
+  "alwaysEnableAccessibility": {
+    "description": "General--Always build the accessibility tree, even when no assistive technology is detected. Off by default: forcing the tree on costs every keystroke 10-45x on large documents.",
+    "type": "boolean",
+    "default": false
+  },
   "wordWrapInToc": {
     "description": "General--Whether to enable word wrap in TOC.",
     "type": "boolean",

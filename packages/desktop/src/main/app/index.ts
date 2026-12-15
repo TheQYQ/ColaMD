@@ -40,6 +40,21 @@ interface PathInfo {
   path: string
 }
 
+// A11Y-11 (R1): Chromium builds its accessibility tree lazily and only when its
+// screen-reader heuristic fires; that heuristic depends on the platform and the
+// launching shell, so the tree can silently not exist — which is why this used
+// to be forced on unconditionally. Forcing it costs every keystroke 10-45x on
+// large documents (browser-process AX updates scale with the document; measured
+// in docs/PERF_HANDOFF.md §10.2/§11), so the default now follows the heuristic
+// and the `alwaysEnableAccessibility` preference restores the old guarantee for
+// users who need it. e2e forces the tree on via COLAMD_FORCE_ACCESSIBILITY so
+// the AX specs still test a real one (see test/e2e/helpers.ts).
+const enableAccessibilityIfRequested = (alwaysEnableAccessibility: boolean): void => {
+  if (process.env.COLAMD_FORCE_ACCESSIBILITY === '1' || alwaysEnableAccessibility) {
+    app.setAccessibilitySupportEnabled(true)
+  }
+}
+
 class App {
   private _accessor: Accessor
   private _args: CliArgs
@@ -249,12 +264,11 @@ class App {
   }
 
   ready = async (): Promise<void> => {
-    // A11Y-11: Chromium builds its accessibility tree lazily and only when its
-    // screen-reader heuristic fires; that heuristic depends on the platform and
-    // the launching shell, so the tree can silently not exist. Enable it
-    // explicitly before any window is created so assistive technology always
-    // gets a tree (and so the e2e AX assertions test the real one).
-    app.setAccessibilitySupportEnabled(true)
+    // A11Y-11 (R1): see enableAccessibilityIfRequested above for why this is
+    // no longer unconditional.
+    enableAccessibilityIfRequested(
+      this._accessor.preferences.getItem<boolean>('alwaysEnableAccessibility')
+    )
 
     // Detect/store the language before any window exists so the renderer
     // starts with the right locale on its startup language query.
@@ -331,6 +345,14 @@ class App {
         ...change
       }
       nativeTheme.themeSource = getNativeThemeSource(nextPreferences)
+
+      // R1: flipping the switch on takes effect immediately (Electron's API
+      // honours a runtime enable); turning it back off does NOT — once enabled
+      // the flag cannot be cleared until restart, which is why the settings
+      // row carries a "requires restart" note for the off direction.
+      if (change.alwaysEnableAccessibility === true) {
+        app.setAccessibilitySupportEnabled(true)
+      }
 
       // When followSystemTheme is enabled, immediately switch to match system
       if (change.followSystemTheme === true) {

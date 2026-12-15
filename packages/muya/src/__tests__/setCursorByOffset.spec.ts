@@ -96,6 +96,22 @@ describe('muya.setCursorByOffset() (PG2)', () => {
         expect(cursor!.anchorPath).toEqual(cursor!.focusPath);
     });
 
+    it('PG2: maps a cursor inside a nested list item (nested json path)', async () => {
+        const muya = bootMuya('- first item\n- second item\n');
+        // Line 1 = "- second item"; ch 5 lands inside the item's paragraph.
+        const restored = muya.setCursorByOffset({
+            anchor: { line: 1, ch: 5 },
+            focus: { line: 1, ch: 5 },
+        });
+        expect(restored).toBe(true);
+        await vi.waitFor(() => {
+            const sel = muya.editor.selection.getSelection();
+            expect(sel).not.toBeNull();
+            expect(sel!.anchor.block.text).toBe('second item');
+            expect(sel!.anchor.offset).toBe(3);
+        });
+    });
+
     it('PG2: returns false and leaves the document intact for a stale line', () => {
         const muya = bootMuya('only line\n');
         const restored = muya.setCursorByOffset({
