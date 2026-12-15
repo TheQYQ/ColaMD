@@ -106,7 +106,7 @@ through `muya.setOptions({...})`.
 - **Madge** circular-dep check (`pnpm -C packages/muya check-circular`) runs in CI — adding a circular import will fail the build.
 - Test files (`*.test.ts`, `*.spec.ts`) and `vite.config.ts` are excluded from the strict TS lint rules above.
 
-Upstream muya had Conventional Commits + husky + lint-staged + release-it wired up. Those are **not** migrated into colamd — colamd does not use husky/commitlint, and `@muyajs/core` is not published from this repo. Commit style follows colamd's root contributing guide.
+Upstream muya had Conventional Commits + husky + lint-staged + release-it wired up. None of that wiring was migrated into **this package**: `packages/muya` has no hooks, commit linting or release tooling of its own, colamd uses neither commitlint nor release-it, and `@muyajs/core` is not published from this repo. What colamd does have sits at the monorepo root — `.husky/pre-commit` runs lint-staged (`prettier --write`, then `eslint --fix` for the `.ts`/`.vue` globs) — but it formats or lints nothing in this package: those globs only cover `packages/desktop/{src,test}/**`, and the bare `*.{json,md,yaml}` glob, though it matches at any depth, is neutralized here by `.prettierignore` (`packages/muya/`). Run `pnpm -C packages/muya lint` yourself; no commit hook runs it for you. Commit style follows colamd's root contributing guide.
 
 ## Build pipeline notes
 

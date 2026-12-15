@@ -23,16 +23,18 @@
 
 | 层次     | 选型                                                                              | 备注                                                            |
 | -------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| 语言     | TypeScript 5.9，`strict: true`                                                    | 桌面端 target ES2022 / `moduleResolution: bundler`；引擎 ES2020 |
+| 语言     | TypeScript 6.0，`strict: true`                                                    | 桌面端 target ES2022 / `moduleResolution: bundler`；引擎 ES2020 |
 | 桌面壳   | Electron ~42.1                                                                    | ABI `node-v146`（决定原生模块预编译目录）                       |
 | 构建     | electron-vite 5 → `out/{main,preload,renderer}`                                   | 打包 electron-builder 26                                        |
 | 前端     | Vue 3 + Pinia 3 + Vue Router 4 + Element Plus                                     | `createWebHashHistory`                                          |
-| 编辑引擎 | `@muyajs/core`：`ot-json1` + `ot-text-unicode` + `snabbdom` + `marked` 16 + RxJS  | 见 §8                                                           |
+| 编辑引擎 | `@muyajs/core`：`ot-json1` + `ot-text-unicode` + `snabbdom` + `marked` 18 + RxJS  | 见 §8                                                           |
 | 源码模式 | CodeMirror **5**（不是 6）                                                        | `packages/desktop/src/renderer/src/codeMirror/`                 |
 | 全文检索 | `@vscode/ripgrep`（主进程 spawn）                                                 | `packages/desktop/src/main/ipc/ripgrep.ts`                      |
 | 测试     | Vitest 4（单测/一致性）+ Playwright（E2E，含 `_electron.launch`）                 | 见 §10                                                          |
 | 包管理   | pnpm 10 workspace，`shamefully-hoist=true`                                        | Node ≥ 20.19                                                    |
 | 质量门   | ESLint 9 flat（根）+ ESLint 10 antfu（引擎）+ Prettier + knip + husky/lint-staged | 两套 lint 体系互不覆盖，见 §10.4                                |
+
+> **两格版本号的更正（2026-12-13 复核）**：「语言」与「编辑引擎」两格此前写的是 TypeScript 5.9 与 `marked` 16，而两处清单自初始提交 `b18c5f2` 起就是 `typescript ^6.0.3`（desktop / muya）与 `marked ^18.0.5`（muya），现装 6.0.3 / 18.0.5——本表 2026-09-19 写成时就没对上，已改。
 
 ## 3. 仓库结构
 
@@ -462,6 +464,8 @@ pnpm -C packages/muya exec vitest run src/state/__tests__/keystrokePipeline.benc
 ```
 
 > 本机 `pnpm` 不在 Git Bash 的 PATH 上（`/c/Users/lyg/AppData/Local/pnpm` 里没有可执行文件）。本轮做法：`corepack prepare pnpm@10.33.4 --activate` 装钉定版本，再放两个垫片到 PATH 前面——`pnpm`（`exec corepack pnpm "$@"`）与 `pnpm.cmd`（后者必需，因为 `pnpm --filter` 会派生 cmd.exe，而 cmd 认不了无后缀脚本）。**不用 `--no-verify` 绕门禁。**
+>
+> **2026-12-13 复核：上面这条里「`pnpm` 不在 PATH 上」与垫片做法已过时。** `pnpm` 与 `pnpm.cmd` 现在都在 Git Bash 的 PATH 上（npm 全局装的 10.33.4，在 `/c/Users/lyg/.npm/global/`），corepack 垫片不再需要；而且本机 Node 现在是 26.13.1，安装目录里没有 corepack，垫片那条路也走不通了。
 
 ### 14.1 E2E 抖动日志（红先用不含改动的对照跑定性，再分类）
 
