@@ -559,3 +559,17 @@ Profile（临时 spec，复刻矩阵序列：先 30 步滚动，再点最后一�
 `_visibleWindow` 原来对全部 1.4 万个块逐个读 `offsetHeight`，但 `computeWindow` 只关心 `top < bandStart + viewportHeight + margin` 之前的块：越过这条线的块无论高度如何都不会进窗口。现在累计偏移一旦越过带尾就停止（`height > 0` 时；全零高度的 happy-dom 契约不变），并把已测量部分交给 `computeWindow`。截断不会让 `start` 变成 -1（跨界块必然同时满足上下界），`virtualWindow.spec.ts` 5 例仍通过。
 
 矩阵复测（1MB，无障碍关）：open 2,407→2,448ms、目录跳转 95ms、击键 p50 56.1ms、源码 189/174ms、保存 138ms。**打开没有可测变化**：profile 里剩下的 O(N) 在 `_reconcileSlots` 的 detach 测量段（每块 `offsetHeight` + 最多 3 次 `getComputedStyle`）与 1.4 万次 `replaceWith`，本次截断只去掉了窗口数组那一段。下一步是子代理给出的方案：把 detach 的 placeholder 交换按空闲时段分块，并给已挂载块的高度做带失效点的缓存。
+
+### 尝试：detach 交换按空闲时段分块（同日，已回退）
+
+方案：读相位照常测量，`replaceWith` 放进 `requestIdleCallback`（没有则 `setTimeout`）按每块 100 个排空；交换前按 `_pinned`、最新窗口与占位符状态重校验；`mount()` 先 pin 再判占位符；`release` / `restoreAll` / `detach` 取消队列；动画抑制期内顺延。
+
+实测（1MB 矩阵）：open 2,494→2,495ms（**无变化**），但 fps 82.4→34.6、目录跳转 96→359ms、源码模式进入/退出 188/199→528/474ms。延后的交换落进了后续交互的空闲时段，等于把打开时的阻塞挪进了滚动与跳转。结论：不采用；改动留在 git stash `batching-experiment`。要再试，需要更大的块，或只在确认没有后续交互时排空。
+
+### 切标签的解析份额（1MB，探针）
+
+方法：CDP Profiler 200µs 采样；启动 1MB 文档 → 再开一个小文档 → 切回 1MB 标签 → 等 DOM 元素数过阈值后停止。
+
+结果：wall 1,998ms、profile 2,136ms；self time 前几位是 `replaceWith` 644.5ms、`getBoundingClientRect` 382.4ms、(program) 160.7ms、`tokenizerFac` 62.3ms、`tryChunks` 52.7ms、`scrollToCords` 40.8ms、`verticalMargins` 37.5ms；markdown 解析相关函数合计 **7.8ms（0.4%）**。
+
+结论：切标签恢复的是引擎状态（buffer），不会重新解析 markdown。**Rust 解析器在切标签上没有份额**；这条路径的 2s 花在 DOM replaceWith 与布局读取上，正是 Rust 拿不走的部分。
