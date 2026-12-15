@@ -158,6 +158,163 @@ export function resolveSentinelCursor(scrollPage: ScrollPage): IPathCursor | nul
     };
 }
 
+export interface ISentinelStateHit {
+    path: (string | number)[];
+    offset: number;
+}
+
+/** Locate `sentinel` in a state tree, returning its json path and text offset. */
+export function findSentinelInState(
+    state: TState[],
+    sentinel: string,
+): ISentinelStateHit | null {
+    let hit: ISentinelStateHit | null = null;
+
+    const visit = (node: TState, path: (string | number)[]) => {
+        if (hit)
+            return;
+
+        if ('text' in node && typeof node.text === 'string') {
+            const idx = node.text.indexOf(sentinel);
+            if (idx > -1) {
+                hit = { path: [...path, 'text'], offset: idx };
+                return;
+            }
+        }
+
+        if ('children' in node && Array.isArray(node.children)) {
+            node.children.forEach((child, i) => visit(child, [...path, 'children', i]));
+        }
+    };
+
+    state.forEach((node, i) => visit(node, [i]));
+
+    return hit;
+}
+
+/**
+ * Turn the anchor/focus hits into a public path cursor, correcting the focus
+ * offset when both sentinels live in the same block (the second sentinel's
+ * recorded offset is shifted by the first one's length).
+ */
+export function normalizeSentinelHits(
+    anchorHit: ISentinelStateHit | null,
+    focusHit: ISentinelStateHit | null,
+): IPathCursor | null {
+    if (!anchorHit && !focusHit)
+        return null;
+
+    const anchor = anchorHit ?? focusHit!;
+    const focus = focusHit ?? anchorHit!;
+
+    let anchorOffset = anchor.offset;
+    let focusOffset = focus.offset;
+
+    const sameBlock
+        = anchor.path.length === focus.path.length
+            && anchor.path.every((seg, i) => seg === focus.path[i]);
+
+    if (sameBlock) {
+        if (anchorOffset <= focusOffset)
+            focusOffset = Math.max(focusOffset - ANCHOR_SENTINEL.length, anchorOffset);
+        else
+            anchorOffset = Math.max(anchorOffset - FOCUS_SENTINEL.length, focusOffset);
+    }
+
+    return {
+        anchor: { offset: anchorOffset },
+        anchorPath: [...anchor.path],
+        focus: { offset: focusOffset },
+        focusPath: [...focus.path],
+    };
+}
+
+/**
+ * State-tree variant of `resolveSentinelCursor`: resolve the sentinels against
+ * a parsed state instead of the live block tree.
+ *
+ * Lets the source-mode handoff resolve the caret without rebuilding the live
+ * DOM twice (setContent with the sentinel markdown, then again with the clean
+ * one). Paths are the same json paths `Content.path` produces, so the result
+ * feeds `muya.setCursor` unchanged against the untouched live tree.
+ */
+export function resolveSentinelCursorFromState(state: TState[]): IPathCursor | null {
+    return normalizeSentinelHits(
+        findSentinelInState(state, ANCHOR_SENTINEL),
+        findSentinelInState(state, FOCUS_SENTINEL),
+    );
+}
+
+/**
+ * Block-by-block variant of `resolveSentinelCursorFromState`: parse ONLY the
+ * top-level block that carries each sentinel instead of the whole document.
+ *
+ * At 1MB the full parse is ~2.3s while serializing every block is ~tens of ms
+ * (see perf-baseline R3①). Exactness rests on the document being the blocks
+ * joined by one newline: that is verified against `cleanMarkdown` first, and
+ * any mismatch (or a sentinel the fragment parse cannot place) returns null so
+ * the caller falls back to the full parse.
+ */
+export function resolveSentinelCursorInBlocks(
+    sentinelMarkdown: string,
+    cleanMarkdown: string,
+    blocks: TState[],
+    parse: (markdown: string) => TState[],
+    serialize: (states: TState[]) => string,
+): IPathCursor | null {
+    const fragments = blocks.map(block => serialize([block]));
+    if (fragments.join('\n') !== cleanMarkdown)
+        return null;
+
+    const find = (sentinel: string): ISentinelStateHit | null => {
+        let at = sentinelMarkdown.indexOf(sentinel);
+        if (at === -1)
+            return null;
+
+        // The other sentinel may sit earlier in the string, shifting this one.
+        const other = sentinel === ANCHOR_SENTINEL ? FOCUS_SENTINEL : ANCHOR_SENTINEL;
+        const otherAt = sentinelMarkdown.indexOf(other);
+        if (otherAt !== -1 && otherAt < at)
+            at -= other.length;
+
+        let acc = 0;
+        for (let i = 0; i < fragments.length; i++) {
+            const len = fragments[i]!.length;
+            if (at < acc + len) {
+                const local = at - acc;
+                if (local < 0 || local > len)
+                    return null;
+
+                const spliced
+                    = fragments[i]!.slice(0, local) + sentinel + fragments[i]!.slice(local);
+                const hit = findSentinelInState(parse(spliced), sentinel);
+
+                // The fragment parses as a one-block document, so its leading
+                // index is 0; splice the real top-level index in its place.
+                return hit ? { path: [i, ...hit.path.slice(1)], offset: hit.offset } : null;
+            }
+
+            acc += len + 1;
+        }
+
+        return null;
+    };
+
+    const anchor = find(ANCHOR_SENTINEL);
+    const focus = find(FOCUS_SENTINEL);
+    if (!anchor || !focus)
+        return null;
+
+    // Each fragment parse carries at most one sentinel, so both offsets are
+    // already expressed against the sentinel-free text.
+    return {
+        anchor: { offset: anchor.offset },
+        anchorPath: [...anchor.path],
+        focus: { offset: focus.offset },
+        focusPath: [...focus.path],
+    };
+}
+
 // INVERSE direction: WYSIWYG block-key selection -> source `{ line, ch }` index
 // cursor, reusing the same sentinel/serialize path as the forward conversion.
 
