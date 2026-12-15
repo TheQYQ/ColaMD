@@ -1,4 +1,12 @@
-import { mkdtempSync, rmSync, readFileSync, readdirSync } from 'fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync
+} from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
 import crypto from 'crypto'
@@ -11,6 +19,13 @@ function tempDir(): string {
   const d = mkdtempSync(path.join(tmpdir(), 'mt-vh-'))
   dirs.push(d)
   return d
+}
+
+/** The single body file of a document directory (everything but the index). */
+function bodyFile(files: string[]): string {
+  const found = files.find((f) => f !== 'index.json')
+  if (!found) throw new Error(`no body file in ${files.join(', ')}`)
+  return found
 }
 
 afterEach(() => {
@@ -242,7 +257,7 @@ describe('VersionHistoryStore — snapshot lifecycle', () => {
     expect(list[0].markdown).toBe('durable')
   })
 
-  it('writes a valid JSON file on disk', async () => {
+  it('writes bodies as separate files next to a metadata-only index', async () => {
     const instance = new VersionHistoryStore(basePath)
 
     await instance.saveSnapshot({
@@ -254,28 +269,149 @@ describe('VersionHistoryStore — snapshot lifecycle', () => {
       byteLength: 12
     })
 
-    // Find the file in the basePath directory.
-    const files = readdirSync(basePath)
-    expect(files).toHaveLength(1)
+    // One directory per document …
+    const entries = readdirSync(basePath)
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toBe(crypto.createHash('sha1').update('/json-test.md').digest('hex'))
 
-    const raw = readFileSync(path.join(basePath, files[0]), 'utf8')
-    const parsed = JSON.parse(raw) as { pathname: string; snapshots: VersionSnapshot[] }
+    // … holding a metadata index and one body file.
+    const files = readdirSync(path.join(basePath, entries[0]))
+    expect(files).toContain('index.json')
+
+    const parsed = JSON.parse(
+      readFileSync(path.join(basePath, entries[0], 'index.json'), 'utf8')
+    ) as {
+      pathname: string
+      snapshots: { id: string; markdown?: string }[]
+    }
     expect(parsed.pathname).toBe('/json-test.md')
     expect(parsed.snapshots).toHaveLength(1)
     expect(parsed.snapshots[0].id).toBe('json-test')
+    // The body must NOT be in the index — that is the whole point of the split.
+    expect('markdown' in parsed.snapshots[0]).toBe(false)
+
+    const body = bodyFile(files)
+    expect(readFileSync(path.join(basePath, entries[0], body), 'utf8')).toBe('json content')
   })
 
-  it('recovers gracefully from corrupted disk file', async () => {
+  it('does not rewrite older bodies when a new snapshot is saved', async () => {
     const instance = new VersionHistoryStore(basePath)
+    await instance.saveSnapshot({
+      id: 'first',
+      pathname: '/append.md',
+      timestamp: 1000,
+      markdown: 'first body',
+      label: 'Manual Save',
+      byteLength: 10
+    })
 
-    // Write a corrupted JSON file directly.
+    const dir = path.join(basePath, crypto.createHash('sha1').update('/append.md').digest('hex'))
+    const firstBody = bodyFile(readdirSync(dir))
+    const before = readFileSync(path.join(dir, firstBody), 'utf8')
+
+    await instance.saveSnapshot({
+      id: 'second',
+      pathname: '/append.md',
+      timestamp: 2000,
+      markdown: 'second body',
+      label: 'Auto-save',
+      byteLength: 11
+    })
+
+    // The older body is untouched — a save costs one body, not all of them.
+    expect(readFileSync(path.join(dir, firstBody), 'utf8')).toBe(before)
+    expect(readdirSync(dir).filter((f) => f !== 'index.json')).toHaveLength(2)
+  })
+
+  it('lists snapshots without reading their bodies', async () => {
+    const instance = new VersionHistoryStore(basePath)
+    await instance.saveSnapshot({
+      id: 'm1',
+      pathname: '/meta-only.md',
+      timestamp: 1000,
+      markdown: 'the body itself',
+      label: 'Manual Save',
+      byteLength: 15
+    })
+
+    const dir = path.join(basePath, crypto.createHash('sha1').update('/meta-only.md').digest('hex'))
+    const body = bodyFile(readdirSync(dir))
+    // Drop the body: the metadata list must still work, the preview must not.
+    rmSync(path.join(dir, body))
+
+    expect(instance.getSnapshotMetas('/meta-only.md')).toHaveLength(1)
+    expect(instance.getSnapshotMetas('/meta-only.md')[0].id).toBe('m1')
+    expect(instance.getSnapshotContent('/meta-only.md', 'm1')).toBeNull()
+  })
+
+  it('migrates a legacy single-file history into the split layout', async () => {
+    const hash = crypto.createHash('sha1').update('/legacy.md').digest('hex')
+    const legacy = {
+      pathname: '/legacy.md',
+      snapshots: [
+        {
+          id: 'old-1',
+          pathname: '/legacy.md',
+          timestamp: 1000,
+          markdown: 'legacy body one',
+          label: 'Manual Save',
+          byteLength: 15
+        },
+        {
+          id: 'old-2',
+          pathname: '/legacy.md',
+          timestamp: 2000,
+          markdown: 'legacy body two',
+          label: 'Auto-save',
+          byteLength: 15
+        }
+      ]
+    }
+    writeFileSync(path.join(basePath, `${hash}.json`), JSON.stringify(legacy), 'utf8')
+
+    const instance = new VersionHistoryStore(basePath)
+    const list = instance.getSnapshots('/legacy.md')
+    expect(list).toHaveLength(2)
+    expect(list.map((s) => s.id)).toEqual(['old-1', 'old-2'])
+    expect(list[0].markdown).toBe('legacy body one')
+    expect(list[1].markdown).toBe('legacy body two')
+
+    // The legacy file is gone once the split layout exists.
+    expect(existsSync(path.join(basePath, `${hash}.json`))).toBe(false)
+    expect(existsSync(path.join(basePath, hash))).toBe(true)
+  })
+
+  it('treats a corrupted legacy file as empty history', () => {
     const hash = crypto.createHash('sha1').update('/corrupt.md').digest('hex')
-    const fs = await import('fs')
-    fs.writeFileSync(path.join(basePath, `${hash}.json`), '{ invalid json')
+    writeFileSync(path.join(basePath, `${hash}.json`), '{ invalid json', 'utf8')
 
-    // Should return empty array, not throw.
-    const list = instance.getSnapshots('/corrupt.md')
-    expect(list).toEqual([])
+    const instance = new VersionHistoryStore(basePath)
+    expect(instance.getSnapshots('/corrupt.md')).toEqual([])
+  })
+
+  it('re-runs the migration when a previous one was cut short', () => {
+    const hash = crypto.createHash('sha1').update('/half-migrated.md').digest('hex')
+    const legacy = {
+      pathname: '/half-migrated.md',
+      snapshots: [
+        {
+          id: 'kept',
+          pathname: '/half-migrated.md',
+          timestamp: 1000,
+          markdown: 'survives the crash',
+          label: 'Manual Save',
+          byteLength: 17
+        }
+      ]
+    }
+    writeFileSync(path.join(basePath, `${hash}.json`), JSON.stringify(legacy), 'utf8')
+    // A directory without an index = a migration that died half way.
+    mkdirSync(path.join(basePath, hash), { recursive: true })
+
+    const instance = new VersionHistoryStore(basePath)
+    const list = instance.getSnapshots('/half-migrated.md')
+    expect(list).toHaveLength(1)
+    expect(list[0].markdown).toBe('survives the crash')
   })
 
   it('getSnapshotMetas returns metadata without the markdown bodies', async () => {
