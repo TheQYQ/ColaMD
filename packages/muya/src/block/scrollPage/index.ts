@@ -29,6 +29,9 @@ export class ScrollPage extends Parent {
     // `virtualize` option is disabled.
     private _virtualizer: ScrollPageVirtualizer | null = null;
 
+    // A post-layout sweep is pending (scheduled for the next animation frame).
+    private _sweepScheduled: boolean = false;
+
     static override blockName = 'scrollpage';
 
     // Registry of block constructors keyed by their static blockName.
@@ -68,6 +71,7 @@ export class ScrollPage extends Parent {
         );
 
         scrollPage.parent!.domNode!.appendChild(scrollPage.domNode!);
+        scrollPage._scheduleSweepAfterLayout();
 
         return scrollPage;
     }
@@ -162,6 +166,44 @@ export class ScrollPage extends Parent {
         this._virtualizer?.restoreAll();
     }
 
+    /**
+     * Sweep once the layout exists.
+     *
+     * `updateState` already asks for a sweep, but at that moment the container
+     * has no layout yet — every measured height is 0 — so the sweep detaches
+     * nothing and the whole document stays mounted until the user's first
+     * scroll. A document that is typed into without ever being scrolled then
+     * keeps every one of its blocks in the DOM, and both the layout and the
+     * browser process' Windows IME text diff work on the whole document
+     * (measured at 1MB: 51ms per keystroke, 19.5ms of it in the browser
+     * process; with the DOM windowed: 8.3ms and 6.3ms — see
+     * packages/muya/docs/perf-baseline.md).
+     *
+     * Re-running the sweep in the next animation frame — before that frame is
+     * painted — measures the real heights and windows the DOM to the viewport
+     * from the very first paint on.
+     */
+    private _scheduleSweepAfterLayout(): void {
+        if (!this._virtualizer || typeof requestAnimationFrame !== 'function')
+            return;
+        if (this._sweepScheduled)
+            return;
+        this._sweepScheduled = true;
+
+        requestAnimationFrame(() => {
+            this._sweepScheduled = false;
+            const virtualizer = this._virtualizer;
+            if (!virtualizer)
+                return;
+            // The caret's block must survive the sweep — detaching it would
+            // take the visible caret with it.
+            const active = this.muya.editor.activeContentBlock;
+            if (active)
+                virtualizer.pin(active);
+            virtualizer.requestSweep(true);
+        });
+    }
+
     override removeChild(node: TreeNode, source = 'user'): TreeNode {
         // A detached block's real domNode is already out of the container —
         // dropping only the tree entry would orphan its placeholder slot.
@@ -216,6 +258,7 @@ export class ScrollPage extends Parent {
                 [...labels.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
             );
             this._virtualizer?.requestSweep(true);
+            this._scheduleSweepAfterLayout();
             return;
         }
 
@@ -233,6 +276,7 @@ export class ScrollPage extends Parent {
         this._reconcileBlocks(state);
 
         this._virtualizer?.requestSweep(true);
+        this._scheduleSweepAfterLayout();
 
         // Reference definitions are render inputs OUTSIDE the block tree: a
         // paragraph's text can be unchanged while its `[label]` anchor stops

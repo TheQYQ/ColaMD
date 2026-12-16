@@ -173,6 +173,17 @@ export class ScrollPageVirtualizer {
     }
 
     /**
+     * Keep a block mounted even when it is outside the window.
+     *
+     * Used for the block the caret lives in: the sweep would otherwise detach
+     * it and take the visible caret with it. Like the pins `mount()` creates,
+     * this lasts until the next real user scroll.
+     */
+    public pin(block: object): void {
+        this._pinned.add(block);
+    }
+
+    /**
      * Drop the placeholder of a block that leaves the tree. Safe to call for
      * mounted / unknown blocks.
      */

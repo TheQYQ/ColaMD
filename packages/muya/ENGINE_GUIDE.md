@@ -48,6 +48,12 @@ Holds the runtime modules: `JSONState`, `InlineRenderer`, `Selection`, `Search`,
 
 All blocks extend `TreeNode → Parent → (Content | Format)` in `src/block/base/`. `Parent` owns a `LinkedList` of `children` plus an `attachments` list for non-state nodes (icons, checkboxes). `Content` is the leaf that owns the actual text; `Format` extends `Content` with inline-format handling.
 
+`LinkedList.offset(node)` (the sibling index every block's `path` getter needs — three times per keystroke) caches the position **on the node**, keyed by the owning list's id and revision. `insertBefore` and `remove` bump that revision, so any structural change invalidates the cached indexes while pure text edits do not. **Mutate a list only through those two methods** — a direct `node.next = …` would leave a stale index behind.
+
+### Viewport virtualization (`src/block/scrollPage/virtualizer.ts`)
+
+With the `virtualize` option on (the default), only the top-level blocks near the visible band keep their DOM; the others are replaced by **exact-height placeholders** (the block tree itself stays complete, so paths, undo and queryBlock keep working). The sweep runs on scroll/resize **and once right after a (re-)mount** — the latter matters: a sweep asked for before the container has a layout measures every height as 0 and detaches nothing, which would leave the whole document in the DOM until the user's first scroll. The post-layout sweep runs in an animation frame (before that frame is painted) and pins the caret's block so the sweep cannot take the visible caret with it.
+
 Concrete blocks live under `src/block/{commonMark,gfm,extra,content}` and **must be registered** in `src/block/index.ts::registerBlocks()`, which `Editor.init()` calls before constructing the root `ScrollPage`. `ScrollPage` (in `src/block/scrollPage/index.ts`) keeps a static `registeredBlocks` map; lookups go through `ScrollPage.loadBlock(blockName).create(muya, state)`. **Add a new block type → register it here, otherwise `loadBlock` will warn and return undefined.**
 
 `block/mixins/{containerQueryBlock,leafQueryBlock}.ts` are constructor mixins applied to block classes for `queryBlock`/path resolution (the ROADMAP notes this was a deliberate switch away from property mixins).

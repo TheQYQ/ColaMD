@@ -15,6 +15,9 @@ function createLinkedNode(): IMockNode {
         value,
         prev: null,
         next: null,
+        linkedIndex: -1,
+        linkedListId: -1,
+        linkedRevision: -1,
     };
 }
 
@@ -99,6 +102,36 @@ describe('test LinkedList', () => {
 
             const isolatedNode = createLinkedNode();
             expect(linkedList?.offset(isolatedNode)).toBe(-1);
+        });
+
+        it('invalidates a cached offset when the list changes', () => {
+            const first = createLinkedNode();
+            const second = createLinkedNode();
+            linkedList?.append(first, second);
+            expect(linkedList?.offset(first)).toBe(0);
+            expect(linkedList?.offset(second)).toBe(1);
+
+            // Insert in the middle: `second` moves one slot down.
+            const middle = createLinkedNode();
+            linkedList?.insertBefore(middle, second);
+            expect(linkedList?.offset(middle)).toBe(1);
+            expect(linkedList?.offset(second)).toBe(2);
+
+            // Remove the head: everything shifts down again.
+            linkedList?.remove(first);
+            expect(linkedList?.offset(middle)).toBe(0);
+            expect(linkedList?.offset(second)).toBe(1);
+        });
+
+        it('keeps the cached offset of a node that moved to another list', () => {
+            const node = createLinkedNode();
+            const other = createLinkedNode();
+            linkedList?.append(node, other);
+            expect(linkedList?.offset(node)).toBe(0);
+
+            const anotherList = new LinkedList<IMockNode>();
+            anotherList.append(node);
+            expect(anotherList.offset(node)).toBe(0);
         });
     });
 
