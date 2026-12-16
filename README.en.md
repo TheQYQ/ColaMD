@@ -10,7 +10,7 @@
 
 <p align="center">
   <b>A WYSIWYG Markdown editor</b><br>
-  <sub>Type prose, not markup · Windows / macOS / Linux · Its own engine, built in this repo</sub>
+  <sub>Type prose, not markup · Windows / macOS / Linux</sub>
 </p>
 
 <p align="center">
@@ -24,7 +24,7 @@
 
 ColaMD treats Markdown as **a rendered result**, not as source you type into: there is no caret sitting on a `##` or a `**`, only on the words themselves. What Typora-class tools made normal — write and it is already typeset — is the default here rather than a mode you switch into.
 
-What separates it from its peers is that **the engine is the project's own**. Parsing, typesetting, inline rendering, the undo stack and viewport virtualization are all implemented in this repository instead of wrapping a general rich-text editor and translating its output back to Markdown. Two consequences follow directly: round-trip conformance is measured rule by rule and published (**88.0%** of CommonMark, **86.6%** of GFM), and the cost of interacting with a large document is something the project controls — and can push down to the numbers below.
+Parsing, typesetting, inline rendering, the undo stack and viewport virtualization are all implemented in this repository. Round-trip conformance is measured rule by rule and published (**88.0%** of CommonMark, **86.6%** of GFM), and the cost of interacting with a large document has measured numbers behind it (see below).
 
 <br>
 
@@ -73,7 +73,7 @@ The typing median still carries the cost of the first batch — materializing th
 
 The same harness measured **43ms per keystroke**, **73fps** of scrolling and **424ms** to write a version-history snapshot before this round of changes. Two changes produced the shift: caching a block's sibling index on the node instead of rescanning the whole list on every lookup (engine `edit+flush` 1.7ms → 0.1ms), and moving viewport virtualization from "first scroll" to "first frame" (live DOM nodes on a 1MB document: 73,519 → 7,901). The second one is the larger effect: the main process's native CPU per keystroke fell from 19.5ms to 6.25ms.
 
-> Method, conclusions and raw data: [`packages/muya/docs/perf-baseline.md`](packages/muya/docs/perf-baseline.md). For why the engine was **not** rewritten in Rust: [`docs/PERF_PROFILE_RUST_REWRITE.md`](docs/PERF_PROFILE_RUST_REWRITE.md).
+> Method, conclusions and raw data: [`packages/muya/docs/perf-baseline.md`](packages/muya/docs/perf-baseline.md).
 
 <br>
 
@@ -157,20 +157,19 @@ Current gate baseline: `pnpm lint` at 86 warnings / 0 errors, unit tests at 150 
 
 ## Where to start reading the code
 
-| Document                                                             | Contents                                                                             |
-| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| [Codebase orientation](docs/CODEBASE_ORIENTATION.md)                 | Architecture, main flows, interfaces, data model, configuration                      |
-| [Project guide](docs/PROJECT_GUIDE.md)                               | Module map, feature→code index, measured baselines                                   |
-| [AGENTS.md](AGENTS.md)                                               | Environment pitfalls, gate baseline, code conventions, workflow                      |
-| [Engine guide](packages/muya/ENGINE_GUIDE.md)                        | Block tree, state model, plugin system, typography contract                          |
-| [Performance baseline](packages/muya/docs/perf-baseline.md)          | Before/after data and method for every optimization round                            |
-| [Profiling and the Rust question](docs/PERF_PROFILE_RUST_REWRITE.md) | Attribution of the per-keystroke main-process cost and scoring of 12 Rust candidates |
-| [Contributing](.github/CONTRIBUTING.md)                              | Branching, commit and review conventions                                             |
+| Document                                                    | Contents                                                        |
+| ----------------------------------------------------------- | --------------------------------------------------------------- |
+| [Codebase orientation](docs/CODEBASE_ORIENTATION.md)        | Architecture, main flows, interfaces, data model, configuration |
+| [Project guide](docs/PROJECT_GUIDE.md)                      | Module map, feature→code index, measured baselines              |
+| [AGENTS.md](AGENTS.md)                                      | Environment pitfalls, gate baseline, code conventions, workflow |
+| [Engine guide](packages/muya/ENGINE_GUIDE.md)               | Block tree, state model, plugin system, typography contract     |
+| [Performance baseline](packages/muya/docs/perf-baseline.md) | Before/after data and method for every optimization round       |
+| [Contributing](.github/CONTRIBUTING.md)                     | Branching, commit and review conventions                        |
 
 <br>
 
 ## Credits and license
 
-This project is a fork of [MarkText](https://github.com/marktext/marktext); its copyright notice is preserved in [LICENSE](LICENSE) as the MIT license requires.
+This project is released under the **MIT** license; the full text is in [LICENSE](LICENSE).
 
 **MIT** · Copyright (c) 2019-present The ColaMD Authors

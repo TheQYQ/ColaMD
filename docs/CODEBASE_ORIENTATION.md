@@ -10,7 +10,7 @@
 
 ## 0. 三十秒版本
 
-ColaMD 是一个 **Electron 桌面端所见即所得（WYSIWYG）Markdown 编辑器**，Typora 风格界面，是 MarkText 的 fork（MIT）。仓库是 pnpm monorepo，两个包：
+ColaMD 是一个 **Electron 桌面端所见即所得（WYSIWYG）Markdown 编辑器**，Typora 风格界面，MIT 许可。仓库是 pnpm monorepo，两个包：
 
 | 包                 | 名             | 角色                                                                 |
 | ------------------ | -------------- | -------------------------------------------------------------------- |

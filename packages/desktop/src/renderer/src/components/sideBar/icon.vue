@@ -1,24 +1,22 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import fileIcons from '@marktext/file-icons'
-import '@marktext/file-icons/build/index.css'
+import { db } from 'atom-file-icons'
+import 'atom-file-icons/dist/index.css'
 
 const props = defineProps<{
   name: string
 }>()
 
-// The legacy `muya/lib/ui/fileIcons` wrapper added a `getClassByName(name)`
-// helper around the raw package's `matchName(name)?.getClass(0, false)`.
-// Inline that here so we depend on `@marktext/file-icons` directly.
+// The icon database is the file-icons/atom data set (MIT) as a plain JS port.
+// `matchName` resolves a file name to its icon; `getClass(0)` yields
+// "<icon-class> <light-colour>", which the stylesheet renders as the glyph.
 const getClassByName = (name: string): string | null => {
-  const icon = fileIcons.matchName(name)
-  return icon ? icon.getClass(0, false) : null
+  const icon = db.matchName(name)
+  return icon ? icon.getClass(0) : null
 }
 
 const className = computed<string[]>(() => {
-  let classNames: string | null | undefined = getClassByName(
-    props.name ? props.name : 'mock.md'
-  )
+  let classNames: string | null | undefined = getClassByName(props.name ? props.name : 'mock.md')
 
   if (!classNames) {
     // Use fallback icon when the icon is unknown.

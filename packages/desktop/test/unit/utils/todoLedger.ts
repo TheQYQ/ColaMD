@@ -19,8 +19,8 @@
 // Provenance: PROJECT_GUIDE §13 measured 55 under this 口径 on 2026-09-26
 // (TODO/FIXME/HACK, vendored excluded). The tree now carries 51: four
 // markers disappeared with later batches (none of them this fork added —
-// every remaining site is inherited from upstream MarkText or the muya
-// engine, which is itself worth knowing).
+// every remaining site is inherited from upstream or the muya engine,
+// which is itself worth knowing).
 
 export interface TodoSite {
   /** Repo-root-relative file the marker sits in. */
@@ -44,149 +44,147 @@ export const EXCLUDED: { file: string; reason: string }[] = [
 ]
 
 export const todoSites: TodoSite[] = [
-  // --- desktop: main process (all inherited from upstream MarkText) -------
+  // --- desktop: main process (all inherited from upstream) -------
   {
     file: 'packages/desktop/src/main/app/index.ts',
     text: "TODO: Do nothing, maybe we'll add screenCapture later on Linux and Windows.",
     count: 1,
     reason:
-      'upstream MarkText: screen capture deliberately unimplemented off macOS; product decision, no issue filed'
+      'upstream: screen capture deliberately unimplemented off macOS; product decision, no issue filed'
   },
   {
     file: 'packages/desktop/src/main/app/paths.ts',
     text: 'TODO(sessions): enable this...',
     count: 1,
     reason:
-      'upstream MarkText: session-restore path resolution left disabled; the sessions feature is not ported'
+      'upstream: session-restore path resolution left disabled; the sessions feature is not ported'
   },
   {
     file: 'packages/desktop/src/main/app/windowManager.ts',
     text: 'TODO(need::refactor): Please see #1035.',
     count: 1,
     reason:
-      'upstream MarkText #1035 (window-manager refactor); blocked on the same redesign as the watcher'
+      'inherited from upstream: window-manager refactor tracked as GH#1035; blocked on the same redesign as the watcher'
   },
   {
     file: 'packages/desktop/src/main/filesystem/markdown.ts',
     text: 'TODO: Use streams to not buffer the file multiple times and only guess',
     count: 1,
     reason:
-      'upstream MarkText: encoding detection buffers the whole file; a streaming rewrite is perf work, no correctness impact'
+      'upstream: encoding detection buffers the whole file; a streaming rewrite is perf work, no correctness impact'
   },
   {
     file: 'packages/desktop/src/main/filesystem/watcher.ts',
     text: 'TODO(refactor): Please see GH#1035.',
     count: 1,
-    reason: 'upstream MarkText #1035 (watcher redesign)'
+    reason: 'inherited from upstream: watcher redesign tracked as GH#1035'
   },
   {
     file: 'packages/desktop/src/main/filesystem/watcher.ts',
     text: 'HACK: But this should be removed completely in #1034/#1035.',
     count: 1,
     reason:
-      'upstream MarkText #1034/#1035: the HACK disappears together with the watcher redesign above'
+      'inherited from upstream (GH#1034/#1035): the HACK disappears together with the watcher redesign above'
   },
   {
     file: 'packages/desktop/src/main/menu/actions/colamd.ts',
     text: 'TODO: We should ask the user, so that the user can save all documents and',
     count: 1,
     reason:
-      'upstream MarkText: a save-all prompt on quit is a product decision; current flow asks per document'
+      'upstream: a save-all prompt on quit is a product decision; current flow asks per document'
   },
   {
     file: 'packages/desktop/src/main/menu/actions/edit.ts',
     text: 'TODO(Refactor): Move to filesystem and provide generic API to search files in directories.',
     count: 1,
-    reason:
-      'upstream MarkText: directory search belongs in the filesystem layer once a generic API exists'
+    reason: 'upstream: directory search belongs in the filesystem layer once a generic API exists'
   },
   {
     file: 'packages/desktop/src/main/menu/actions/file.ts',
     text: 'TODO(refactor): "save" and "save as" should be moved to the editor window (editor.js) and',
     count: 1,
     reason:
-      'upstream MarkText: save handlers belong in the editor window after the main/renderer split settles'
+      'upstream: save handlers belong in the editor window after the main/renderer split settles'
   },
   {
     file: 'packages/desktop/src/main/menu/templates/edit.ts',
     text: 'TODO: Remove this menu entry and add it to the command palette (#1408).',
     count: 1,
     reason:
-      'upstream MarkText #1408: entry superseded by the command palette; removal must update the menu-template golden spec'
+      'inherited from upstream (GH#1408): entry superseded by the command palette; removal must update the menu-template golden spec'
   },
   {
     file: 'packages/desktop/src/main/menu/templates/help.ts',
     text: 'TODO: If not updatable, allow to check whether there is a new version available.',
     count: 1,
-    reason: 'upstream MarkText: manual update check for non-updatable builds'
+    reason: 'upstream: manual update check for non-updatable builds'
   },
   {
     file: 'packages/desktop/src/main/preferences/index.ts',
     text: "TODO(fxha): For performance reasons, we should try to replace 'electron-store' because",
     count: 1,
     reason:
-      'upstream MarkText (fxha): electron-store performance; replacing the store is a migration project, not a drive-by'
+      'inherited from upstream: electron-store performance; replacing the store is a migration project, not a drive-by'
   },
   {
     file: 'packages/desktop/src/main/utils/imagePathAutoComplement.ts',
     text: 'TODO(need::refactor): Refactor this file. Just return an array of directories and files without caching and watching?',
     count: 1,
     reason:
-      'upstream MarkText: the cache+watch design predates the tree store; rewrite as a plain directory scan'
+      'upstream: the cache+watch design predates the tree store; rewrite as a plain directory scan'
   },
   {
     file: 'packages/desktop/src/main/utils/index.ts',
     text: 'TODO: Remove this function and load the recommend title from the editor (renderer) when',
     count: 1,
     reason:
-      'upstream MarkText: the recommended title should come from the renderer once an IPC shape for it exists'
+      'upstream: the recommended title should come from the renderer once an IPC shape for it exists'
   },
   {
     file: 'packages/desktop/src/main/windows/editor.ts',
     text: "TODO: Close all watchers etc. Should we do this manually or listen to 'quit' event?",
     count: 1,
     reason:
-      'upstream MarkText exit cluster: quit-time watcher teardown vs the quit-event ordering (see the cluster entry below)'
+      'inherited from upstream: exit cluster: quit-time watcher teardown vs the quit-event ordering (see the cluster entry below)'
   },
   {
     file: 'packages/desktop/src/main/windows/editor.ts',
     text: "TODO: Don't allow new files if quitting.",
     count: 4,
     reason:
-      'upstream MarkText exit cluster (4 identical sites): guard new-file opens while quitting. Needs a product decision on quit semantics — race window vs hard block — before any fix; register an issue first, do not drive-by delete'
+      'inherited from upstream: exit cluster (4 identical sites): guard new-file opens while quitting. Needs a product decision on quit semantics — race window vs hard block — before any fix; register an issue first, do not drive-by delete'
   },
-  // --- desktop: renderer (all inherited from upstream MarkText) -----------
+  // --- desktop: renderer (all inherited from upstream) -----------
   {
     file: 'packages/desktop/src/renderer/src/commands/index.ts',
     text: "TODO: Find next/previous doesn't work.",
     count: 1,
-    reason: 'upstream MarkText: in-editor find is not wired to the command palette yet'
+    reason: 'upstream: in-editor find is not wired to the command palette yet'
   },
   {
     file: 'packages/desktop/src/renderer/src/components/editorWithTabs/useEditorImages.ts',
     text: 'TODO(Refactor): Refactor this method.',
     count: 1,
-    reason:
-      'upstream MarkText: method predates the image-action split; cleanup rides the next image-pass'
+    reason: 'upstream: method predates the image-action split; cleanup rides the next image-pass'
   },
   {
     file: 'packages/desktop/src/renderer/src/prefComponents/image/components/uploader/services.ts',
     text: 'TODO: Remove information from other vue source files into this file.',
     count: 1,
-    reason: 'upstream MarkText: uploader option sources are still scattered across .vue files'
+    reason: 'upstream: uploader option sources are still scattered across .vue files'
   },
   {
     file: 'packages/desktop/src/renderer/src/prefComponents/keybindings/key-input-dialog.vue',
     text: 'FIXME: You can still write in the textbox while composition.',
     count: 1,
     reason:
-      'upstream MarkText: IME composition still reaches the box; needs a composition-aware guard (real UX bug, low severity)'
+      'upstream: IME composition still reaches the box; needs a composition-aware guard (real UX bug, low severity)'
   },
   {
     file: 'packages/desktop/src/renderer/src/prefComponents/keybindings/key-input-dialog.vue',
     text: 'TODO: Show shake animation on error text.',
     count: 1,
-    reason: 'upstream MarkText: cosmetic affordance, no functional gap today'
+    reason: 'upstream: cosmetic affordance, no functional gap today'
   },
   // --- muya engine (all inherited from upstream @JOCS notes) --------------
   {

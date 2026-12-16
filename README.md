@@ -10,7 +10,7 @@
 
 <p align="center">
   <b>所见即所得的 Markdown 编辑器</b><br>
-  <sub>输入即排版，不见标记 · Windows / macOS / Linux · 引擎自研，仓库内闭环</sub>
+  <sub>输入即排版，不见标记 · Windows / macOS / Linux</sub>
 </p>
 
 <p align="center">
@@ -24,7 +24,7 @@
 
 ColaMD 是一个把 Markdown **当成排版结果**来编辑的桌面编辑器：屏幕上没有 `##`、`**` 这类标记的光标只有文字本身。用户在 Typora 那一类工具里养成的习惯——写完即所得、所见即所得——是它的默认状态，而不是需要切换的模式。
 
-它与同类工具的差别在于**引擎自研**：解析、排版、内联渲染、撤销栈、视口虚拟化全部在同一个仓库里实现，而不是套一层现成的富文本编辑器再翻译成 Markdown。这带来两个直接结果：往返一致性能被逐条测量并公开（CommonMark **88.0%** / GFM **86.6%**），以及大文档的交互成本是被自己控制、可以压到实测数字的。
+解析、排版、内联渲染、撤销栈、视口虚拟化都在这个仓库里实现。往返一致性能被逐条测量并公开（CommonMark **88.0%** / GFM **86.6%**），大文档的交互成本也有实测数字可查（见下文）。
 
 <br>
 
@@ -73,7 +73,7 @@ ColaMD 是一个把 Markdown **当成排版结果**来编辑的桌面编辑器�
 
 同一份基准在优化前是：输入 **43ms/键**、滚动 **73fps**、版本历史写入 **424ms**。带来变化的改动有两个——把链表的兄弟下标从每次全表扫描改成节点缓存（引擎 `edit+flush` 1.7ms → 0.1ms），以及让视口虚拟化从"第一次滚动"提前到"第一帧"（1MB 文档的活 DOM 节点 73,519 → 7,901）。后者是主因：主进程每键的原生 CPU 从 19.5ms 降到 6.25ms。
 
-> 结论、方法与全部原始数据见 [`packages/muya/docs/perf-baseline.md`](packages/muya/docs/perf-baseline.md)；为什么**没有**把引擎换成 Rust，见 [`docs/PERF_PROFILE_RUST_REWRITE.md`](docs/PERF_PROFILE_RUST_REWRITE.md)。
+> 结论、方法与全部原始数据见 [`packages/muya/docs/perf-baseline.md`](packages/muya/docs/perf-baseline.md)。
 
 <br>
 
@@ -157,20 +157,19 @@ pnpm --filter muya-e2e e2e:chromium  # 引擎的浏览器套件
 
 ## 读代码从这里开始
 
-| 文档                                                      | 内容                                         |
-| --------------------------------------------------------- | -------------------------------------------- |
-| [代码库速览](docs/CODEBASE_ORIENTATION.md)                | 架构、核心流程、接口面、数据模型、配置与部署 |
-| [项目指南](docs/PROJECT_GUIDE.md)                         | 模块地图、功能→代码定位表、实测基线          |
-| [AGENTS.md](AGENTS.md)                                    | 环境坑、门禁基线、代码约定、协作流程         |
-| [引擎指南](packages/muya/ENGINE_GUIDE.md)                 | 块树、状态机、插件机制、排版契约             |
-| [性能基线](packages/muya/docs/perf-baseline.md)           | 每一轮优化的前后数据与方法                   |
-| [性能剖析与 Rust 评估](docs/PERF_PROFILE_RUST_REWRITE.md) | 主进程每键成本的归因与 12 个 Rust 候选的打分 |
-| [贡献指南](.github/CONTRIBUTING.md)                       | 分支、提交、评审约定                         |
+| 文档                                            | 内容                                         |
+| ----------------------------------------------- | -------------------------------------------- |
+| [代码库速览](docs/CODEBASE_ORIENTATION.md)      | 架构、核心流程、接口面、数据模型、配置与部署 |
+| [项目指南](docs/PROJECT_GUIDE.md)               | 模块地图、功能→代码定位表、实测基线          |
+| [AGENTS.md](AGENTS.md)                          | 环境坑、门禁基线、代码约定、协作流程         |
+| [引擎指南](packages/muya/ENGINE_GUIDE.md)       | 块树、状态机、插件机制、排版契约             |
+| [性能基线](packages/muya/docs/perf-baseline.md) | 每一轮优化的前后数据与方法                   |
+| [贡献指南](.github/CONTRIBUTING.md)             | 分支、提交、评审约定                         |
 
 <br>
 
 ## 致谢与许可
 
-本项目源自 [MarkText](https://github.com/marktext/marktext) 的 fork，其版权声明按 MIT 许可要求保留在 [LICENSE](LICENSE) 中。
+本项目以 **MIT** 许可发布，完整条款见 [LICENSE](LICENSE)。
 
 **MIT** · Copyright (c) 2019-present The ColaMD Authors
