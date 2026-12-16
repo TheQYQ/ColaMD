@@ -106,22 +106,39 @@ const scrollSample = (page: Page): Promise<{ fps: number; frames: number }> =>
     return { fps: frames / ((performance.now() - started) / 1000), frames }
   })
 
+// A single TOC jump is noisy enough to invent regressions: one run showed
+// 99ms before the sweep-on-first-paint change and 157ms after, while a
+// 6-sample A/B on the same machine measured a 43ms median on BOTH sides.
+// Sample it a few times (resetting the viewport so every sample is a real
+// jump) and report the median.
+const TOC_JUMP_SAMPLES = 3
+
 const tocJump = async (app: ElectronApplication, page: Page): Promise<number> => {
   await ensureTocVisible(app, page)
-  await page.evaluate(() => {
-    const el = document.querySelector('.editor-component') as HTMLElement | null
-    if (el) el.scrollTop = 0
-  })
   const item = page.locator('.side-bar-toc .el-tree-node__label').last()
-  const started = Date.now()
-  await item.click()
-  await page.waitForFunction(
-    () =>
-      ((document.querySelector('.editor-component') as HTMLElement | null)?.scrollTop ?? 0) > 100,
-    null,
-    { timeout: 30_000 }
-  )
-  return Date.now() - started
+  const samples: number[] = []
+
+  for (let i = 0; i < TOC_JUMP_SAMPLES; i++) {
+    // Back to the top first: after a jump the container already sits at the
+    // destination, so a repeated click would move nothing.
+    await page.evaluate(() => {
+      const el = document.querySelector('.editor-component') as HTMLElement | null
+      if (el) el.scrollTop = 0
+    })
+    await page.waitForTimeout(500)
+
+    const started = Date.now()
+    await item.click()
+    await page.waitForFunction(
+      () =>
+        ((document.querySelector('.editor-component') as HTMLElement | null)?.scrollTop ?? 0) > 100,
+      null,
+      { timeout: 30_000 }
+    )
+    samples.push(Date.now() - started)
+  }
+
+  return median(samples)
 }
 
 const sourceToggle = async (
