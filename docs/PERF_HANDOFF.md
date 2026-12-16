@@ -265,7 +265,9 @@ Playwright 附着的一次运行（`smoke.js`）：从进程启动到正文出�
 
 ## 8. 测量工具箱
 
-全部在仓库外：`C:\Users\lyg\AppData\Local\Temp\colamd-perf\`（Git Bash 下是 `/tmp/colamd-perf/`）。**系统临时目录可能被清理，接手后先整体复制到别处。** 脚本只依赖仓库里现成的 `packages/desktop/node_modules`（playwright、electron）与 Node 26。
+> **2026-12-16 注**：本节及下文提到的仓库外探针（`colamd-perf/` 目录下的 `ops.js` / `typing.js` / `profile-window.js` / `trace.js` / `axflag.js` 等，以及它们产出的 `results/` 日志）**已随该目录一并清理**，本仓库不保留。下面各节记录的是**当时**的读数与命令，重跑需要自己写探针——仓库内的等价物是 `pnpm -C packages/muya test:perf`（引擎微基准）与 `pnpm -C packages/desktop exec playwright test --config=test/e2e/playwright.config.ts test/e2e/perf-matrix.bench.spec.ts`（应用级矩阵，需 `COLAMD_PERF_MATRIX=1`）；逐操作归因与函数级 CDP profile 没有仓库内等价物。
+
+原先在仓库外：`C:\Users\lyg\AppData\Local\Temp\colamd-perf\`（Git Bash 下是 `/tmp/colamd-perf/`），后迁到 `D:/code/VibeCoding_Self/colamd-perf/`（该目录 2026-12-16 已清理）。脚本只依赖仓库里现成的 `packages/desktop/node_modules`（playwright、electron）与 Node 26。
 
 | 文件                        | 作用                                                                                 | 运行方式（在仓库根目录）                                                            |
 | --------------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
@@ -312,12 +314,12 @@ Playwright 附着的一次运行（`smoke.js`）：从进程启动到正文出�
 
 ## 10. 第二轮进展（2026-12-14，接手者）
 
-> 工具已整体复制到仓库外的持久目录 `D:/code/VibeCoding_Self/colamd-perf/`（系统临时目录可能被清理），`lib.js` 第 9 行仓库路径不变。以下命令均在仓库根目录执行、脚本路径指向该副本。**源码仍然零改动**（`git status` 与 §9 一致，四处未提交改动不是本任务的）。
+> 工具当时放在仓库外的持久目录 `D:/code/VibeCoding_Self/colamd-perf/`（2026-12-16 已清理，见 §8 注）。以下命令均在仓库根目录执行、脚本路径指向该副本。**源码仍然零改动**（`git status` 与 §9 一致，四处未提交改动不是本任务的）。
 
 ### 10.1 基线复现【实测】
 
-- `node D:/code/VibeCoding_Self/colamd-perf/axflag.js 100,1000 30 5000`（日志 `results/axflag-rerun.log`）：100KB 刚打开 9.30–9.54ms/键、5 秒后 104.96–108.99ms/键；1MB 2411–2797ms/键；两个尺寸下 `--disable-renderer-accessibility` 变体与出厂状态无差别（AX 状态都仍是 true）。与 §1 表格逐档吻合。
-- `node D:/code/VibeCoding_Self/colamd-perf/trace.js 100 10 5000`（日志 `results/trace-rerun.log`）：92.7ms/键、主进程 126.6ms/键，`BrowserAccessibilityManager::OnAccessibilityEvents` self=890.0ms / 19 次，浏览器主线程 busy 965ms——与 §3.4 的 887.6ms/19 次一致。
+- `node axflag.js 100,1000 30 5000`（当时的脚本在已清理的 `colamd-perf/` 目录，日志 `results/axflag-rerun.log`）：100KB 刚打开 9.30–9.54ms/键、5 秒后 104.96–108.99ms/键；1MB 2411–2797ms/键；两个尺寸下 `--disable-renderer-accessibility` 变体与出厂状态无差别（AX 状态都仍是 true）。与 §1 表格逐档吻合。
+- `node trace.js 100 10 5000`（同上）：92.7ms/键、主进程 126.6ms/键，`BrowserAccessibilityManager::OnAccessibilityEvents` self=890.0ms / 19 次，浏览器主线程 busy 965ms——与 §3.4 的 887.6ms/19 次一致。
 
 ### 10.2 §6-1 已完成：无障碍真正关闭时的击键成本【实测】
 
@@ -356,7 +358,7 @@ Playwright 附着的一次运行（`smoke.js`）：从进程启动到正文出�
 
 ## 11. 第三轮实测（2026-12-14，接手者）：机制、矩阵与补齐项
 
-> 工具在 `D:/code/VibeCoding_Self/colamd-perf/`。本节全部【实测】，出处为 `results/` 下的日志名。源码仍然零改动。
+> 工具当时在 `D:/code/VibeCoding_Self/colamd-perf/`（2026-12-16 已清理，见 §8 注）。本节全部【实测】，出处为 `results/` 下的日志名。源码仍然零改动。
 
 ### 11.1 无障碍成本的机制（§6-2、§6-3 的回答）
 
@@ -488,7 +490,7 @@ Playwright 附着的一次运行（`smoke.js`）：从进程启动到正文出�
   - **B. 保持开启，但把"每键全量更新"改为按需/节流**：不牺牲任何默认功能，但【推断】收益远小于关断（Chromium 内部行为不可控，可能只拿到部分），需要一轮实验验证，风险是到不了 45×。
   - **C. 检测到辅助技术才开启**（Chromium 本来的启发式）：A11Y-11 注释明确说这个启发式在本平台不可靠（这正是当初无条件开启的理由），所以 C 会把"树一定存在"这个保证打破——等于部分回退 A11Y-11。
 - **收益**（关断路径，全部【实测】）：打字 100KB 11×、1MB 45×、4MB 286×；搜索主进程 1,484×；IME 30–70×；撤销 16×；目录跳转的主进程 3,343ms 归零【推断，同为 AX 主导】；冷启动主进程也少一笔 AX 初始化【推断，未单测】。
-- **验证方法**：前后用 `node axflag.js 100,1000 30 5000`、`node searchaxoff.js 1000 9`、`node imeaxoff.js 1000` 同参数对比（脚本在 `D:/code/VibeCoding_Self/colamd-perf/`）；既有门禁 `pnpm check`（基线 86 warnings/0 errors）、`pnpm test:unit`（150 文件/1421+1）、`pnpm test:e2e`（`accessibility-tree.spec.ts` 按所选路径调整并保持通过）、`pnpm -C packages/muya test:spec`；NVDA 手动清单 `docs/NVDA_MANUAL_CHECKLIST.md` 在路径 A 下需重跑一次确认设置开关有效。
+- **验证方法**：前后用 `node axflag.js 100,1000 30 5000`、`node searchaxoff.js 1000 9`、`node imeaxoff.js 1000` 同参数对比（脚本在已清理的 `colamd-perf/` 目录，需自备）；既有门禁 `pnpm check`（基线 86 warnings/0 errors）、`pnpm test:unit`（150 文件/1421+1）、`pnpm test:e2e`（`accessibility-tree.spec.ts` 按所选路径调整并保持通过）、`pnpm -C packages/muya test:spec`；NVDA 手动清单 `docs/NVDA_MANUAL_CHECKLIST.md` 在路径 A 下需重跑一次确认设置开关有效。
 - **风险**：路径 A 涉及无障碍默认行为变化（需用户批准）；路径 B 收益不确定；两者都不改引擎。
 
 ### 12.2 R2：引擎击键管线去线性化【AX 关断后的剩余瓶颈，1MB 档从 54ms 再往下】
@@ -567,7 +569,7 @@ Playwright 附着的一次运行（`smoke.js`）：从进程启动到正文出�
 
 门控特意抽成模块级函数而非留在 `ready()` 内联：`ready` 已顶着 `max-lines-per-function 173` 的阈值（`eslint.config.js:334-338`），内联会超 1 行变 warning（实测踩到过，抽出后归零）。
 
-### 13.2 门禁结果（全部本机实测，日志在 `D:/code/VibeCoding_Self/colamd-perf/results/`）
+### 13.2 门禁结果（全部本机实测，日志在当时的 `colamd-perf/results/`，该目录已清理）
 
 | 门禁                                     | 退出码                   | 结果 / 备注                                                                                                                                                                                                                                                                                                      |
 | ---------------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
