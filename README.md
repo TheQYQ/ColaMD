@@ -34,7 +34,7 @@ ColaMD 是一个把 Markdown **当成排版结果**来编辑的桌面编辑器�
   <img src="docs/screenshots/editor.png" alt="ColaMD 所见即所得编辑界面" width="880">
 </p>
 
-左边是文件树，中间是排好版的正文——光标停在文字上，`**` 与 `##` 这类标记不可见。右侧可以切成大纲或版本历史：
+左边是文件树，中间是排好版的正文——光标停在文字上，`**` 与 `##` 这类标记不可见。侧栏可以在文件树、大纲和版本历史之间切换：
 
 <p align="center">
   <img src="docs/screenshots/outline.png" alt="ColaMD 大纲面板" width="880">

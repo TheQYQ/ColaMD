@@ -34,7 +34,7 @@ Parsing, typesetting, inline rendering, the undo stack and viewport virtualizati
   <img src="docs/screenshots/editor.png" alt="ColaMD's WYSIWYG editing surface" width="880">
 </p>
 
-The file tree is on the left, the typeset document in the middle — the caret lives on words, and markup like `**` or `##` stays invisible. The panel on the right switches between the outline and the version history:
+The file tree is on the left, the typeset document in the middle — the caret lives on words, and markup like `**` or `##` stays invisible. The side panel switches between the file tree, the outline and the version history:
 
 <p align="center">
   <img src="docs/screenshots/outline.png" alt="ColaMD's outline panel" width="880">
