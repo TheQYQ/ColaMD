@@ -35,7 +35,7 @@ Electron 桌面端所见即所得 Markdown 编辑器（Typora 式界面），mon
 | `pnpm knip` | 0 | 只查依赖 |
 | `python3 scripts/check-theme-contrast.py` | 0 | 2026-11-02 起接进 `lint.yml`（#GUI-B9）：32 份 `*.theme.css` × 3 对固定色对（主按钮 / 侧栏文字 / 正文）≥ 4.5:1。**渐变按每一个 stop 量、取最差**；**解析不出的色对判失败而不是跳过**——上一版正是那句 `continue` 让 one-dark 的白字渐变（实测 3.98:1）读成 OK。`--fix` 只改平色变量值，多 stop 的值它会拒绝并说明理由。 |
 | `pnpm knip:full` | 0 | 2026-10-07 清零（9 项：7 去 export + 2 接真实消费者），**同日起接进 `lint.yml` 成为门禁**；例外清单在 `knip.json` |
-| `pnpm test:e2e` | 视机器而定 | Playwright 真窗口、`workers: 1`。红先用**不含改动的对照跑**定性再分类，别直接写"抖动"（已知的间歇形状记录在 `PROJECT_GUIDE` §14 下方的抖动日志）。**2026-12-16 本机基线：308 通过 / 16 跳过 / 0 失败**（83 个 spec 文件；16 个跳过全是环境条件性——pandoc CLI 未装 4 条、opt-in 基准 8 条、其余 4 条登记在 `test/unit/utils/skipLedger.ts`） |
+| `pnpm test:e2e` | 视机器而定 | Playwright 真窗口、`workers: 1`。红先用**不含改动的对照跑**定性再分类，别直接写"抖动"（已知的间歇形状记录在 `PROJECT_GUIDE` §14 下方的抖动日志）。**2026-12-16 本机基线：312 通过 / 12 跳过 / 0 失败**（83 个 spec 文件；12 个跳过全是条件性——opt-in 基准 8 条 + 4 条无条件跳过登记在 `test/unit/utils/skipLedger.ts`。**pandoc 4 条会随本机是否装了 CLI 变动**：装了 CLI 时它们跑起来并通过，计数变成 308/16；`e2e.yml` 的 CI 装了 pandoc，所以 CI 侧是 312/12） |
 | `pnpm -C packages/muya lint` | 0 | **9 warnings / 0 errors**（= 基线；2026-12-16 本机复测 exit 0） |
 | `pnpm -C packages/muya test` | 0 | **225 文件 / 1516 通过**（2026-12-16 本机复测；`vite.config.ts` 的 `include` 是 `src/**/__tests__/**/*.{spec,test}.ts`，两个 `*.bench.spec.ts` 被 `exclude` 排除，所以文件数比 `git ls-files` 数出的 227 少 2） |
 | `pnpm -C packages/muya test:spec` | 0 | **5 文件 / 1359 通过**；CommonMark **88.0%** / GFM **86.6%**，逐条状态在 `packages/muya/test/spec/conformance.md` |

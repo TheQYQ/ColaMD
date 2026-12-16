@@ -259,12 +259,12 @@ electron-builder（`packages/desktop/electron-builder.yml`）：`appId com.colam
 
 > 口径（2026-10-03 复核；desktop 单测行 2026-10-07 随 pathScope 批次 C 更新；**全表 2026-12-16 随性能批次重数**）：`spec 文件` 一列与 desktop 单测的用例量是实测（`git ls-files` 逐套计数 / `pnpm test:unit` 退出 0）；desktop E2E 用例数取 2026-09-30 全量核查的 `--list` 计数；其余 `~用例量级` 仍是旧估算，别当基线引用。**这一表此前有两处形态问题，同批修掉**：desktop 单测那一行**漏了 `配置` 单元格**，且它下面多一个空行把表格从中间截断（Markdown 里空行之后的那几行不再属于同一张表）。
 
-**2026-12-16 那次重数的来源**（本机实测，Windows 腿）：desktop 单测 150 文件 / **1426 通过 + 1 跳过**（`pnpm test:unit` 退出 0，用时 37.31s）；desktop E2E **83 个 spec 文件**、`pnpm test:e2e` **308 通过 / 16 跳过 / 0 失败**（16 个跳过全是环境条件性：pandoc CLI 未装 4 条、opt-in 基准 8 条、其余 4 条登记在 `test/unit/utils/skipLedger.ts`）；muya 单测 **225 文件 / 1516 通过**——`vite.config.ts` 的 `include` 是 `src/**/__tests__/**/*.{spec,test}.ts`，两个 `*.bench.spec.ts`（`keystrokePipeline` / `scrollPageRender`）被 `exclude` 排除，所以文件数比 `git ls-files` 数出的 227 少 2；muya 一致性 **5 文件 / 1359 通过**（CommonMark 88.0% / GFM 86.6% 未回退）。desktop E2E 的 83 比上一档记的 78 多 5：其中 **3 份此前就漏计**（`menu-bar-keyboard.spec.ts` / `source-code-viewport.spec.ts` / `image-clipboard-paste.spec.ts`，2026-11-02 / 11-03 / 11-09 落库），另 2 份是 2026-12-14 / 12-15 新增的 `accessibility-default.spec.ts` 与 `perf-matrix.bench.spec.ts`。
+**2026-12-16 那次重数的来源**（本机实测，Windows 腿）：desktop 单测 150 文件 / **1426 通过 + 1 跳过**（`pnpm test:unit` 退出 0，用时 37.31s）；desktop E2E **83 个 spec 文件**、`pnpm test:e2e` **312 通过 / 12 跳过 / 0 失败**（12 个跳过全是条件性：opt-in 基准 8 条 + 4 条无条件跳过登记在 `test/unit/utils/skipLedger.ts`；另有 4 条 pandoc 用例**随本机是否装了 CLI 变动**——装了 CLI 它们通过、计数变 308/16，CI 的 `e2e.yml` 装了 pandoc 故 CI 侧为 312/12）；muya 单测 **225 文件 / 1516 通过**——`vite.config.ts` 的 `include` 是 `src/**/__tests__/**/*.{spec,test}.ts`，两个 `*.bench.spec.ts`（`keystrokePipeline` / `scrollPageRender`）被 `exclude` 排除，所以文件数比 `git ls-files` 数出的 227 少 2；muya 一致性 **5 文件 / 1359 通过**（CommonMark 88.0% / GFM 86.6% 未回退）。desktop E2E 的 83 比上一档记的 78 多 5：其中 **3 份此前就漏计**（`menu-bar-keyboard.spec.ts` / `source-code-viewport.spec.ts` / `image-clipboard-paste.spec.ts`，2026-11-02 / 11-03 / 11-09 落库），另 2 份是 2026-12-14 / 12-15 新增的 `accessibility-default.spec.ts` 与 `perf-matrix.bench.spec.ts`。
 
 | 套件                           | spec 文件                | 用例量级           | 配置                                                                                |
 | ------------------------------ | ------------------------ | ------------------ | ----------------------------------------------------------------------------------- |
 | desktop 单测 `test/unit/specs` | 150                      | 1426 通过 + 1 跳过 | `vitest.config.ts`（jsdom + globals，alias `@`/`common`/`@shared`/`main_renderer`） |
-| desktop E2E `test/e2e`         | 83（+12 个 `data/*.md`） | 308 通过 / 16 跳过 | `test/e2e/playwright.config.ts`，`workers: 1`，30s 超时                             |
+| desktop E2E `test/e2e`         | 83（+12 个 `data/*.md`） | 312 通过 / 12 跳过 | `test/e2e/playwright.config.ts`，`workers: 1`，30s 超时                             |
 | muya 单测 `src/**/__tests__`   | 225                      | 1516               | 默认配置在 `vite.config.ts`（引擎无独立 `vitest.config.ts`），`css: true`           |
 | muya 一致性 `test/spec`        | 5                        | 1359 通过          | `vitest.spec.config.ts`，happy-dom                                                  |
 | muya E2E `e2e/tests`           | 71                       | ~323               | 独立工作区，`webServer` Vite :5174 载 `e2e/host/`                                   |
@@ -538,7 +538,7 @@ AGENTS.md 的门禁表把"已知间歇形状"指到这里。这里只收**有 ru
 - 主题截图基线：`test/e2e/theme-visual-baseline.spec.ts` + `test/e2e/theme-baseline/` 66 份 PNG（33 主题 × 首屏/底部）。它把 Windows 字体渲染钉进 PNG，因此只作 win32 本地门，CI 的 linux/macos e2e 腿整组跳过（豁免登记在 `test/unit/utils/skipLedger.ts`）。
 - 源码模式键入基准：`test/e2e/source-mode-perf.bench.spec.ts`，opt-in（`COLAMD_PERF_BENCH=1`），默认 4 条 skip、不进 CI；性能数字的唯一出处仍是 `packages/muya/docs/perf-baseline.md`。
 - 屏幕阅读器：`docs/NVDA_MANUAL_CHECKLIST.md` 是逐场景"应该听到什么"的手测清单。AX 树结构由 `accessibility-tree.spec.ts` 自动断言；**播报质量从未被验证**（维护者为自用场景决定不跑），不要据此写"已通过"。
-- 数字面板：入口 JS 128,721 B / 入口 CSS 402,019 B（§14 上表）、desktop 单测 150 文件 / 1426 通过 + 1 跳过、lint 86 warnings / 0 errors、e2e 308 通过 / 16 跳过 / 0 失败、引擎单测 225 文件 / 1516 通过（以上均见 AGENTS.md 门禁表）、一致性 88.0% / 86.6%。
+- 数字面板：入口 JS 128,721 B / 入口 CSS 402,019 B（§14 上表）、desktop 单测 150 文件 / 1426 通过 + 1 跳过、lint 86 warnings / 0 errors、e2e 312 通过 / 12 跳过 / 0 失败、引擎单测 225 文件 / 1516 通过（以上均见 AGENTS.md 门禁表）、一致性 88.0% / 86.6%。
 
 **总验收四条结论**
 

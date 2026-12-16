@@ -151,7 +151,7 @@ pnpm -C packages/muya test:spec   # 引擎的 CommonMark / GFM 一致性套件
 pnpm --filter muya-e2e e2e:chromium  # 引擎的浏览器套件
 ```
 
-提交门禁的当前基线：`pnpm lint` 86 warnings / 0 errors，单元测试 150 文件 / 1426 通过（1 跳过），端到端 308 通过 / 16 跳过 / 0 失败，引擎单测 225 文件 / 1516 通过，引擎一致性 5 文件 / 1359 通过。
+提交门禁的当前基线：`pnpm lint` 86 warnings / 0 errors，单元测试 150 文件 / 1426 通过（1 跳过），端到端 312 通过 / 12 跳过 / 0 失败，引擎单测 225 文件 / 1516 通过，引擎一致性 5 文件 / 1359 通过。
 
 <br>
 
