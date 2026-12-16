@@ -151,8 +151,6 @@ pnpm -C packages/muya test:spec   # the engine's CommonMark / GFM conformance su
 pnpm --filter muya-e2e e2e:chromium  # the engine's browser suite
 ```
 
-Current gate baseline: `pnpm lint` at 86 warnings / 0 errors, unit tests at 150 files / 1426 passing (1 skipped), end to end at 312 passing / 12 skipped / 0 failing, engine unit tests at 225 files / 1516 passing, engine conformance at 5 files / 1359 passing.
-
 <br>
 
 ## Where to start reading the code
