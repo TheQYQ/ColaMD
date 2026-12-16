@@ -1,4 +1,6 @@
-<p align="center"><img src="docs/assets/logo-small.png" alt="ColaMD" width="100" height="100"></p>
+<p align="center">
+  <img src="docs/assets/logo-small.png" alt="ColaMD" width="96" height="96">
+</p>
 
 <h1 align="center">ColaMD</h1>
 
@@ -6,121 +8,169 @@
   <sub><a href="README.md">简体中文</a> · <strong>English</strong></sub>
 </p>
 
-<div align="center">
-  <strong>:high_brightness: A simple and elegant Markdown editor :crescent_moon:</strong><br>
-  Focused on speed and usability, with a Typora-style distraction-free interface.<br>
-  <sub>Available for Linux, macOS and Windows.</sub>
-</div>
+<p align="center">
+  <b>A WYSIWYG Markdown editor</b><br>
+  <sub>Type prose, not markup · Windows / macOS / Linux · Its own engine, built in this repo</sub>
+</p>
+
+<p align="center">
+  <a href="https://github.com/TheQYQ/ColaMD/releases/latest"><img src="https://img.shields.io/github/v/release/TheQYQ/ColaMD?label=release" alt="release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/TheQYQ/ColaMD" alt="license"></a>
+  <a href="https://github.com/TheQYQ/ColaMD/actions"><img src="https://img.shields.io/github/actions/workflow/status/TheQYQ/ColaMD/lint.yml?branch=develop&label=CI" alt="ci"></a>
+  <img src="https://img.shields.io/badge/Electron-42-47848F" alt="electron">
+</p>
 
 <br>
 
-<div align="center">
-  <!-- License -->
-  <a href="LICENSE">
-    <img src="https://img.shields.io/github/license/TheQYQ/ColaMD.svg" alt="LICENSE">
-  </a>
-  <!-- Release -->
-  <a href="https://github.com/TheQYQ/ColaMD/releases">
-    <img src="https://img.shields.io/github/release/TheQYQ/ColaMD.svg" alt="release">
-  </a>
-  <!-- Downloads latest release -->
-  <a href="https://github.com/TheQYQ/ColaMD/releases/latest">
-    <img src="https://img.shields.io/github/downloads/TheQYQ/ColaMD/latest/total.svg" alt="downloads">
-  </a>
-</div>
+ColaMD treats Markdown as **a rendered result**, not as source you type into: there is no caret sitting on a `##` or a `**`, only on the words themselves. What Typora-class tools made normal — write and it is already typeset — is the default here rather than a mode you switch into.
 
-<div align="center">
-  <h3>
-    <a href="#features">
-      Features
-    </a>
-    <span> | </span>
-    <a href="#download-and-installation">
-      Downloads
-    </a>
-    <span> | </span>
-    <a href="#development">
-      Development
-    </a>
-    <span> | </span>
-    <a href="#credits">
-      Credits
-    </a>
-  </h3>
-</div>
+What separates it from its peers is that **the engine is the project's own**. Parsing, typesetting, inline rendering, the undo stack and viewport virtualization are all implemented in this repository instead of wrapping a general rich-text editor and translating its output back to Markdown. Two consequences follow directly: round-trip conformance is measured rule by rule and published (**88.0%** of CommonMark, **86.6%** of GFM), and the cost of interacting with a large document is something the project controls — and can push down to the numbers below.
 
-<br />
+<br>
 
-## Screenshot
+## How it is put together
 
-![](docs/assets/colamd.png?raw=true)
+```
+        ┌──────────────────────────── Electron ────────────────────────────┐
+        │                                                                    │
+        │   main process (Node)           preload              renderer      │
+        │  ┌────────────────────┐       ┌──────────┐      ┌──────────────┐  │
+        │  │ files / windows /   │       │ 11 narrow│      │  Vue 3 +     │  │
+        │  │ menus / prefs /    │◀─────▶│   APIs   │◀─────▶│  Pinia       │  │
+        │  │ search / updates   │  IPC  │ bridged  │  IPC │  UI & state   │  │
+        │  │ path sandbox       │       └──────────┘      └───────┬──────┘  │
+        │  └────────────────────┘                                  │         │
+        │                        ┌──────────────────────────────────▼───┐     │
+        │                        │  @muyajs/core (in this repo)         │     │
+        │                        │  parsing · inline rendering · undo   │     │
+        │                        │  block tree · viewport virtualization│     │
+        │                        └──────────────────────────────────────┘     │
+        └────────────────────────────────────────────────────────────────────┘
+```
 
-## Features
+Three boundaries shape everything:
 
-- Typora-style minimal interface: a slim title bar and menu bar on top, a distraction-free centered writing area, and a slim status bar (word count, source-code toggle).
-- Realtime preview (WYSIWYG) editing experience focused on speed and usability.
-- Support [CommonMark Spec](https://spec.commonmark.org), [GitHub Flavored Markdown Spec](https://github.github.com/gfm/) and selective support [Pandoc markdown](https://pandoc.org/MANUAL.html#pandocs-markdown). Measured engine-side conformance: **CommonMark 88.0% / GFM 86.6%** — details in [`packages/muya/test/spec/conformance.md`](packages/muya/test/spec/conformance.md).
-- Markdown extensions such as math expressions (KaTeX), diagrams (Mermaid, Flowchart, Vega, PlantUML), front matter and emojis.
-- Sidebar with three panels: the file tree, the document outline, and version history.
-- Command palette (`Ctrl+Shift+P`) and quick open (`Ctrl+P`) for keyboard-driven workflows.
-- Paragraph and inline style shortcuts to improve your writing efficiency.
-- Export to **8 formats** from _File → Export_: **HTML**, **PDF**, **Word (.docx)** and a **long image (PNG)**, plus **EPUB**, **LaTeX**, **RTF** and **OPML** when Pandoc is installed.
-- 33 built-in themes (light & dark) plus a local theme marketplace for importing custom themes.
-- Various editing modes: **Source Code mode**, **Typewriter mode**, **Focus mode**.
-- Paste images directly from clipboard; unreferenced images can be cleaned up automatically.
+- **Every system capability lives in the main process.** File access, atomic saves, menus, windows, the search subprocess, auto-update and the path sandbox all stay on the Node side; the renderer gets no Node at all.
+- **The renderer is sandboxed.** `contextIsolation`, `sandbox` and `nodeIntegration: false` are all on. The only way across is a typed IPC contract — `packages/desktop/src/shared/types/ipc.ts` is the single source of truth.
+- **Engine and UI share one repository.** `packages/muya` is both the published `@muyajs/core` package and a workspace dependency of the desktop app.
 
-## Download and Installation
+<br>
 
-![platform](https://img.shields.io/static/v1.svg?label=Platform&message=Linux%20x64%20|%20macOS%20x64%2Farm64%20|%20Windows%20x64%2Farm64&style=for-the-badge)
+## Measured performance
 
-|             ![](https://raw.githubusercontent.com/wiki/ryanoasis/nerd-fonts/screenshots/v1.0.x/mac-pass-sm.png)             |             ![](https://raw.githubusercontent.com/wiki/ryanoasis/nerd-fonts/screenshots/v1.0.x/windows-pass-sm.png)             |            ![](https://raw.githubusercontent.com/wiki/ryanoasis/nerd-fonts/screenshots/v1.0.x/linux-pass-sm.png)            |
-| :-------------------------------------------------------------------------------------------------------------------------: | :-----------------------------------------------------------------------------------------------------------------------------: | :-------------------------------------------------------------------------------------------------------------------------: |
-| [![Download for macOS](https://img.shields.io/badge/macOS-Download-blue)](https://github.com/TheQYQ/ColaMD/releases/latest) | [![Download for Windows](https://img.shields.io/badge/Windows-Download-blue)](https://github.com/TheQYQ/ColaMD/releases/latest) | [![Download for Linux](https://img.shields.io/badge/Linux-Download-blue)](https://github.com/TheQYQ/ColaMD/releases/latest) |
+These are not marketing numbers. They come from the repository's own benchmark harness on a **1MB document** (Windows 11 / Electron 42):
 
-All installers are published on the [release page](https://github.com/TheQYQ/ColaMD/releases/latest). If a version is unavailable for your system, then please open an [issue](https://github.com/TheQYQ/ColaMD/issues).
+| Scenario                           |                Number | How it is measured                          |
+| ---------------------------------- | --------------------: | ------------------------------------------- |
+| Typing                             | **~15ms / keystroke** | 5 batches × 40 keys in WYSIWYG mode, median |
+| Opening a large document           |              **2.3s** | launch → body visible                       |
+| Scrolling                          |            **94 fps** | rAF interval over 30 consecutive frames     |
+| Saving                             |             **141ms** | menu IPC → tab turns clean                  |
+| Writing a version-history snapshot |              **27ms** | the 50th save (snapshots at their cap)      |
+| Memory                             |             **713MB** | all processes combined, 1MB document open   |
 
-#### macOS
+The typing median still carries the cost of the first batch — materializing the visible blocks on first paint. Excluding it, the steady state is about **10ms per keystroke**.
 
-Universal builds aren't published — pick the matching `arm64` or `x64` DMG (`colamd-mac-(arm64|x64)-<version>.dmg`).
+The same harness measured **43ms per keystroke**, **73fps** of scrolling and **424ms** to write a version-history snapshot before this round of changes. Two changes produced the shift: caching a block's sibling index on the node instead of rescanning the whole list on every lookup (engine `edit+flush` 1.7ms → 0.1ms), and moving viewport virtualization from "first scroll" to "first frame" (live DOM nodes on a 1MB document: 73,519 → 7,901). The second one is the larger effect: the main process's native CPU per keystroke fell from 19.5ms to 6.25ms.
 
-#### Windows
+> Method, conclusions and raw data: [`packages/muya/docs/perf-baseline.md`](packages/muya/docs/perf-baseline.md). For why the engine was **not** rewritten in Rust: [`docs/PERF_PROFILE_RUST_REWRITE.md`](docs/PERF_PROFILE_RUST_REWRITE.md).
 
-Requires Windows 10 or 11. Both x64 and arm64 installers are published — pick the architecture that matches your machine (`colamd-win-(x64|arm64)-<version>-setup.exe`).
+<br>
 
-#### Linux
+## Writing
 
-Download the format you prefer from the release page: **AppImage**, **deb**, **rpm**, **snap** or **tar.gz**.
+- **WYSIWYG**: the caret lives on words, markup stays invisible, block and inline styles apply as you type.
+- **Extensions**: KaTeX math, Mermaid / Flowchart / Vega / PlantUML diagrams, YAML front matter, emoji.
+- **Three modes**: source mode, typewriter mode (`Ctrl+Shift+G`), focus mode (`Ctrl+Shift+J`).
+- **Accessibility on demand**: no accessibility tree is built unless a screen reader is detected or the user turns it on in settings. With it on, the browser process's AX updates grow with the document.
 
-## Development
+## Finding and changing things
 
-ColaMD is an Electron + Vue 3 monorepo managed with pnpm (Node `>=20.19.0`).
+- **Three sidebar panels**: file tree, document outline, version history (up to 50 snapshots per document, previewable and restorable).
+- **Command palette** `Ctrl+Shift+P`, **quick open** `Ctrl+P`.
+- **Keyboard first**: dedicated shortcuts for block and inline styles; the mouse is optional.
+
+## Export
+
+8 menu entries producing 10 output formats:
+
+| Format                    | Requires                                        |
+| ------------------------- | ----------------------------------------------- |
+| HTML (styled HTML)        | —                                               |
+| PDF                       | —                                               |
+| Word (`.docx`)            | — (converted in-process, no Word needed)        |
+| Long image PNG / JPEG     | —                                               |
+| EPUB / LaTeX / RTF / OPML | [Pandoc](https://pandoc.org/) installed locally |
+
+## Looks
+
+- **33 themes** (32 theme stylesheets plus the built-in `light`), with custom themes importable from disk; a separate switch follows the system's light/dark setting.
+- **11 interface languages**: Simplified Chinese, Traditional Chinese, English, German, Spanish, French, Japanese, Korean, Dutch, Portuguese, Turkish.
+
+<br>
+
+## Download
+
+Every installer is published on the [releases page](https://github.com/TheQYQ/ColaMD/releases/latest).
+
+| Platform | Artifact                                      | Notes                                             |
+| -------- | --------------------------------------------- | ------------------------------------------------- |
+| Windows  | `colamd-win-(x64\|arm64)-<version>-setup.exe` | NSIS installer; a `.zip` of the same build exists |
+| macOS    | `colamd-mac-(arm64\|x64)-<version>.dmg`       | Pick by architecture; no Universal build          |
+| Linux    | `colamd-linux-<version>.<ext>`                | AppImage / deb / rpm / snap / tar.gz              |
+
+<br>
+
+## Build it yourself
 
 ```bash
 git clone git@github.com:TheQYQ/ColaMD.git
 cd ColaMD
-pnpm install      # downloads Electron, applies patches, rebuilds native modules, minifies locales
-pnpm run dev      # dev mode; restart the app when main-process code changes, the renderer has HMR
+pnpm install     # downloads Electron, patches and rebuilds native modules (Windows needs VS Build Tools), minifies locales
+pnpm dev         # development mode
 ```
 
-Gates to run before submitting:
+The repository is a pnpm workspace — two main packages, plus two that live inside the engine:
+
+| Package                  | Contents                                                          |
+| ------------------------ | ----------------------------------------------------------------- |
+| `packages/desktop`       | The Electron app (main / preload / renderer) and all of its tests |
+| `packages/muya`          | The `@muyajs/core` editing engine, with its own toolchain         |
+| `packages/muya/e2e`      | The engine's Playwright real-browser suite                        |
+| `packages/muya/examples` | The engine's Vite example app                                     |
+
+Common commands:
 
 ```bash
-pnpm check        # lint + typecheck
-pnpm test:unit    # unit tests
-pnpm build        # build check
+pnpm check              # lint + typecheck
+pnpm test:unit          # unit tests
+pnpm test:e2e           # end to end (real windows)
+pnpm build              # build verification
+pnpm build:win          # package for Windows
+pnpm -C packages/muya test:spec   # the engine's CommonMark / GFM conformance suite
+pnpm --filter muya-e2e e2e:chromium  # the engine's browser suite
 ```
 
-More resources:
+Current gate baseline: `pnpm lint` at 86 warnings / 0 errors, unit tests at 150 files / 1426 passing (1 skipped), end to end at 308 passing / 16 skipped / 0 failing, engine unit tests at 225 files / 1516 passing, engine conformance at 5 files / 1359 passing.
 
-- [Project guide](docs/PROJECT_GUIDE.md) — structure, module map, feature → code table
-- [AGENTS.md](AGENTS.md) — the hands-on guide for AI coding agents and new contributors
-- [Contributing guide](.github/CONTRIBUTING.md)
-- [Build & packaging scripts](package.json) — `pnpm run build:win` / `build:mac` / `build:linux`
+<br>
 
-## Credits
+## Where to start reading the code
 
-This project is a fork of [MarkText](https://github.com/marktext/marktext).
+| Document                                                             | Contents                                                                             |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| [Codebase orientation](docs/CODEBASE_ORIENTATION.md)                 | Architecture, main flows, interfaces, data model, configuration                      |
+| [Project guide](docs/PROJECT_GUIDE.md)                               | Module map, feature→code index, measured baselines                                   |
+| [AGENTS.md](AGENTS.md)                                               | Environment pitfalls, gate baseline, code conventions, workflow                      |
+| [Engine guide](packages/muya/ENGINE_GUIDE.md)                        | Block tree, state model, plugin system, typography contract                          |
+| [Performance baseline](packages/muya/docs/perf-baseline.md)          | Before/after data and method for every optimization round                            |
+| [Profiling and the Rust question](docs/PERF_PROFILE_RUST_REWRITE.md) | Attribution of the per-keystroke main-process cost and scoring of 12 Rust candidates |
+| [Contributing](.github/CONTRIBUTING.md)                              | Branching, commit and review conventions                                             |
 
-## License
+<br>
 
-[**MIT**](LICENSE) — the original MarkText copyright notice is retained in the LICENSE file as required by the license.
+## Credits and license
+
+This project is a fork of [MarkText](https://github.com/marktext/marktext); its copyright notice is preserved in [LICENSE](LICENSE) as the MIT license requires.
+
+**MIT** · Copyright (c) 2019-present The ColaMD Authors
