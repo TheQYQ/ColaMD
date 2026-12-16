@@ -65,7 +65,7 @@
 
 ### 1.3 逐操作归因（1MB）【实测】
 
-`node ops.js 100,1000`（仓库外 `D:/code/VibeCoding_Self/colamd-perf/`，raw 拉起真实构建）
+`node ops.js 100,1000`（仓库外的测量脚本，2026-12-16 已清理；下面这些是当时记录的读数，脚本本身不在仓库内）
 单位：wall=ms；renderer task/script/layout/style=ms；mainCpu=ms；长任务=个数(最大)。
 
 | 操作                     |      wall |  task |  script | layout | style | mainCpu | 长任务      |
@@ -412,11 +412,11 @@ pnpm -C packages/muya exec vitest run --config vitest.perf.config.ts
 $env:COLAMD_PERF_MATRIX = '1'
 pnpm -C packages/desktop exec playwright test --config=test/e2e/playwright.config.ts test/e2e/perf-matrix.bench.spec.ts
 
-# 3) 逐操作归因 + 击键深挖 + 函数级 profile（仓库外脚本）
-Set-Location D:/code/VibeCoding_Self/colamd-perf
-node ops.js 100,1000
-$env:KEYS = '40'; node typing.js 1000
-node profile-window.js
+# 3) 逐操作归因 + 击键深挖 + 函数级 profile
+#    这三个脚本（ops.js / typing.js / profile-window.js）是仓库外的探针，
+#    2026-12-16 已随其它测量工具一并清理，本仓库不保留它们。
+#    上面 1) 与 2) 是仓库内的等价物；要做逐操作归因与函数级 profile，
+#    需要自己写探针（Playwright 的 CDP session 已可用）。
 ```
 
 **环境坑**：本机 shell 若有 `ELECTRON_RUN_AS_NODE=1`，Electron 以纯 Node 模式启动，Playwright 只报 `Process failed to launch!`；若有 `ELECTRON_FORCE_IS_PACKAGED=true`，静态资源解析到 `resources/` 而非 `packages/desktop/static`，整轮 0 passed（AGENTS.md 已记）。
