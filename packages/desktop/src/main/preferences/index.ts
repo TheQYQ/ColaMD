@@ -73,7 +73,7 @@ class Preference extends TypedEmitter<PreferenceEvents> {
       name: PREFERENCES_FILE_NAME
     })
 
-    // MarkText-era stores can carry `startUpAction: 'lastState'`. The
+    // Legacy stores can carry `startUpAction: 'lastState'`. The
     // version-gated migration for it ('0.18.6') can never run under this
     // app's 0.1.x versioning (conf requires candidate <= app version), so
     // rewrite the legacy value unconditionally instead — resolveStartupPlan
