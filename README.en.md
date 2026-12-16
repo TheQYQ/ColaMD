@@ -28,6 +28,26 @@ Parsing, typesetting, inline rendering, the undo stack and viewport virtualizati
 
 <br>
 
+## The interface
+
+<p align="center">
+  <img src="docs/screenshots/editor.png" alt="ColaMD's WYSIWYG editing surface" width="880">
+</p>
+
+The file tree is on the left, the typeset document in the middle — the caret lives on words, and markup like `**` or `##` stays invisible. The side panel switches between the file tree, the outline and the version history:
+
+<p align="center">
+  <img src="docs/screenshots/outline.png" alt="ColaMD's outline panel" width="880">
+</p>
+
+Source mode is one click away, and switching back keeps your place:
+
+<p align="center">
+  <img src="docs/screenshots/source-mode.png" alt="ColaMD in source mode" width="880">
+</p>
+
+<br>
+
 ## How it is put together
 
 ```
@@ -150,8 +170,6 @@ pnpm build:win          # package for Windows
 pnpm -C packages/muya test:spec   # the engine's CommonMark / GFM conformance suite
 pnpm --filter muya-e2e e2e:chromium  # the engine's browser suite
 ```
-
-Current gate baseline: `pnpm lint` at 86 warnings / 0 errors, unit tests at 150 files / 1426 passing (1 skipped), end to end at 312 passing / 12 skipped / 0 failing, engine unit tests at 225 files / 1516 passing, engine conformance at 5 files / 1359 passing.
 
 <br>
 

@@ -28,6 +28,26 @@ ColaMD 是一个把 Markdown **当成排版结果**来编辑的桌面编辑器�
 
 <br>
 
+## 界面
+
+<p align="center">
+  <img src="docs/screenshots/editor.png" alt="ColaMD 所见即所得编辑界面" width="880">
+</p>
+
+左边是文件树，中间是排好版的正文——光标停在文字上，`**` 与 `##` 这类标记不可见。侧栏可以在文件树、大纲和版本历史之间切换：
+
+<p align="center">
+  <img src="docs/screenshots/outline.png" alt="ColaMD 大纲面板" width="880">
+</p>
+
+随时可以切到源码模式，改完再切回来：
+
+<p align="center">
+  <img src="docs/screenshots/source-mode.png" alt="ColaMD 源码模式" width="880">
+</p>
+
+<br>
+
 ## 它是怎么搭起来的
 
 ```
@@ -150,8 +170,6 @@ pnpm build:win          # 打包 Windows
 pnpm -C packages/muya test:spec   # 引擎的 CommonMark / GFM 一致性套件
 pnpm --filter muya-e2e e2e:chromium  # 引擎的浏览器套件
 ```
-
-提交门禁的当前基线：`pnpm lint` 86 warnings / 0 errors，单元测试 150 文件 / 1426 通过（1 跳过），端到端 312 通过 / 12 跳过 / 0 失败，引擎单测 225 文件 / 1516 通过，引擎一致性 5 文件 / 1359 通过。
 
 <br>
 
