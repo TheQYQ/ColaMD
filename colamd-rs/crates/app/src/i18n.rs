@@ -79,10 +79,7 @@ pub struct Strings {
     pub item_about: &'static str,
 
     // ── Sidebar (Explorer) ────────────────────────────────────────────
-    pub sidebar_title: &'static str,
     pub outline: &'static str,
-    pub no_folder_open: &'static str,
-    pub open_folder: &'static str,
     pub open_file: &'static str,
     pub new_file: &'static str,
 
@@ -226,10 +223,7 @@ pub static EN: Strings = Strings {
     item_settings: "Settings",
     item_about: "About ColaMD",
 
-    sidebar_title: "EXPLORER",
     outline: "OUTLINE",
-    no_folder_open: "No folder open",
-    open_folder: "Open Folder...",
     open_file: "Open File...",
     new_file: "New File",
 
@@ -315,10 +309,7 @@ pub static ZH: Strings = Strings {
     item_settings: "设置",
     item_about: "关于 ColaMD",
 
-    sidebar_title: "资源管理器",
     outline: "大纲",
-    no_folder_open: "未打开文件夹",
-    open_folder: "打开文件夹…",
     open_file: "打开文件…",
     new_file: "新建文件",
 

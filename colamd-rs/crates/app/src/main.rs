@@ -1878,23 +1878,9 @@ fn mi<'a>(
 fn view_sidebar(app: &App) -> Element<'_, Message> {
     let t = &app.theme;
     let s = strings(app.lang);
-    let mut col = column![text(s.sidebar_title).size(10).style(move |_| text::Style {
-        color: Some(t.chrome_text)
-    }),]
-    .spacing(2)
-    .padding([10, 14]);
-
-    col = col.push(sidebar_action_btn(
-        t,
-        format!("📄 {}", s.open_file),
-        Message::OpenFile,
-    ));
-    col = col.push(sidebar_action_btn(
-        t,
-        format!("📂 {}", s.open_folder),
-        Message::OpenFolder,
-    ));
-    col = col.push(text("").size(4));
+    // No "open" buttons here: opening belongs to the File menu. The tree only
+    // appears once a folder is open; otherwise the sidebar is just the outline.
+    let mut col = column![].spacing(2).padding([10, 14]);
 
     if let Some(root) = &app.sidebar_root {
         let root_row: Element<'_, Message> =
@@ -1944,10 +1930,6 @@ fn view_sidebar(app: &App) -> Element<'_, Message> {
         if app.tree_menu.as_deref() == Some(root.as_path()) {
             col = col.push(view_tree_menu(t, s, root.clone(), true));
         }
-    } else {
-        col = col.push(text(s.no_folder_open).size(12).style(move |_| text::Style {
-            color: Some(t.chrome_text),
-        }));
     }
 
     let headings = app
@@ -1999,28 +1981,6 @@ fn view_sidebar(app: &App) -> Element<'_, Message> {
         .style(move |_s| container::Style {
             background: Some(t.sidebar_bg.into()),
             ..Default::default()
-        })
-        .into()
-}
-
-/// Compact action button used in the sidebar header (open file / folder).
-fn sidebar_action_btn<'a>(t: &'a Theme, label: String, msg: Message) -> Element<'a, Message> {
-    button(text(label).size(11))
-        .on_press(msg)
-        .padding([5, 6])
-        .width(Length::Fill)
-        .style(move |_s, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            button::Style {
-                background: Some(if hovered { t.accent } else { t.chrome_bg }.into()),
-                text_color: if hovered { Color::WHITE } else { t.chrome_text },
-                border: iced::Border {
-                    radius: 5.0.into(),
-                    color: t.border,
-                    width: 1.0,
-                },
-                ..Default::default()
-            }
         })
         .into()
 }
