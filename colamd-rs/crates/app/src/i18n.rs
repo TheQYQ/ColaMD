@@ -78,8 +78,16 @@ pub struct Strings {
     pub item_settings: &'static str,
     pub item_about: &'static str,
 
-    // ── Sidebar (Explorer) ────────────────────────────────────────────
+    // ── Sidebar ──────────────────────────────────────────────────────
     pub outline: &'static str,
+    // The egui shell reads the three entries below; the iced binary, which
+    // shares this table until it is retired, has no such UI yet.
+    /// Shown in the sidebar's Files tab while no folder is open.
+    #[allow(dead_code)]
+    pub no_folder_open: &'static str,
+    /// Shown in the sidebar's Outline tab for a document without headings.
+    #[allow(dead_code)]
+    pub outline_empty: &'static str,
     pub open_file: &'static str,
     pub new_file: &'static str,
 
@@ -104,6 +112,9 @@ pub struct Strings {
     // ── About dialog / general ────────────────────────────────────────
     pub about_title: &'static str,
     pub about_subtitle: &'static str,
+    /// Title of the dialog for a failed file operation (egui shell only, see above).
+    #[allow(dead_code)]
+    pub error_title: &'static str,
     pub close: &'static str,
     pub save: &'static str,
     pub dont_save: &'static str,
@@ -223,7 +234,9 @@ pub static EN: Strings = Strings {
     item_settings: "Settings",
     item_about: "About ColaMD",
 
-    outline: "OUTLINE",
+    outline: "Outline",
+    no_folder_open: "No folder open",
+    outline_empty: "No headings yet",
     open_file: "Open File...",
     new_file: "New File",
 
@@ -244,7 +257,8 @@ pub static EN: Strings = Strings {
     themes_in_view_menu: "All themes are in the View menu.",
 
     about_title: "ColaMD",
-    about_subtitle: "Rust rewrite — iced + cosmic-text",
+    about_subtitle: "Pure Rust, no Electron",
+    error_title: "Error",
     close: "Close",
     save: "Save",
     dont_save: "Don't Save",
@@ -310,6 +324,8 @@ pub static ZH: Strings = Strings {
     item_about: "关于 ColaMD",
 
     outline: "大纲",
+    no_folder_open: "未打开文件夹",
+    outline_empty: "暂无标题",
     open_file: "打开文件…",
     new_file: "新建文件",
 
@@ -330,7 +346,8 @@ pub static ZH: Strings = Strings {
     themes_in_view_menu: "所有主题都在「视图」菜单中。",
 
     about_title: "ColaMD",
-    about_subtitle: "Rust 重写版 — iced + cosmic-text",
+    about_subtitle: "纯 Rust，不含 Electron",
+    error_title: "错误",
     close: "关闭",
     save: "保存",
     dont_save: "不保存",

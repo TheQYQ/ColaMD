@@ -4,7 +4,8 @@
 
 use colamd_theme::{Rgba8, Tokens};
 use eframe::egui::{
-    self, Color32, FontFamily, FontId, Margin, Rounding, Stroke, Style, TextStyle, Theme, Visuals,
+    self, Color32, FontFamily, FontId, Margin, Response, Rounding, Stroke, Style, TextStyle, Theme,
+    Ui, Visuals, WidgetText,
 };
 
 use super::fonts::BOLD;
@@ -12,6 +13,27 @@ use super::fonts::BOLD;
 /// Token color as egui understands it (unmultiplied alpha).
 pub fn color(c: Rgba8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
+}
+
+/// A button in the accent fill: the one action a dialog or page is about.
+pub fn primary_button(ui: &mut Ui, tokens: &Tokens, text: impl Into<WidgetText>) -> Response {
+    let c = &tokens.colors;
+    // Swapped for this button only.
+    let plain = ui.visuals().clone();
+    let widgets = &mut ui.visuals_mut().widgets;
+    for (state, fill) in [
+        (&mut widgets.inactive, c.accent_fill),
+        (&mut widgets.hovered, c.accent_fill_hover),
+        (&mut widgets.active, c.accent_fill_active),
+    ] {
+        state.weak_bg_fill = color(fill);
+        state.bg_fill = color(fill);
+        state.bg_stroke = Stroke::NONE;
+        state.fg_stroke = Stroke::new(1.0_f32, color(c.on_accent));
+    }
+    let response = ui.add(egui::Button::new(text));
+    *ui.visuals_mut() = plain;
+    response
 }
 
 /// Installs both appearances so switching is a single `ctx.set_theme`.
@@ -59,8 +81,8 @@ pub fn style(tokens: &Tokens) -> Style {
 
     style.spacing.item_spacing = egui::vec2(k.space_sm, k.space_sm);
     style.spacing.button_padding = egui::vec2(k.space_md, k.space_xs);
-    // Also the minimum height of buttons, menus and inputs.
-    style.spacing.interact_size = egui::vec2(k.hit_min, k.hit_min);
+    // Also the minimum height of buttons, menu entries and inputs.
+    style.spacing.interact_size = egui::vec2(k.hit_min, k.menu_item_height);
     style.spacing.menu_margin = Margin::same(k.space_xs);
     style.spacing.window_margin = Margin::same(k.space_lg);
 
