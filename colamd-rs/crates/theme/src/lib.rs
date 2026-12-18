@@ -1,6 +1,9 @@
 //! Theme model and presets.
 //!
 //! Key colors extracted from the original ColaMD's *.theme.css files.
+//!
+//! The app's own chrome and editor are styled from the design tokens
+//! (`Tokens`); `Theme` is the per-preset editor palette.
 
 pub mod css_parser;
 
@@ -151,6 +154,394 @@ mod generated {
     include!(concat!(env!("OUT_DIR"), "/generated_themes.rs"));
 }
 
+// ── Design tokens ──────────────────────────────────────────────────────
+
+/// sRGB color with straight alpha, the unit of every token color. UI crates
+/// convert it to their framework's color type at the edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgba8 {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl Rgba8 {
+    /// Opaque color from a `0xRRGGBB` literal.
+    pub const fn hex(rgb: u32) -> Self {
+        Self {
+            r: (rgb >> 16) as u8,
+            g: (rgb >> 8) as u8,
+            b: rgb as u8,
+            a: 255,
+        }
+    }
+
+    /// `0xRRGGBB` color with the given alpha (`0` transparent, `255` opaque).
+    pub const fn hex_alpha(rgb: u32, a: u8) -> Self {
+        Self {
+            a,
+            ..Self::hex(rgb)
+        }
+    }
+
+    /// This color composited over an opaque `background`.
+    pub fn over(self, background: Self) -> Self {
+        let blend = |fg: u8, bg: u8| {
+            ((fg as u16 * self.a as u16 + bg as u16 * (255 - self.a as u16) + 127) / 255) as u8
+        };
+        Self {
+            r: blend(self.r, background.r),
+            g: blend(self.g, background.g),
+            b: blend(self.b, background.b),
+            a: 255,
+        }
+    }
+
+    /// WCAG relative luminance of the opaque color (alpha is ignored).
+    pub fn luminance(self) -> f32 {
+        fn channel(v: u8) -> f32 {
+            let v = v as f32 / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        0.2126 * channel(self.r) + 0.7152 * channel(self.g) + 0.0722 * channel(self.b)
+    }
+
+    /// WCAG contrast ratio against `other` (`1.0` means identical).
+    pub fn contrast(self, other: Self) -> f32 {
+        let (a, b) = (self.luminance(), other.luminance());
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+}
+
+/// Semantic colors of one appearance.
+///
+/// The ratios in the constructors are WCAG contrast ratios written as
+/// `on bg / surface / surface_alt`. `token_tests` fails the build when one
+/// drops below its line: 4.5:1 for text, 3:1 for graphics.
+#[derive(Debug, Clone, Copy)]
+pub struct Colors {
+    /// The document page.
+    pub bg: Rgba8,
+    /// Title bar, menu bar, status bar and sidebar.
+    pub surface: Rgba8,
+    /// Hovered rows, table header, inputs.
+    pub surface_alt: Rgba8,
+    /// Menus, popovers and dialogs.
+    pub overlay: Rgba8,
+    pub border: Rgba8,
+    /// Blockquote bar and heading rules.
+    pub border_strong: Rgba8,
+
+    pub text: Rgba8,
+    /// Labels and secondary copy.
+    pub text_secondary: Rgba8,
+    /// Shortcut hints, placeholders, status text.
+    pub text_tertiary: Rgba8,
+    pub text_disabled: Rgba8,
+
+    /// Accent for graphics: focus ring, toggles, active icons. Too low in
+    /// contrast to be text; links and accent labels use `accent_text`.
+    pub accent: Rgba8,
+    pub accent_hover: Rgba8,
+    pub accent_active: Rgba8,
+    /// Accent as text.
+    pub accent_text: Rgba8,
+    /// Filled primary button; `accent` itself is too light for its label.
+    pub accent_fill: Rgba8,
+    pub accent_fill_hover: Rgba8,
+    pub accent_fill_active: Rgba8,
+    /// Selected row or tab background.
+    pub accent_soft: Rgba8,
+    pub accent_soft_hover: Rgba8,
+    /// Text drawn on `accent_*` and semantic fills.
+    pub on_accent: Rgba8,
+
+    pub success: Rgba8,
+    pub success_text: Rgba8,
+    pub warning: Rgba8,
+    pub warning_text: Rgba8,
+    pub error: Rgba8,
+    pub error_text: Rgba8,
+
+    pub code_bg: Rgba8,
+    pub inline_code_bg: Rgba8,
+    pub table_header: Rgba8,
+    /// Text selection, laid over `bg`.
+    pub selection: Rgba8,
+    /// Search matches, laid over `bg`.
+    pub find_highlight: Rgba8,
+    pub find_highlight_active: Rgba8,
+    pub shadow: Rgba8,
+    pub shadow_blur: f32,
+    pub shadow_offset: f32,
+}
+
+impl Colors {
+    /// Light appearance, the default.
+    pub const fn light() -> Self {
+        Self {
+            bg: Rgba8::hex(0xFFFFFF),
+            surface: Rgba8::hex(0xF7F7F7),
+            surface_alt: Rgba8::hex(0xEFEFEF),
+            overlay: Rgba8::hex(0xFFFFFF),
+            border: Rgba8::hex(0xE2E2E2),
+            border_strong: Rgba8::hex(0xC9C9C9),
+
+            text: Rgba8::hex(0x1F1F1F),           // 16.5 / 15.4 / 14.3
+            text_secondary: Rgba8::hex(0x575757), // 7.2 / 6.8 / 6.3
+            text_tertiary: Rgba8::hex(0x666666),  // 5.7 / 5.4 / 5.0
+            text_disabled: Rgba8::hex(0x9A9A9A),
+
+            // The whole accent family stays on one hue (247°).
+            accent: Rgba8::hex(0x7C6CF0), // 4.0 / 3.7 / 3.5
+            accent_hover: Rgba8::hex(0x8D7EF3),
+            accent_active: Rgba8::hex(0x6F5FE6),
+            accent_text: Rgba8::hex(0x5F4FD6), // 5.9 / 5.5 / 5.1
+            accent_fill: Rgba8::hex(0x6353D9), // on_accent 5.6
+            accent_fill_hover: Rgba8::hex(0x5848CC), // on_accent 6.5
+            accent_fill_active: Rgba8::hex(0x4D3EBF), // on_accent 7.6
+            accent_soft: Rgba8::hex(0xEDEAFD), // accent_text 5.0
+            accent_soft_hover: Rgba8::hex(0xE1DCFB),
+            on_accent: Rgba8::hex(0xFFFFFF),
+
+            success: Rgba8::hex(0x1C8648),      // on_accent 4.6
+            success_text: Rgba8::hex(0x1C8648), // 4.6
+            warning: Rgba8::hex(0xA06A00),      // on_accent 4.6
+            warning_text: Rgba8::hex(0xA06A00), // 4.6
+            error: Rgba8::hex(0xC94141),        // on_accent 4.9
+            error_text: Rgba8::hex(0xC94141),   // 4.9
+
+            code_bg: Rgba8::hex(0xF4F4F4),
+            inline_code_bg: Rgba8::hex(0xEFEFEF),
+            table_header: Rgba8::hex(0xF4F4F4),
+            selection: Rgba8::hex_alpha(0x7C6CF0, 51), // text 13.0
+            find_highlight: Rgba8::hex_alpha(0xFFC400, 128), // text 12.8
+            find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 160), // text 9.5
+            shadow: Rgba8::hex_alpha(0x000000, 36),
+            shadow_blur: 16.0,
+            shadow_offset: 4.0,
+        }
+    }
+
+    /// Dark appearance.
+    pub const fn dark() -> Self {
+        Self {
+            bg: Rgba8::hex(0x1E1E1E),
+            surface: Rgba8::hex(0x181818),
+            surface_alt: Rgba8::hex(0x262626),
+            overlay: Rgba8::hex(0x242424),
+            border: Rgba8::hex(0x343434),
+            border_strong: Rgba8::hex(0x4A4A4A),
+
+            text: Rgba8::hex(0xE4E4E4),           // 13.1 / 14.0 / 11.9
+            text_secondary: Rgba8::hex(0xABABAB), // 7.3 / 7.7 / 6.6
+            text_tertiary: Rgba8::hex(0x909090),  // 5.2 / 5.6 / 4.7
+            text_disabled: Rgba8::hex(0x5C5C5C),
+
+            accent: Rgba8::hex(0x7C6CF0), // 4.2 / 4.5 / 3.8
+            accent_hover: Rgba8::hex(0x8D7EF3),
+            accent_active: Rgba8::hex(0x6F5FE6),
+            accent_text: Rgba8::hex(0xA79BFA), // 6.9 / 7.4 / 6.3
+            accent_fill: Rgba8::hex(0x6F5FE6), // on_accent 4.7
+            accent_fill_hover: Rgba8::hex(0x7161E9), // on_accent 4.6
+            accent_fill_active: Rgba8::hex(0x6757D9), // on_accent 5.3
+            accent_soft: Rgba8::hex(0x2D2849), // accent_text 5.8
+            accent_soft_hover: Rgba8::hex(0x38315C),
+            on_accent: Rgba8::hex(0xFFFFFF),
+
+            success: Rgba8::hex(0x1C8648),
+            success_text: Rgba8::hex(0x5FC585), // 7.8
+            warning: Rgba8::hex(0xA06A00),
+            warning_text: Rgba8::hex(0xE3B04B), // 8.4
+            error: Rgba8::hex(0xC94141),
+            error_text: Rgba8::hex(0xF2756F), // 6.0
+
+            code_bg: Rgba8::hex(0x161616),
+            inline_code_bg: Rgba8::hex(0x2B2B2B),
+            table_header: Rgba8::hex(0x262626),
+            selection: Rgba8::hex_alpha(0x7C6CF0, 90), // text 8.2
+            find_highlight: Rgba8::hex_alpha(0xFFC400, 82), // text 5.9
+            find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 96), // text 6.3
+            shadow: Rgba8::hex_alpha(0x000000, 140),
+            shadow_blur: 24.0,
+            shadow_offset: 6.0,
+        }
+    }
+}
+
+/// Type scale in logical pixels.
+#[derive(Debug, Clone, Copy)]
+pub struct Typography {
+    /// Document body size; headings and code are sized relative to it.
+    pub body: f32,
+    /// Inline and block code.
+    pub code: f32,
+    /// Chrome labels, menu items and tabs.
+    pub ui: f32,
+    /// Shortcut hints, status bar and section captions: the smallest CJK size.
+    pub caption: f32,
+    /// Dialog titles.
+    pub title: f32,
+    pub h1: f32,
+    pub h2: f32,
+    pub h3: f32,
+    pub h4: f32,
+    pub h5: f32,
+    pub h6: f32,
+    /// Line-height multipliers. CJK body text needs ≥ 1.7, code ≥ 1.5.
+    pub line_height_body: f32,
+    pub line_height_code: f32,
+    pub line_height_heading: f32,
+    pub line_height_ui: f32,
+    /// Font families in fallback order: Latin first, then CJK, then symbols.
+    pub sans: &'static [&'static str],
+    pub mono: &'static [&'static str],
+}
+
+impl Typography {
+    pub const DEFAULT: Self = Self {
+        body: 16.0,
+        code: 14.0,
+        ui: 13.0,
+        caption: 12.0,
+        title: 15.0,
+        h1: 32.0,
+        h2: 24.0,
+        h3: 20.0,
+        h4: 18.0,
+        h5: 16.0,
+        h6: 16.0,
+        line_height_body: 1.75,
+        line_height_code: 1.6,
+        line_height_heading: 1.3,
+        line_height_ui: 1.4,
+        // All OFL-licensed; embedded by the app, never read from the system.
+        sans: &["Inter", "Noto Sans SC", "Noto Emoji"],
+        mono: &["JetBrains Mono", "Noto Sans SC", "Noto Emoji"],
+    };
+}
+
+/// Fixed dimensions in logical pixels.
+#[derive(Debug, Clone, Copy)]
+pub struct Layout {
+    /// Width of the centered document column.
+    pub content_max_width: f32,
+    /// Space between the document column and the sidebar or window edge.
+    pub content_pad_x: f32,
+    pub content_pad_top: f32,
+    pub content_pad_bottom: f32,
+    pub sidebar_width: f32,
+    pub sidebar_min_width: f32,
+    pub sidebar_max_width: f32,
+    /// The app draws its own title bar: that is what lets it follow the
+    /// appearance instead of staying light in dark mode.
+    pub titlebar_height: f32,
+    pub menubar_height: f32,
+    pub statusbar_height: f32,
+    pub tab_height: f32,
+}
+
+impl Layout {
+    pub const DEFAULT: Self = Self {
+        content_max_width: 820.0,
+        content_pad_x: 32.0,
+        content_pad_top: 40.0,
+        content_pad_bottom: 96.0,
+        sidebar_width: 250.0,
+        sidebar_min_width: 180.0,
+        sidebar_max_width: 480.0,
+        titlebar_height: 40.0,
+        menubar_height: 30.0,
+        statusbar_height: 28.0,
+        tab_height: 30.0,
+    };
+}
+
+/// Control metrics and the 4-point spacing scale.
+#[derive(Debug, Clone, Copy)]
+pub struct Control {
+    /// Smallest hit area of any clickable control, in both directions.
+    pub hit_min: f32,
+    pub button_height: f32,
+    pub button_height_small: f32,
+    pub input_height: f32,
+    pub menu_item_height: f32,
+    /// Inputs and buttons.
+    pub radius_small: f32,
+    /// Menus and popovers.
+    pub radius_medium: f32,
+    /// Dialogs and cards.
+    pub radius_large: f32,
+    pub border_width: f32,
+    pub focus_ring_width: f32,
+    pub caret_width: f32,
+    pub space_xs: f32,
+    pub space_sm: f32,
+    pub space_md: f32,
+    pub space_lg: f32,
+    pub space_xl: f32,
+}
+
+impl Control {
+    pub const DEFAULT: Self = Self {
+        hit_min: 28.0,
+        button_height: 30.0,
+        button_height_small: 28.0,
+        input_height: 30.0,
+        menu_item_height: 30.0,
+        radius_small: 4.0,
+        radius_medium: 6.0,
+        radius_large: 8.0,
+        border_width: 1.0,
+        focus_ring_width: 2.0,
+        caret_width: 2.0,
+        space_xs: 4.0,
+        space_sm: 8.0,
+        space_md: 12.0,
+        space_lg: 16.0,
+        space_xl: 24.0,
+    };
+}
+
+/// Design tokens for one appearance: every color, size and spacing the app
+/// draws comes from here, so no widget carries a literal of its own.
+#[derive(Debug, Clone, Copy)]
+pub struct Tokens {
+    pub name: &'static str,
+    pub colors: Colors,
+    pub typography: Typography,
+    pub layout: Layout,
+    pub control: Control,
+}
+
+impl Tokens {
+    /// The default appearance.
+    pub const fn light() -> Self {
+        Self {
+            name: "Light",
+            colors: Colors::light(),
+            typography: Typography::DEFAULT,
+            layout: Layout::DEFAULT,
+            control: Control::DEFAULT,
+        }
+    }
+
+    pub const fn dark() -> Self {
+        Self {
+            name: "Dark",
+            colors: Colors::dark(),
+            typography: Typography::DEFAULT,
+            layout: Layout::DEFAULT,
+            control: Control::DEFAULT,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,5 +585,205 @@ mod tests {
         assert_eq!(themes[32].name, "Academic");
         assert_eq!(themes[33].name, "Liber");
         assert_eq!(themes[34].name, "Ayu Dark (Prism)");
+    }
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::{Rgba8, Tokens};
+
+    /// WCAG AA for normal-size text.
+    const TEXT: f32 = 4.5;
+    /// WCAG AA for large text, and the floor for a control's boundary.
+    const GRAPHIC: f32 = 3.0;
+
+    fn assert_contrast(fg: Rgba8, bg: Rgba8, appearance: &str, need: f32) {
+        let ratio = fg.contrast(bg);
+        assert!(
+            ratio >= need,
+            "{appearance}: {ratio:.2}:1, needs {need:.1}:1 ({fg:?} on {bg:?})"
+        );
+    }
+
+    /// Every background a piece of chrome text can sit on.
+    fn surfaces(tokens: &Tokens) -> [Rgba8; 4] {
+        let c = &tokens.colors;
+        [c.bg, c.surface, c.surface_alt, c.overlay]
+    }
+
+    fn hue(color: Rgba8) -> f32 {
+        let (r, g, b) = (color.r as f32, color.g as f32, color.b as f32);
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        let delta = max - min;
+        if delta == 0.0 {
+            return 0.0;
+        }
+        let sector = if max == r {
+            (g - b) / delta
+        } else if max == g {
+            (b - r) / delta + 2.0
+        } else {
+            (r - g) / delta + 4.0
+        };
+        let degrees = 60.0 * sector;
+        if degrees < 0.0 {
+            degrees + 360.0
+        } else {
+            degrees
+        }
+    }
+
+    fn saturation(color: Rgba8) -> f32 {
+        let (r, g, b) = (
+            color.r as f32 / 255.0,
+            color.g as f32 / 255.0,
+            color.b as f32 / 255.0,
+        );
+        let max = r.max(g).max(b);
+        if max == 0.0 {
+            0.0
+        } else {
+            (max - r.min(g).min(b)) / max
+        }
+    }
+
+    #[test]
+    fn text_meets_wcag_aa_on_every_surface() {
+        for tokens in [Tokens::light(), Tokens::dark()] {
+            let c = tokens.colors;
+            for fg in [c.text, c.text_secondary, c.text_tertiary, c.accent_text] {
+                for bg in surfaces(&tokens) {
+                    assert_contrast(fg, bg, tokens.name, TEXT);
+                }
+            }
+            assert_contrast(c.accent_text, c.accent_soft, tokens.name, TEXT);
+        }
+    }
+
+    #[test]
+    fn labels_on_fills_meet_wcag_aa() {
+        for tokens in [Tokens::light(), Tokens::dark()] {
+            let c = tokens.colors;
+            for fill in [
+                c.accent_fill,
+                c.accent_fill_hover,
+                c.accent_fill_active,
+                c.success,
+                c.warning,
+                c.error,
+            ] {
+                assert_contrast(c.on_accent, fill, tokens.name, TEXT);
+            }
+            for fg in [c.success_text, c.warning_text, c.error_text] {
+                assert_contrast(fg, c.bg, tokens.name, TEXT);
+            }
+        }
+    }
+
+    #[test]
+    fn accent_and_fills_stay_visible_as_graphics() {
+        for tokens in [Tokens::light(), Tokens::dark()] {
+            let c = tokens.colors;
+            for ink in [c.accent, c.accent_fill, c.success, c.warning, c.error] {
+                for bg in surfaces(&tokens) {
+                    assert_contrast(ink, bg, tokens.name, GRAPHIC);
+                }
+            }
+        }
+    }
+
+    /// The product allows a single hue: everything colored is either neutral
+    /// or on the accent hue. success/warning/error are the only exceptions.
+    #[test]
+    fn only_the_accent_hue_is_used() {
+        let accent_hue = hue(Rgba8::hex(0x7C6CF0));
+        for tokens in [Tokens::light(), Tokens::dark()] {
+            let c = tokens.colors;
+            for color in [
+                c.accent,
+                c.accent_hover,
+                c.accent_active,
+                c.accent_text,
+                c.accent_fill,
+                c.accent_fill_hover,
+                c.accent_fill_active,
+                c.accent_soft,
+                c.accent_soft_hover,
+            ] {
+                assert!(
+                    (hue(color) - accent_hue).abs() <= 15.0,
+                    "{}: {color:?} leaves the accent hue",
+                    tokens.name
+                );
+            }
+            for color in [
+                c.bg,
+                c.surface,
+                c.surface_alt,
+                c.overlay,
+                c.border,
+                c.border_strong,
+                c.text,
+                c.text_secondary,
+                c.text_tertiary,
+                c.text_disabled,
+                c.code_bg,
+                c.inline_code_bg,
+                c.table_header,
+            ] {
+                assert!(
+                    saturation(color) <= 0.02,
+                    "{}: {color:?} is not neutral",
+                    tokens.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn layered_highlights_keep_text_readable() {
+        for tokens in [Tokens::light(), Tokens::dark()] {
+            let c = tokens.colors;
+            for layer in [c.selection, c.find_highlight, c.find_highlight_active] {
+                assert_contrast(c.text, layer.over(c.bg), tokens.name, TEXT);
+            }
+            for bg in [c.code_bg, c.inline_code_bg] {
+                assert_contrast(c.text, bg, tokens.name, TEXT);
+            }
+        }
+    }
+
+    /// The previous UI kept a light title bar in dark mode. Every surface
+    /// belongs to its appearance, so nothing can stay light.
+    #[test]
+    fn every_surface_follows_its_appearance() {
+        for surface in surfaces(&Tokens::light()) {
+            assert!(surface.luminance() > 0.8, "{surface:?} is too dark");
+        }
+        for surface in surfaces(&Tokens::dark()) {
+            assert!(surface.luminance() < 0.02, "{surface:?} is not dark");
+        }
+    }
+
+    #[test]
+    fn typography_and_layout_meet_the_readability_lines() {
+        let t = Tokens::light();
+        assert!(t.typography.line_height_body >= 1.7);
+        assert!(t.typography.line_height_code >= 1.5);
+        assert!(t.typography.caption >= 12.0);
+        assert!(t.layout.content_pad_x >= 24.0);
+        assert!(t.control.hit_min >= 28.0);
+        for height in [
+            t.control.button_height,
+            t.control.button_height_small,
+            t.control.input_height,
+            t.control.menu_item_height,
+            t.layout.titlebar_height,
+            t.layout.tab_height,
+            t.layout.menubar_height,
+            t.layout.statusbar_height,
+        ] {
+            assert!(height >= t.control.hit_min, "{height} is below hit_min");
+        }
     }
 }
