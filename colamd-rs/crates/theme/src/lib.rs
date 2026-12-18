@@ -399,7 +399,10 @@ pub struct Typography {
     pub line_height_heading: f32,
     pub line_height_ui: f32,
     /// Font families in fallback order: Latin first, then CJK, then symbols.
+    /// egui picks the first font that has the glyph, it does not match
+    /// weights, so bold text needs its own family. Italics are synthesized.
     pub sans: &'static [&'static str],
+    pub sans_bold: &'static [&'static str],
     pub mono: &'static [&'static str],
 }
 
@@ -422,6 +425,7 @@ impl Typography {
         line_height_ui: 1.4,
         // All OFL-licensed; embedded by the app, never read from the system.
         sans: &["Inter", "Noto Sans SC", "Noto Emoji"],
+        sans_bold: &["Inter Bold", "Noto Sans SC Bold", "Noto Emoji"],
         mono: &["JetBrains Mono", "Noto Sans SC", "Noto Emoji"],
     };
 }
@@ -438,9 +442,6 @@ pub struct Layout {
     pub sidebar_width: f32,
     pub sidebar_min_width: f32,
     pub sidebar_max_width: f32,
-    /// The app draws its own title bar: that is what lets it follow the
-    /// appearance instead of staying light in dark mode.
-    pub titlebar_height: f32,
     pub menubar_height: f32,
     pub statusbar_height: f32,
     pub tab_height: f32,
@@ -455,7 +456,6 @@ impl Layout {
         sidebar_width: 250.0,
         sidebar_min_width: 180.0,
         sidebar_max_width: 480.0,
-        titlebar_height: 40.0,
         menubar_height: 30.0,
         statusbar_height: 28.0,
         tab_height: 30.0,
@@ -778,7 +778,6 @@ mod token_tests {
             t.control.button_height_small,
             t.control.input_height,
             t.control.menu_item_height,
-            t.layout.titlebar_height,
             t.layout.tab_height,
             t.layout.menubar_height,
             t.layout.statusbar_height,
