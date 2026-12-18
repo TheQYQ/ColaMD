@@ -106,3 +106,5 @@ jobs:
     uses: ./.github/workflows/muya-circular.yml
   muya-e2e:
     uses: ./.github/workflows/muya-e2e.yml
+  rust:
+    uses: ./.github/workflows/rust.yml
