@@ -5,10 +5,13 @@
 > **状态**：Phase 0-4 + UI 移植完成，有若干已知问题待修
 
 > **2026-12-19 更新：界面迁往 egui。** 分支 `feature/ui-refresh` 上新增了 egui 0.29 + eframe 外壳，
-> 在 `crates/app/src/bin/colamd_egui/`（`cargo run --bin colamd_egui`）。设计 token 在
+> 在 `crates/app/src/bin/colamd_egui/`（`cargo run --bin colamd_egui [文件夹] [文件…]`）。设计 token 在
 > `crates/theme/src/lib.rs` 的 `Tokens`（亮暗两套，带对比度测试），字体全部内嵌在 `assets/fonts/`（OFL）。
-> 已完成：外壳、字体加载、亮暗切换、随主题变色的系统标题栏。未完成：编辑器、标签页、完整菜单、侧栏、
-> 状态栏、搜索、对话框。下文凡提到 iced 的内容只描述旧二进制 `colamd`，功能对齐后它会删除。
+> 已完成：Typora 式布局（菜单栏；侧栏页签与标签页同排；文件树/大纲侧栏；居中正文列；底栏）、字体加载、
+> 亮暗切换、随主题变色的系统标题栏、标签页与文件读写（新建/打开/保存/另存为/关闭、未保存提示、最近文件、
+> 编码保真）。正文区目前是按 token 排版的纯文本视图（`editor.rs`），模块 2 会换成真正的编辑器。
+> 未完成：编辑器内核、Markdown 渲染、完整菜单（编辑/段落/格式）、搜索、命令面板、设置、版本历史、
+> 外部修改保护、拖放打开。下文凡提到 iced 的内容只描述旧二进制 `colamd`，功能对齐后它会删除。
 
 ---
 
