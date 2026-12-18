@@ -1,0 +1,316 @@
+//! Settings and keybindings.
+//!
+//! Phase 5: port the existing keybinding definitions and preference
+//! schema from the Electron app.
+//!
+//! Preferences are persisted as pretty-printed JSON at [`config_path`].
+//! Loading never fails: a missing, unreadable or corrupt file simply yields
+//! [`Preferences::default`].
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Environment variable naming the config directory.
+///
+/// When set it overrides the platform default entirely, which is handy for
+/// tests and portable installs.
+pub const CONFIG_DIR_ENV: &str = "COLAMD_CONFIG_DIR";
+
+/// Name of the preferences file inside the config directory.
+const CONFIG_FILE_NAME: &str = "preferences.json";
+
+/// User-configurable editor settings.
+///
+/// Fields missing from the stored JSON fall back to [`Preferences::default`]
+/// and unknown fields are ignored, so the file survives both upgrades and
+/// downgrades.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preferences {
+    /// Theme name, e.g. `"Light"` or `"Dark"`.
+    pub theme: String,
+    /// Editor font size in points.
+    pub font_size: f32,
+    /// Line height as a multiple of the font size.
+    pub line_height: f32,
+    /// Interface language code.
+    pub lang: String,
+    /// Whether the sidebar is visible.
+    pub sidebar_visible: bool,
+    /// Recently opened files, newest first.
+    #[serde(default)]
+    pub recent_files: Vec<String>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            theme: "Light".to_owned(),
+            font_size: 14.0,
+            line_height: 1.6,
+            lang: "en".to_owned(),
+            sidebar_visible: true,
+            recent_files: Vec::new(),
+        }
+    }
+}
+
+/// Directory holding the preferences file, or `None` if none can be resolved.
+///
+/// [`CONFIG_DIR_ENV`] wins when set; otherwise the platform default is used:
+/// `%APPDATA%\colamd-rs` on Windows, then `$XDG_CONFIG_HOME/colamd-rs`, then
+/// `~/.config/colamd-rs`. The `-rs` suffix keeps the Rust rewrite away from
+/// the original Electron app's own preferences file in `%APPDATA%\colamd`.
+fn config_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os(CONFIG_DIR_ENV) {
+        return Some(PathBuf::from(dir));
+    }
+    platform_config_dir()
+        .or_else(xdg_config_dir)
+        .or_else(home_config_dir)
+}
+
+#[cfg(windows)]
+fn platform_config_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|base| PathBuf::from(base).join("colamd-rs"))
+}
+
+#[cfg(not(windows))]
+fn platform_config_dir() -> Option<PathBuf> {
+    None
+}
+
+fn xdg_config_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME").map(|base| PathBuf::from(base).join("colamd-rs"))
+}
+
+fn home_config_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config").join("colamd-rs"))
+}
+
+/// Path of the preferences file, or `None` when no config directory can be
+/// determined.
+pub fn config_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join(CONFIG_FILE_NAME))
+}
+
+/// Load preferences from [`config_path`], falling back to defaults.
+///
+/// Never panics: an unresolvable config directory, a missing file and
+/// malformed JSON all yield [`Preferences::default`].
+pub fn load() -> Preferences {
+    config_path().map_or_else(Preferences::default, |path| load_from(&path))
+}
+
+/// Load preferences from `path`, falling back to defaults on any error.
+pub fn load_from(path: &Path) -> Preferences {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Persist `prefs` to [`config_path`].
+///
+/// Best effort: errors (including an unresolvable config directory) are
+/// deliberately ignored, because a failed settings write must not take the
+/// editor down. Use [`save_to`] when the caller needs to observe failures.
+pub fn save(prefs: &Preferences) {
+    if let Some(path) = config_path() {
+        let _ = save_to(&path, prefs);
+    }
+}
+
+/// Write `prefs` as pretty JSON to `path`, creating parent directories.
+///
+/// The write is atomic: the JSON goes to a temporary file in the same
+/// directory, which is then renamed over `path`, so a crash never leaves a
+/// half-written preferences file behind.
+pub fn save_to(path: &Path, prefs: &Preferences) -> io::Result<()> {
+    let json = serde_json::to_string_pretty(prefs)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)?;
+    }
+
+    let tmp = temp_path(path);
+    if let Err(err) = fs::write(&tmp, json.as_bytes()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+/// Sibling temporary path used for the atomic write.
+fn temp_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    path.with_file_name(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Scratch directory unique to one test, removed on drop.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("colamd-config-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create scratch dir");
+            Self(path)
+        }
+
+        fn join(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sample() -> Preferences {
+        Preferences {
+            theme: "Dark".to_owned(),
+            font_size: 18.5,
+            line_height: 1.2,
+            lang: "zh-CN".to_owned(),
+            sidebar_visible: false,
+            recent_files: vec!["D:\\notes\\a.md".to_owned()],
+        }
+    }
+
+    #[test]
+    fn defaults_match_documented_values() {
+        let prefs = Preferences::default();
+        assert_eq!(prefs.theme, "Light");
+        assert_eq!(prefs.font_size, 14.0);
+        assert_eq!(prefs.line_height, 1.6);
+        assert_eq!(prefs.lang, "en");
+        assert!(prefs.sidebar_visible);
+    }
+
+    #[test]
+    fn save_then_load_round_trips() {
+        let dir = TempDir::new("round-trip");
+        // A nested path also proves save_to creates missing parent directories.
+        let path = dir.join("nested").join("preferences.json");
+
+        save_to(&path, &sample()).expect("save preferences");
+        assert_eq!(load_from(&path), sample());
+
+        // The second save replaces the existing file (rename over it).
+        let mut updated = sample();
+        updated.theme = "Light".to_owned();
+        save_to(&path, &updated).expect("save updated preferences");
+        assert_eq!(load_from(&path), updated);
+    }
+
+    #[test]
+    fn saved_json_is_pretty_printed() {
+        let dir = TempDir::new("pretty");
+        let path = dir.join("preferences.json");
+
+        save_to(&path, &Preferences::default()).expect("save preferences");
+
+        let text = fs::read_to_string(&path).expect("read preferences");
+        assert!(text.starts_with("{\n"), "pretty JSON expected, got: {text}");
+        let parsed: Preferences = serde_json::from_str(&text).expect("valid JSON");
+        assert_eq!(parsed, Preferences::default());
+    }
+
+    #[test]
+    fn missing_file_falls_back_to_default() {
+        let dir = TempDir::new("missing");
+        assert_eq!(
+            load_from(&dir.join("preferences.json")),
+            Preferences::default()
+        );
+    }
+
+    #[test]
+    fn corrupt_file_falls_back_to_default() {
+        let dir = TempDir::new("corrupt");
+        let path = dir.join("preferences.json");
+        fs::write(&path, b"{ this is not json").expect("write corrupt file");
+
+        assert_eq!(load_from(&path), Preferences::default());
+    }
+
+    #[test]
+    fn wrong_field_type_falls_back_to_default() {
+        let dir = TempDir::new("wrong-type");
+        let path = dir.join("preferences.json");
+        fs::write(&path, br#"{"font_size": "large"}"#).expect("write invalid file");
+
+        assert_eq!(load_from(&path), Preferences::default());
+    }
+
+    #[test]
+    fn unknown_extra_fields_are_tolerated() {
+        let dir = TempDir::new("unknown-fields");
+        let path = dir.join("preferences.json");
+        fs::write(
+            &path,
+            br#"{
+                "theme": "Dark",
+                "font_size": 16.0,
+                "line_height": 1.4,
+                "lang": "fr",
+                "sidebar_visible": false,
+                "future_option": true
+            }"#,
+        )
+        .expect("write extended file");
+
+        let prefs = load_from(&path);
+        assert_eq!(prefs.theme, "Dark");
+        assert_eq!(prefs.font_size, 16.0);
+        assert_eq!(prefs.line_height, 1.4);
+        assert_eq!(prefs.lang, "fr");
+        assert!(!prefs.sidebar_visible);
+    }
+
+    #[test]
+    fn missing_fields_get_defaults() {
+        let dir = TempDir::new("missing-fields");
+        let path = dir.join("preferences.json");
+        fs::write(&path, br#"{"theme": "Dark"}"#).expect("write partial file");
+
+        let prefs = load_from(&path);
+        assert_eq!(prefs.theme, "Dark");
+        assert_eq!(
+            prefs,
+            Preferences {
+                theme: "Dark".to_owned(),
+                ..Preferences::default()
+            }
+        );
+    }
+
+    #[test]
+    fn config_path_ends_with_preferences_json() {
+        if let Some(path) = config_path() {
+            assert_eq!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some(CONFIG_FILE_NAME)
+            );
+        }
+    }
+}

@@ -1,0 +1,426 @@
+//! Bilingual (English / Simplified Chinese) strings for the app UI.
+//!
+//! Every user-visible literal lives here once, as a field of [`Strings`];
+//! [`strings`] returns the table for a [`Lang`]. Labels that interpolate a
+//! value (theme name, font size, line height, line count, …) are assembled by
+//! the helper methods on [`Strings`], so each translation keeps control of its
+//! own punctuation and word order.
+
+/// UI language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Lang {
+    /// English (the default).
+    #[default]
+    En,
+    /// Simplified Chinese.
+    Zh,
+}
+
+impl Lang {
+    /// The language's own name (`"English"` / `"中文"`), for a selector.
+    pub fn native_name(self) -> &'static str {
+        match self {
+            Lang::En => "English",
+            Lang::Zh => "中文",
+        }
+    }
+}
+
+/// All user-visible strings for one language.
+pub struct Strings {
+    /// The language this table belongs to; helper methods use it to pick
+    /// punctuation and plural forms.
+    pub lang: Lang,
+
+    // ── Menu bar ──────────────────────────────────────────────────────
+    pub menu_file: &'static str,
+    pub menu_edit: &'static str,
+    pub menu_view: &'static str,
+    pub menu_help: &'static str,
+
+    // ── File menu ─────────────────────────────────────────────────────
+    pub item_new_file: &'static str,
+    pub item_open: &'static str,
+    pub item_open_folder: &'static str,
+    pub item_save: &'static str,
+    pub item_save_as: &'static str,
+    pub item_export_html: &'static str,
+    pub item_close_tab: &'static str,
+
+    // ── Edit menu ─────────────────────────────────────────────────────
+    pub item_undo: &'static str,
+    pub item_redo: &'static str,
+    pub item_cut: &'static str,
+    pub item_copy: &'static str,
+    pub item_paste: &'static str,
+    pub item_select_all: &'static str,
+
+    // ── View menu ─────────────────────────────────────────────────────
+    pub item_toggle_sidebar: &'static str,
+    pub item_toggle_search: &'static str,
+    pub item_zoom_in: &'static str,
+    pub item_zoom_out: &'static str,
+    pub item_zoom_reset: &'static str,
+    pub item_source_mode: &'static str,
+    pub version_history: &'static str,
+    pub no_history: &'static str,
+    pub restore: &'static str,
+    pub item_new_folder: &'static str,
+    pub item_rename: &'static str,
+    pub item_delete: &'static str,
+    pub item_reveal: &'static str,
+    pub delete_body: &'static str,
+    pub confirm_delete: &'static str,
+    pub recent_files: &'static str,
+    pub clear_recent: &'static str,
+
+    // ── Help menu ─────────────────────────────────────────────────────
+    pub item_settings: &'static str,
+    pub item_about: &'static str,
+
+    // ── Sidebar (Explorer) ────────────────────────────────────────────
+    pub sidebar_title: &'static str,
+    pub outline: &'static str,
+    pub no_folder_open: &'static str,
+    pub open_folder: &'static str,
+    pub open_file: &'static str,
+    pub new_file: &'static str,
+
+    // ── Search bar / command palette ──────────────────────────────────
+    pub search_placeholder: &'static str,
+    pub replace_placeholder: &'static str,
+    pub replace: &'static str,
+    pub replace_all: &'static str,
+    pub palette_placeholder: &'static str,
+
+    // ── Settings panel ───────────────────────────────────────────────
+    pub settings: &'static str,
+    pub font_size: &'static str,
+    pub line_height: &'static str,
+    pub theme: &'static str,
+    pub light: &'static str,
+    pub dark: &'static str,
+    pub language: &'static str,
+    pub current: &'static str,
+    pub themes_in_view_menu: &'static str,
+
+    // ── About dialog / general ────────────────────────────────────────
+    pub about_title: &'static str,
+    pub about_subtitle: &'static str,
+    pub close: &'static str,
+    pub save: &'static str,
+    pub dont_save: &'static str,
+    pub cancel: &'static str,
+    pub unsaved_title: &'static str,
+    pub unsaved_body: &'static str,
+    pub conflict_title: &'static str,
+    pub conflict_body: &'static str,
+    pub reload: &'static str,
+    pub keep_mine: &'static str,
+    pub untitled: &'static str,
+
+    // ── Status bar ───────────────────────────────────────────────────
+    /// Noun after the line count (`"12 lines"`); see [`Strings::lines`].
+    pub line_count_suffix: &'static str,
+    pub word_count_suffix: &'static str,
+    pub encoding_utf8: &'static str,
+
+    // ── Editor empty state ────────────────────────────────────────────
+    pub empty_state_title: &'static str,
+}
+
+impl Strings {
+    /// View-menu entry for a theme: `Theme: Light` / `主题：Light`.
+    pub fn theme_label(&self, name: &str) -> String {
+        match self.lang {
+            Lang::En => format!("{}: {name}", self.theme),
+            Lang::Zh => format!("{}：{name}", self.theme),
+        }
+    }
+
+    /// Settings row: `Font size: 14px` / `字号：14px`.
+    pub fn font_size(&self, size: f32) -> String {
+        match self.lang {
+            Lang::En => format!("{}: {size:.0}px", self.font_size),
+            Lang::Zh => format!("{}：{size:.0}px", self.font_size),
+        }
+    }
+
+    /// Settings row: `Line height: 1.6` / `行高：1.6`.
+    pub fn line_height(&self, height: f32) -> String {
+        match self.lang {
+            Lang::En => format!("{}: {height:.1}", self.line_height),
+            Lang::Zh => format!("{}：{height:.1}", self.line_height),
+        }
+    }
+
+    /// Status-bar line count: `1 line`, `12 lines` / `12 行`.
+    pub fn lines(&self, n: usize) -> String {
+        match self.lang {
+            Lang::En if n == 1 => "1 line".to_string(),
+            Lang::En => format!("{n} {}", self.line_count_suffix),
+            Lang::Zh => format!("{n} {}", self.line_count_suffix),
+        }
+    }
+
+    /// Status bar: `1 word` / `12 words` / `12 词`.
+    pub fn words(&self, n: usize) -> String {
+        match self.lang {
+            Lang::En if n == 1 => "1 word".to_string(),
+            Lang::En => format!("{n} {}", self.word_count_suffix),
+            Lang::Zh => format!("{n} {}", self.word_count_suffix),
+        }
+    }
+
+    /// Settings row: `Current: Dark` / `当前：Dark`.
+    pub fn current_theme(&self, name: &str) -> String {
+        match self.lang {
+            Lang::En => format!("{}: {name}", self.current),
+            Lang::Zh => format!("{}：{name}", self.current),
+        }
+    }
+}
+
+/// English strings.
+pub static EN: Strings = Strings {
+    lang: Lang::En,
+
+    menu_file: "File",
+    menu_edit: "Edit",
+    menu_view: "View",
+    menu_help: "Help",
+
+    item_new_file: "New File",
+    item_open: "Open...",
+    item_open_folder: "Open Folder...",
+    item_save: "Save",
+    item_save_as: "Save As...",
+    item_export_html: "Export HTML...",
+    item_close_tab: "Close Tab",
+
+    item_undo: "Undo",
+    item_redo: "Redo",
+    item_cut: "Cut",
+    item_copy: "Copy",
+    item_paste: "Paste",
+    item_select_all: "Select All",
+
+    item_toggle_sidebar: "Toggle Sidebar",
+    item_toggle_search: "Toggle Search",
+    item_zoom_in: "Zoom In",
+    item_zoom_out: "Zoom Out",
+    item_zoom_reset: "Reset Zoom",
+    item_source_mode: "Source Mode",
+    version_history: "Version History",
+    no_history: "No versions yet. Saving the file records one.",
+    restore: "Restore",
+    item_new_folder: "New Folder",
+    item_rename: "Rename",
+    item_delete: "Delete",
+    item_reveal: "Reveal in Explorer",
+    delete_body: "This cannot be undone.",
+    confirm_delete: "Delete",
+    recent_files: "RECENT FILES",
+    clear_recent: "Clear Recent Files",
+
+    item_settings: "Settings",
+    item_about: "About ColaMD",
+
+    sidebar_title: "EXPLORER",
+    outline: "OUTLINE",
+    no_folder_open: "No folder open",
+    open_folder: "Open Folder...",
+    open_file: "Open File...",
+    new_file: "New File",
+
+    search_placeholder: "Search...",
+    replace_placeholder: "Replace with...",
+    replace: "Replace",
+    replace_all: "All",
+    palette_placeholder: "Type a command or file name...",
+
+    settings: "Settings",
+    font_size: "Font size",
+    line_height: "Line height",
+    theme: "Theme",
+    light: "Light",
+    dark: "Dark",
+    language: "Language",
+    current: "Current",
+    themes_in_view_menu: "All themes are in the View menu.",
+
+    about_title: "ColaMD",
+    about_subtitle: "Rust rewrite — iced + cosmic-text",
+    close: "Close",
+    save: "Save",
+    dont_save: "Don't Save",
+    cancel: "Cancel",
+    unsaved_title: "Unsaved changes",
+    unsaved_body: "Do you want to save the changes before closing?",
+    conflict_title: "File changed on disk",
+    conflict_body: "Reload the file and lose your changes, or keep your version?",
+    reload: "Reload",
+    keep_mine: "Keep my version",
+    untitled: "Untitled",
+
+    line_count_suffix: "lines",
+    word_count_suffix: "words",
+    encoding_utf8: "UTF-8",
+
+    empty_state_title: "No document open",
+};
+
+/// Simplified Chinese strings.
+pub static ZH: Strings = Strings {
+    lang: Lang::Zh,
+
+    menu_file: "文件",
+    menu_edit: "编辑",
+    menu_view: "视图",
+    menu_help: "帮助",
+
+    item_new_file: "新建文件",
+    item_open: "打开…",
+    item_open_folder: "打开文件夹…",
+    item_save: "保存",
+    item_save_as: "另存为…",
+    item_export_html: "导出 HTML…",
+    item_close_tab: "关闭标签页",
+
+    item_undo: "撤销",
+    item_redo: "重做",
+    item_cut: "剪切",
+    item_copy: "复制",
+    item_paste: "粘贴",
+    item_select_all: "全选",
+
+    item_toggle_sidebar: "切换侧边栏",
+    item_toggle_search: "切换搜索",
+    item_zoom_in: "放大",
+    item_zoom_out: "缩小",
+    item_zoom_reset: "重置缩放",
+    item_source_mode: "源码模式",
+    version_history: "版本历史",
+    no_history: "暂无版本。保存文件时自动记录。",
+    restore: "恢复",
+    item_new_folder: "新建文件夹",
+    item_rename: "重命名",
+    item_delete: "删除",
+    item_reveal: "在资源管理器中显示",
+    delete_body: "此操作无法撤销。",
+    confirm_delete: "删除",
+    recent_files: "最近文件",
+    clear_recent: "清除最近文件",
+
+    item_settings: "设置",
+    item_about: "关于 ColaMD",
+
+    sidebar_title: "资源管理器",
+    outline: "大纲",
+    no_folder_open: "未打开文件夹",
+    open_folder: "打开文件夹…",
+    open_file: "打开文件…",
+    new_file: "新建文件",
+
+    search_placeholder: "搜索…",
+    replace_placeholder: "替换为…",
+    replace: "替换",
+    replace_all: "全部替换",
+    palette_placeholder: "输入命令或文件名…",
+
+    settings: "设置",
+    font_size: "字号",
+    line_height: "行高",
+    theme: "主题",
+    light: "浅色",
+    dark: "深色",
+    language: "语言",
+    current: "当前",
+    themes_in_view_menu: "所有主题都在「视图」菜单中。",
+
+    about_title: "ColaMD",
+    about_subtitle: "Rust 重写版 — iced + cosmic-text",
+    close: "关闭",
+    save: "保存",
+    dont_save: "不保存",
+    cancel: "取消",
+    unsaved_title: "未保存的更改",
+    unsaved_body: "关闭前是否保存更改？",
+    conflict_title: "文件已在磁盘上更改",
+    conflict_body: "重新加载会丢失你的更改，是否保留当前版本？",
+    reload: "重新加载",
+    keep_mine: "保留我的版本",
+    untitled: "无标题",
+
+    line_count_suffix: "行",
+    word_count_suffix: "词",
+    encoding_utf8: "UTF-8",
+
+    empty_state_title: "没有打开的文档",
+};
+
+/// The string table for `lang`.
+pub fn strings(lang: Lang) -> &'static Strings {
+    match lang {
+        Lang::En => &EN,
+        Lang::Zh => &ZH,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn en_and_zh_are_actually_translated() {
+        assert_eq!(strings(Lang::En).menu_file, "File");
+        assert_eq!(strings(Lang::Zh).menu_file, "文件");
+        assert_ne!(strings(Lang::En).menu_file, strings(Lang::Zh).menu_file);
+        assert_ne!(
+            strings(Lang::En).empty_state_title,
+            strings(Lang::Zh).empty_state_title
+        );
+    }
+
+    #[test]
+    fn every_lang_reports_its_own_name() {
+        for lang in [Lang::En, Lang::Zh] {
+            // The returned table belongs to the requested language.
+            assert_eq!(strings(lang).lang, lang);
+            assert!(!lang.native_name().is_empty());
+        }
+        assert_eq!(Lang::default(), Lang::En);
+        assert_eq!(Lang::En.native_name(), "English");
+        assert_eq!(Lang::Zh.native_name(), "中文");
+    }
+
+    #[test]
+    fn interpolated_labels_use_each_languages_punctuation() {
+        let en = strings(Lang::En);
+        let zh = strings(Lang::Zh);
+
+        assert_eq!(en.font_size(14.0), "Font size: 14px");
+        assert_eq!(zh.font_size(14.0), "字号：14px");
+
+        assert_eq!(en.line_height(1.6), "Line height: 1.6");
+        assert_eq!(zh.line_height(1.6), "行高：1.6");
+
+        assert_eq!(en.theme_label("Light"), "Theme: Light");
+        assert_eq!(zh.theme_label("Light"), "主题：Light");
+
+        assert_eq!(en.current_theme("Dark"), "Current: Dark");
+        assert_eq!(zh.current_theme("Dark"), "当前：Dark");
+    }
+
+    #[test]
+    fn line_counts_pluralize_in_english() {
+        let en = strings(Lang::En);
+        let zh = strings(Lang::Zh);
+
+        assert_eq!(en.lines(1), "1 line");
+        assert_eq!(en.lines(0), "0 lines");
+        assert_eq!(en.lines(12), "12 lines");
+        assert_eq!(zh.lines(1), "1 行");
+        assert_eq!(zh.lines(12), "12 行");
+    }
+}

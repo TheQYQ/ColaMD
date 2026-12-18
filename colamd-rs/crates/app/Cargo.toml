@@ -1,0 +1,23 @@
+[package]
+name = "colamd-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "colamd"
+path = "src/main.rs"
+
+[dependencies]
+iced = { workspace = true, features = ["tokio", "image", "advanced"] }
+colamd-config = { path = "../config" }
+colamd-document = { path = "../document" }
+colamd-editor = { path = "../editor" }
+colamd-fs = { path = "../fs" }
+colamd-markdown = { path = "../markdown" }
+colamd-theme = { path = "../theme" }
+encoding_rs.workspace = true
+rfd.workspace = true
+
+[build-dependencies]
+winresource = "0.1"
