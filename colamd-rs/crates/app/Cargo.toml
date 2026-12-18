@@ -9,6 +9,7 @@ name = "colamd"
 path = "src/main.rs"
 
 [dependencies]
+eframe.workspace = true
 iced = { workspace = true, features = ["tokio", "image", "advanced"] }
 colamd-config = { path = "../config" }
 colamd-document = { path = "../document" }
