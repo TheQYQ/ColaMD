@@ -1,0 +1,117 @@
+//! Design tokens mapped onto an `egui::Style`. Widgets never carry a color or
+//! size of their own: they read `ui.visuals()`, `ui.spacing()` or the text
+//! styles, all of which are set here.
+
+use colamd_theme::{Rgba8, Tokens};
+use eframe::egui::{
+    self, Color32, FontFamily, FontId, Margin, Rounding, Stroke, Style, TextStyle, Theme, Visuals,
+};
+
+use super::fonts::BOLD;
+
+/// Token color as egui understands it (unmultiplied alpha).
+pub fn color(c: Rgba8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
+}
+
+/// Installs both appearances so switching is a single `ctx.set_theme`.
+pub fn install(ctx: &egui::Context) {
+    ctx.set_style_of(Theme::Light, style(&Tokens::light()));
+    ctx.set_style_of(Theme::Dark, style(&Tokens::dark()));
+}
+
+/// The egui style for one appearance.
+pub fn style(tokens: &Tokens) -> Style {
+    let c = &tokens.colors;
+    let t = &tokens.typography;
+    let k = &tokens.control;
+    let bold = FontFamily::Name(BOLD.into());
+    let control_rounding = Rounding::same(k.radius_small);
+    let border = || Stroke::new(k.border_width, color(c.border));
+
+    let mut style = Style {
+        visuals: if c.bg.luminance() < 0.5 {
+            Visuals::dark()
+        } else {
+            Visuals::light()
+        },
+        ..Style::default()
+    };
+    style.text_styles = [
+        (
+            TextStyle::Small,
+            FontId::new(t.caption, FontFamily::Proportional),
+        ),
+        (TextStyle::Body, FontId::new(t.ui, FontFamily::Proportional)),
+        (
+            TextStyle::Button,
+            FontId::new(t.ui, FontFamily::Proportional),
+        ),
+        (TextStyle::Heading, FontId::new(t.title, bold.clone())),
+        (
+            TextStyle::Monospace,
+            FontId::new(t.code, FontFamily::Monospace),
+        ),
+        (TextStyle::Name("Strong".into()), FontId::new(t.ui, bold)),
+    ]
+    .into_iter()
+    .collect();
+
+    style.spacing.item_spacing = egui::vec2(k.space_sm, k.space_sm);
+    style.spacing.button_padding = egui::vec2(k.space_md, k.space_xs);
+    // Also the minimum height of buttons, menus and inputs.
+    style.spacing.interact_size = egui::vec2(k.hit_min, k.hit_min);
+    style.spacing.menu_margin = Margin::same(k.space_xs);
+    style.spacing.window_margin = Margin::same(k.space_lg);
+
+    let v = &mut style.visuals;
+    v.override_text_color = Some(color(c.text));
+    v.panel_fill = color(c.surface);
+    v.window_fill = color(c.overlay);
+    v.window_stroke = border();
+    v.window_rounding = Rounding::same(k.radius_large);
+    v.menu_rounding = Rounding::same(k.radius_medium);
+    v.faint_bg_color = color(c.surface_alt);
+    v.extreme_bg_color = color(c.surface_alt);
+    v.code_bg_color = color(c.code_bg);
+    v.hyperlink_color = color(c.accent_text);
+    v.warn_fg_color = color(c.warning_text);
+    v.error_fg_color = color(c.error_text);
+    v.selection.bg_fill = color(c.selection);
+    v.selection.stroke = Stroke::NONE;
+    v.window_shadow = shadow(tokens);
+    v.popup_shadow = shadow(tokens);
+    v.text_cursor.stroke = Stroke::new(k.caret_width, color(c.accent));
+
+    let w = &mut v.widgets;
+    w.noninteractive.bg_fill = color(c.surface);
+    w.noninteractive.weak_bg_fill = color(c.surface);
+    w.noninteractive.bg_stroke = border();
+    w.noninteractive.fg_stroke = Stroke::new(1.0_f32, color(c.text));
+    w.noninteractive.rounding = control_rounding;
+    w.inactive.bg_fill = color(c.surface_alt);
+    w.inactive.weak_bg_fill = color(c.overlay);
+    w.inactive.bg_stroke = Stroke::new(k.border_width, color(c.border_strong));
+    w.inactive.fg_stroke = Stroke::new(1.0_f32, color(c.text_secondary));
+    w.inactive.rounding = control_rounding;
+    w.hovered.weak_bg_fill = color(c.accent_soft_hover);
+    w.hovered.bg_stroke = Stroke::new(k.border_width, color(c.accent));
+    w.hovered.fg_stroke = Stroke::new(1.0_f32, color(c.text));
+    w.hovered.rounding = control_rounding;
+    w.active.weak_bg_fill = color(c.accent_soft);
+    w.active.bg_stroke = Stroke::new(k.border_width, color(c.accent));
+    w.active.fg_stroke = Stroke::new(1.0_f32, color(c.accent_text));
+    w.active.rounding = control_rounding;
+    w.open = w.active;
+
+    style
+}
+
+fn shadow(tokens: &Tokens) -> egui::Shadow {
+    let c = &tokens.colors;
+    let mut shadow = egui::Shadow::NONE;
+    shadow.offset = egui::vec2(0.0, c.shadow_offset);
+    shadow.blur = c.shadow_blur;
+    shadow.color = color(c.shadow);
+    shadow
+}
