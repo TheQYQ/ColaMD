@@ -4,6 +4,12 @@
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：Phase 0-4 + UI 移植完成，有若干已知问题待修
 
+> **2026-12-19 更新：界面迁往 egui。** 分支 `feature/ui-refresh` 上新增了 egui 0.29 + eframe 外壳，
+> 在 `crates/app/src/bin/colamd_egui/`（`cargo run --bin colamd_egui`）。设计 token 在
+> `crates/theme/src/lib.rs` 的 `Tokens`（亮暗两套，带对比度测试），字体全部内嵌在 `assets/fonts/`（OFL）。
+> 已完成：外壳、字体加载、亮暗切换、随主题变色的系统标题栏。未完成：编辑器、标签页、完整菜单、侧栏、
+> 状态栏、搜索、对话框。下文凡提到 iced 的内容只描述旧二进制 `colamd`，功能对齐后它会删除。
+
 ---
 
 ## 一、项目概况
