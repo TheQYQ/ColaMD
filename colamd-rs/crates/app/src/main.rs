@@ -464,12 +464,16 @@ enum Message {
 // ── Update ─────────────────────────────────────────────────────────────
 
 fn update(app: &mut App, message: Message) -> Task<Message> {
-    // Any interaction outside the menu bar dismisses an open dropdown. The
-    // background file-change poll is not an interaction, so it must not close
-    // a menu the user just opened.
+    // Any interaction outside the menu bar dismisses an open dropdown. Neither
+    // the background file-change poll nor pointer motion is an interaction:
+    // the whole window reports PointerMoved, which would otherwise close a
+    // dropdown before the pointer reaches its items.
     if !matches!(
         message,
-        Message::ToggleMenu(_) | Message::CloseMenu | Message::CheckExternalChange
+        Message::ToggleMenu(_)
+            | Message::PointerMoved(_)
+            | Message::CloseMenu
+            | Message::CheckExternalChange
     ) {
         app.active_menu = None;
     }
