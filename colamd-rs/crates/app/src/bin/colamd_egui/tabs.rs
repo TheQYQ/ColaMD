@@ -265,6 +265,65 @@ fn is_document(path: &Path) -> bool {
         .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "txt"))
 }
 
+/// The index of the recovery folder, one line per unsaved buffer:
+/// `{id}\t{path or nothing}\t{name}`.
+const RECOVERY_INDEX: &str = "recovery.txt";
+
+/// An unsaved buffer written to the recovery folder, waiting for the next run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Recovered {
+    pub id: u64,
+    pub path: Option<PathBuf>,
+    pub name: String,
+    pub text: String,
+}
+
+/// Writes every dirty tab into `dir` (an index plus one file per buffer) and
+/// clears it when nothing is dirty, so a crash does not lose the text.
+pub fn backup(dir: &Path, tabs: &[Tab]) -> io::Result<()> {
+    let unsaved: Vec<&Tab> = tabs.iter().filter(|tab| tab.dirty).collect();
+    let _ = fs::remove_dir_all(dir);
+    if unsaved.is_empty() {
+        return Ok(());
+    }
+    fs::create_dir_all(dir)?;
+    let mut index = String::new();
+    for tab in unsaved {
+        let file = dir.join(format!("{}.md", tab.id));
+        colamd_fs::atomic_write(&file, tab.text.as_bytes())?;
+        let path = tab
+            .path
+            .as_ref()
+            .map_or_else(String::new, |path| path.to_string_lossy().into_owned());
+        let name = tab.name.as_deref().unwrap_or_default();
+        index.push_str(&format!("{}\t{path}\t{name}\n", tab.id));
+    }
+    colamd_fs::atomic_write(&dir.join(RECOVERY_INDEX), index.as_bytes())
+}
+
+/// The buffers [`backup`] left behind, if any.
+pub fn recover(dir: &Path) -> Vec<Recovered> {
+    let Ok(index) = fs::read_to_string(dir.join(RECOVERY_INDEX)) else {
+        return Vec::new();
+    };
+    index
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            let id: u64 = parts.next()?.parse().ok()?;
+            let path = parts.next()?;
+            let name = parts.next()?;
+            let text = fs::read_to_string(dir.join(format!("{id}.md"))).ok()?;
+            Some(Recovered {
+                id,
+                path: (!path.is_empty()).then(|| PathBuf::from(path)),
+                name: name.to_owned(),
+                text,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,5 +341,31 @@ mod tests {
         tab.save(path.clone()).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"one\r\ntwo\r\nthree\r\n");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn dirty_buffers_survive_in_the_recovery_folder() {
+        let dir = std::env::temp_dir().join("colamd-recovery-test");
+        let mut saved = Tab::new(1);
+        saved.text = "saved\n".to_owned();
+        let mut unsaved = Tab::new(2);
+        unsaved.text = "unsaved\n".to_owned();
+        unsaved.path = Some(std::env::temp_dir().join("note.md"));
+        unsaved.edited();
+
+        backup(&dir, &[saved, unsaved]).unwrap();
+        let recovered = recover(&dir);
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].id, 2);
+        assert_eq!(recovered[0].text, "unsaved\n");
+        assert_eq!(
+            recovered[0].path,
+            Some(std::env::temp_dir().join("note.md"))
+        );
+
+        // Nothing dirty clears the folder.
+        backup(&dir, &[]).unwrap();
+        assert!(recover(&dir).is_empty());
+        assert!(!dir.exists());
     }
 }

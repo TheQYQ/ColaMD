@@ -315,6 +315,10 @@ struct Shell {
     versions: Vec<HistoryEntry>,
     /// Whether the version history window is open.
     versions_open: bool,
+    /// Unsaved buffers found in the recovery folder at startup.
+    recovered: Vec<tabs::Recovered>,
+    /// When the unsaved buffers were last written to the recovery folder.
+    backup_at: std::time::Instant,
     /// Last window size, saved on exit.
     window_size: egui::Vec2,
 }
@@ -362,6 +366,8 @@ impl Shell {
             history: VersionHistory::new(&history_root()),
             versions: Vec::new(),
             versions_open: false,
+            recovered: tabs::recover(&recovery_root()),
+            backup_at: std::time::Instant::now(),
             window_size,
         };
         // A path on the command line wins over the last session's documents.
@@ -2170,6 +2176,56 @@ impl Shell {
         }
         self.versions(ctx, tokens);
         self.folder_search(ctx, tokens);
+
+        if !self.recovered.is_empty() {
+            let (mut restore, mut discard) = (false, false);
+            dialog(s.recovery_title).show(ctx, |ui| {
+                ui.label(s.recovery_body);
+                for entry in &self.recovered {
+                    let name = entry.path.as_ref().map_or_else(
+                        || entry.name.clone(),
+                        |path| path.to_string_lossy().into_owned(),
+                    );
+                    ui.add(egui::Label::new(name).truncate());
+                }
+                button_row(ui, tokens, |ui| {
+                    if style::primary_button(ui, tokens, s.restore, egui::Vec2::ZERO).clicked() {
+                        restore = true;
+                    }
+                    if ui.button(s.discard).clicked() {
+                        discard = true;
+                    }
+                });
+            });
+            if restore {
+                for entry in std::mem::take(&mut self.recovered) {
+                    self.restore(entry);
+                }
+                let _ = std::fs::remove_dir_all(recovery_root());
+            } else if discard {
+                self.recovered.clear();
+                let _ = std::fs::remove_dir_all(recovery_root());
+            }
+        }
+    }
+
+    /// Reopens a buffer from the recovery folder: in its file when that still
+    /// exists, as a new document otherwise.
+    fn restore(&mut self, entry: tabs::Recovered) {
+        if let Some(path) = entry.path.filter(|path| path.is_file()) {
+            self.open_file(path);
+            if let Some(tab) = self.active_tab_mut() {
+                tab.text = entry.text;
+                tab.edited();
+            }
+            return;
+        }
+        let mut tab = Tab::new(self.next_id);
+        self.next_id += 1;
+        tab.text = entry.text;
+        tab.edited();
+        self.tabs.push(tab);
+        self.activate(self.tabs.len() - 1);
     }
     // ── Command palette ───────────────────────────────────────────────
 
@@ -2386,6 +2442,13 @@ fn history_root() -> PathBuf {
     colamd_config::config_path()
         .and_then(|path| path.parent().map(|dir| dir.join("history")))
         .unwrap_or_else(|| PathBuf::from("history"))
+}
+
+/// Where unsaved buffers are kept between runs.
+fn recovery_root() -> PathBuf {
+    colamd_config::config_path()
+        .and_then(|path| path.parent().map(|dir| dir.join("recovery")))
+        .unwrap_or_else(|| PathBuf::from("recovery"))
 }
 
 /// Every file under `root`, skipping hidden entries, in path order.
@@ -2910,6 +2973,15 @@ impl eframe::App for Shell {
                 self.window_size = rect.size();
             }
         }
+        // Unsaved buffers are written to the recovery folder now and then, so
+        // a crash does not lose them; a clean run clears it again.
+        if self.backup_at.elapsed() > std::time::Duration::from_secs(5) {
+            self.backup_at = std::time::Instant::now();
+            let dir = recovery_root();
+            if self.recovered.is_empty() && (self.tabs.iter().any(Tab::is_dirty) || dir.exists()) {
+                let _ = tabs::backup(&dir, &self.tabs);
+            }
+        }
         self.sync_theme(ctx);
         self.close_request(ctx);
         if self.prompt.is_some() && self.prompted().is_none() {
@@ -2995,6 +3067,10 @@ impl eframe::App for Shell {
             self.prefs.window_size = Some(size);
             self.prefs.session = session;
             self.persist();
+        }
+        // Answered or nothing to recover: the folder is stale now.
+        if self.recovered.is_empty() {
+            let _ = std::fs::remove_dir_all(recovery_root());
         }
     }
 }
