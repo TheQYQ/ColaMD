@@ -511,6 +511,10 @@ pub struct Control {
     pub border_width: f32,
     pub focus_ring_width: f32,
     pub caret_width: f32,
+    /// Stroke of a drawn glyph. Window controls use the heavier weight: at
+    /// `border_width` a small shape is mostly antialiasing and reads as a
+    /// scratch rather than as a mark.
+    pub glyph_weight: f32,
     pub space_xs: f32,
     pub space_sm: f32,
     pub space_md: f32,
@@ -531,6 +535,7 @@ impl Control {
         border_width: 1.0,
         focus_ring_width: 2.0,
         caret_width: 2.0,
+        glyph_weight: 1.5,
         space_xs: 4.0,
         space_sm: 8.0,
         space_md: 12.0,
