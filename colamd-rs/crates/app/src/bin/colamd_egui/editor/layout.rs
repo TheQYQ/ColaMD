@@ -324,6 +324,56 @@ pub fn image_rows(job: &mut LayoutJob, rows: &[(Range<usize>, f32)]) {
     job.sections = sections;
 }
 
+/// Pads ordered list markers so that an item's text starts at the same x
+/// whether its number is `1.` or `10.`. Bullets are drawn as dots, so they
+/// already align.
+pub fn align_markers(
+    job: &mut LayoutJob,
+    spans: &[Span],
+    measure: &dyn Fn(&str, &TextFormat) -> f32,
+) {
+    let ordered: Vec<usize> = job
+        .sections
+        .iter()
+        .enumerate()
+        .filter(|(_, section)| {
+            let piece = &job.text[section.byte_range.clone()];
+            piece.starts_with(|char: char| char.is_ascii_digit())
+                && spans.iter().any(|span| {
+                    span.style.list_marker
+                        && span.range.start == section.byte_range.start
+                        && span.range.end == section.byte_range.end
+                })
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if ordered.is_empty() {
+        return;
+    }
+    let widths: Vec<(usize, f32, f32)> = ordered
+        .iter()
+        .map(|index| {
+            let section = &job.sections[*index];
+            let piece = &job.text[section.byte_range.clone()];
+            (
+                *index,
+                measure(piece, &section.format),
+                piece.chars().count() as f32,
+            )
+        })
+        .collect();
+    let room = widths
+        .iter()
+        .map(|(_, width, _)| *width)
+        .fold(0.0_f32, f32::max);
+    for (index, width, glyphs) in widths {
+        // Letter spacing is added between glyphs, not after the last one.
+        let gaps = (glyphs - 1.0).max(1.0);
+        let section = &mut job.sections[index];
+        section.format.extra_letter_spacing += ((room - width) / gaps).max(0.0);
+    }
+}
+
 /// The egui format of one styled stretch.
 fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
     let t = &tokens.typography;
@@ -507,6 +557,37 @@ mod tests {
     fn measured(text: &str, format: &TextFormat) -> f32 {
         let each = if format.font_id.size <= 1.0 { 1.0 } else { 8.0 };
         text.chars().count() as f32 * each
+    }
+
+    /// What egui draws: the glyphs plus the spacing between them.
+    fn drawn(text: &str, format: &TextFormat) -> f32 {
+        let glyphs = text.chars().count() as f32;
+        measured(text, format) + format.extra_letter_spacing * (glyphs - 1.0).max(1.0)
+    }
+
+    #[test]
+    fn ordered_markers_align_their_text() {
+        let theme = tokens();
+        let text = "1. a\n10. b\n";
+        let spans = markdown::spans(text);
+        let mut laid_out = job(text, &spans, &theme, 16.0, 400.0);
+        align_markers(&mut laid_out, &spans, &measured);
+
+        // Where each item's content starts, as drawn.
+        let mut xs = Vec::new();
+        let mut x = 0.0;
+        for section in &laid_out.sections {
+            let piece = &laid_out.text[section.byte_range.clone()];
+            x += drawn(piece, &section.format);
+            if piece.starts_with(|char: char| char.is_ascii_digit()) && piece.ends_with(' ') {
+                xs.push(x);
+            }
+            if piece.contains('\n') {
+                x = 0.0;
+            }
+        }
+        assert_eq!(xs.len(), 2, "one marker on each item");
+        assert_eq!(xs[0], xs[1], "content starts at one x");
     }
 
     #[test]

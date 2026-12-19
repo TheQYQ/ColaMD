@@ -155,6 +155,9 @@ fn text_view(
     layout::align_tables(&mut job, &spans, tokens, &|piece, format| {
         measure(ui, piece, format)
     });
+    layout::align_markers(&mut job, &spans, &|piece, format| {
+        measure(ui, piece, format)
+    });
     layout::image_rows(&mut job, &pictures.rows);
     let galley = ui.fonts(|fonts| fonts.layout_job(job));
     decorations::paint(
@@ -178,6 +181,9 @@ fn text_view(
         let mut job: LayoutJob =
             layout::job_revealing(text, &spans, tokens, font_size, width, &reveal);
         layout::align_tables(&mut job, &spans, tokens, &|piece, format| {
+            measure(ui, piece, format)
+        });
+        layout::align_markers(&mut job, &spans, &|piece, format| {
             measure(ui, piece, format)
         });
         layout::image_rows(&mut job, &rows);
