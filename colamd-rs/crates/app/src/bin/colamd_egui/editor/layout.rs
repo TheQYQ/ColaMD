@@ -459,9 +459,6 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
     if markdown.strikethrough {
         format.strikethrough = Stroke::new(1.0_f32, format.color);
     }
-    if markdown.link {
-        format.underline = Stroke::new(1.0_f32, format.color);
-    }
     format
 }
 
@@ -805,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn link_uses_the_accent_color_and_an_underline() {
+    fn link_uses_the_accent_color_without_an_underline() {
         let theme = tokens();
         let format = one(
             "link",
@@ -816,8 +813,7 @@ mod tests {
         );
         let accent = style::color(theme.colors.accent_text);
         assert_eq!(format.color, accent);
-        assert_eq!(format.underline.color, accent);
-        assert!(format.underline.width > 0.0);
+        assert_eq!(format.underline, Stroke::NONE);
     }
 
     #[test]
