@@ -1819,6 +1819,7 @@ impl Shell {
             counts.add(count(&s.lines(tab.lines)));
             counts.add(count(&s.words(tab.words)));
             counts.add(count(tab.encoding_name()));
+            counts.add(count(tab.line_ending_name()));
             // Hovering the counts gives the rest of the numbers.
             let chars = tab.text.chars().count();
             let tight = tab.text.chars().filter(|c| !c.is_whitespace()).count();

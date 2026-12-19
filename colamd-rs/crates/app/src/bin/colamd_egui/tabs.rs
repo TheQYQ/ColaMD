@@ -22,6 +22,8 @@ pub struct Tab {
     dirty: bool,
     encoding: &'static Encoding,
     had_bom: bool,
+    /// The file uses CRLF line endings; the text in memory always has LF.
+    crlf: bool,
     /// Reports the file changing under us, when it exists on disk.
     watcher: Option<FileWatcher>,
     /// What the shell shows about the text; refreshed by [`Tab::edited`].
@@ -40,6 +42,7 @@ impl Tab {
             dirty: false,
             encoding: encoding_rs::UTF_8,
             had_bom: false,
+            crlf: false,
             watcher: None,
             outline: Vec::new(),
             lines: 0,
@@ -57,6 +60,14 @@ impl Tab {
         if file.text.contains('\0') {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "binary"));
         }
+        // Line endings are normalized for editing and restored on save, so a
+        // new line typed in a CRLF file does not end up as a bare LF.
+        let crlf = file.text.contains("\r\n");
+        let text = if crlf {
+            file.text.replace("\r\n", "\n")
+        } else {
+            file.text
+        };
         let name = file_name(&path);
         let watcher = FileWatcher::new(&path).ok();
         let mut tab = Self {
@@ -65,7 +76,8 @@ impl Tab {
             encoding: file.encoding,
             had_bom: file.had_bom,
             watcher,
-            text: file.text,
+            crlf,
+            text,
             ..Self::new(id)
         };
         tab.refresh();
@@ -80,6 +92,11 @@ impl Tab {
     /// The name of the encoding the text will be written with (`"UTF-8"`, `"GBK"`, …).
     pub fn encoding_name(&self) -> &'static str {
         self.encoding.name()
+    }
+
+    /// The line endings the file will be written with.
+    pub fn line_ending_name(&self) -> &'static str {
+        if self.crlf { "CRLF" } else { "LF" }
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -101,7 +118,12 @@ impl Tab {
 
     /// Writes to `path` and marks the text saved.
     pub fn save(&mut self, path: PathBuf) -> io::Result<()> {
-        let bytes = colamd_fs::encode_text(&self.text, self.encoding, self.had_bom);
+        let text = if self.crlf {
+            std::borrow::Cow::Owned(self.text.replace('\n', "\r\n"))
+        } else {
+            std::borrow::Cow::Borrowed(self.text.as_str())
+        };
+        let bytes = colamd_fs::encode_text(&text, self.encoding, self.had_bom);
         colamd_fs::atomic_write(&path, &bytes)?;
         self.name = file_name(&path);
         self.path = Some(path);
@@ -241,4 +263,24 @@ fn is_document(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "txt"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_crlf_file_is_edited_with_lf_and_written_back_with_crlf() {
+        let dir = std::env::temp_dir().join("colamd-tabs-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("crlf.md");
+        std::fs::write(&path, b"one\r\ntwo\r\n").unwrap();
+        let mut tab = Tab::open(1, path.clone()).unwrap();
+        assert_eq!(tab.text, "one\ntwo\n");
+        assert_eq!(tab.line_ending_name(), "CRLF");
+        tab.text.push_str("three\n");
+        tab.save(path.clone()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"one\r\ntwo\r\nthree\r\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
