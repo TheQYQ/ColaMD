@@ -196,6 +196,33 @@ fn text_view(
         tokens,
         images,
     );
+    // A task item's box is chrome, not text: a click on it flips the source
+    // instead of only placing the caret.
+    if view.response.clicked()
+        && let Some(pointer) = ui.ctx().pointer_interact_pos()
+    {
+        let at = byte_at(
+            &tab.text,
+            view.galley
+                .cursor_from_pos(pointer - view.galley_pos)
+                .ccursor
+                .index,
+        );
+        if let Some(span) = spans
+            .iter()
+            .find(|span| span.style.task.is_some() && span.range.contains(&at))
+            && let Some(checked) = tab
+                .text
+                .get(span.range.end - 3..span.range.end)
+                .and_then(|box_| matches!(box_, "[ ]" | "[x]" | "[X]").then_some(box_ != "[ ]"))
+        {
+            let range = span.range.end - 3..span.range.end;
+            tab.text
+                .replace_range(range, if checked { "[ ]" } else { "[x]" });
+            tab.edited();
+            feed_undo(ui.ctx(), id, &tab.text);
+        }
+    }
     if let Some((start, _)) = target {
         // pos_from_ccursor is in galley space; scroll_to_rect wants screen space.
         let rect = view
@@ -207,6 +234,27 @@ fn text_view(
     if view.response.changed() {
         tab.edited();
     }
+}
+
+/// Records an edit made outside the TextEdit in its undo history, so undoing
+/// it steps back over the changed text instead of a stale state.
+pub fn feed_undo(ctx: &egui::Context, id: egui::Id, text: &str) {
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+    let range = state
+        .cursor
+        .char_range()
+        .unwrap_or_else(|| CCursorRange::one(CCursor::new(0)));
+    let mut undoer = state.undoer();
+    undoer.feed_state(ctx.input(|input| input.time), &(range, text.to_owned()));
+    state.set_undoer(undoer);
+    state.store(ctx, id);
+}
+
+/// The byte offset of a char index, or the text's length past its end.
+fn byte_at(text: &str, index: usize) -> usize {
+    text.char_indices()
+        .nth(index)
+        .map_or(text.len(), |(at, _)| at)
 }
 
 /// The width `text` takes when drawn with `format`.

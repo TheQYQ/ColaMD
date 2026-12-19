@@ -43,6 +43,9 @@ pub struct Style {
     pub block_quote: bool,
     /// A list item's marker (`-`, `1.`) and the whitespace after it.
     pub list_marker: bool,
+    /// A task list item's `[ ]` or `[x]`, and whether it is checked. The span
+    /// covers the item's marker too, since the checkbox replaces the bullet.
+    pub task: Option<bool>,
     /// A thematic break line (`---`, `***`, `___`).
     pub thematic_break: bool,
     /// A GFM table's header row. The delimiter row is a marker that carries it
@@ -274,6 +277,7 @@ fn merge(a: Style, b: Style) -> Style {
         table_header: a.table_header || b.table_header,
         table_cell: a.table_cell || b.table_cell,
         marker: a.marker || b.marker,
+        task: a.task.or(b.task),
         code_token: a.code_token.or(b.code_token),
     }
 }
@@ -425,8 +429,8 @@ fn push_trimmed(
 
 /// Records a list item's marker: `Start(Item)` covers the whole item, content
 /// included, so the marker is measured from the item's first byte instead of
-/// taken from the event range. A task-list checkbox (`[x]`) is item content,
-/// not marker, so it stays unmarked.
+/// taken from the event range. A task item's checkbox is drawn in place of
+/// the bullet, so one span covers both.
 fn push_list_marker(
     text: &str,
     frames: &[Frame],
@@ -437,8 +441,46 @@ fn push_list_marker(
         return;
     };
     let mut style = active(frames);
-    style.list_marker = true;
-    raw.push((marker, style));
+    if let Some((task, checked)) = task_marker(text, marker.end) {
+        style.task = Some(checked);
+        // A bullet is replaced by the box; a number stays, as it carries order.
+        if text
+            .get(marker.clone())
+            .is_some_and(|text| text.starts_with(['-', '*', '+']))
+        {
+            raw.push((marker.start..task.end, style));
+        } else {
+            let mut number = style;
+            number.task = None;
+            number.list_marker = true;
+            raw.push((marker, number));
+            raw.push((task, style));
+        }
+    } else {
+        style.list_marker = true;
+        raw.push((marker, style));
+    }
+}
+
+/// The `[ ]` or `[x]` of a task item after its list marker, and whether it is
+/// checked. Like GFM, the box must be followed by whitespace.
+fn task_marker(text: &str, at: usize) -> Option<(Range<usize>, bool)> {
+    let mut bytes = text.get(at..)?.bytes();
+    if bytes.next()? != b'[' {
+        return None;
+    }
+    let checked = match bytes.next()? {
+        b' ' => false,
+        b'x' | b'X' => true,
+        _ => return None,
+    };
+    if bytes.next()? != b']' {
+        return None;
+    }
+    if !bytes.next().is_none_or(|byte| byte.is_ascii_whitespace()) {
+        return None;
+    }
+    Some((at..at + 3, checked))
 }
 
 /// The range of the list marker at `start`: leading indentation, the bullet or
@@ -904,6 +946,33 @@ mod tests {
     }
 
     #[test]
+    fn task_list_items_mark_their_box_instead_of_the_bullet() {
+        assert_spans(
+            "- [ ] one",
+            &[styled(0..5, |style| style.task = Some(false))],
+        );
+        assert_spans(
+            "- [x] one",
+            &[styled(0..5, |style| style.task = Some(true))],
+        );
+        assert_spans(
+            "1. [X] one",
+            &[
+                styled(0..3, |style| style.list_marker = true),
+                styled(3..6, |style| style.task = Some(true)),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_box_needs_whitespace_to_be_a_task() {
+        assert_spans(
+            "- [x]one",
+            &[styled(0..2, |style| style.list_marker = true)],
+        );
+    }
+
+    #[test]
     fn nested_list_markers_are_each_marked() {
         assert_spans(
             "- a\n  - b",
@@ -911,14 +980,6 @@ mod tests {
                 styled(0..2, |style| style.list_marker = true),
                 styled(6..8, |style| style.list_marker = true),
             ],
-        );
-    }
-
-    #[test]
-    fn task_list_checkbox_is_content_not_marker() {
-        assert_spans(
-            "- [x] done",
-            &[styled(0..2, |style| style.list_marker = true)],
         );
     }
 

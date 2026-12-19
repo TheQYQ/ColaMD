@@ -1225,7 +1225,7 @@ impl Shell {
                 return;
             }
             tab.edited();
-            feed_undo(ctx, editor::edit_id(tab.id), &tab.text);
+            editor::feed_undo(ctx, editor::edit_id(tab.id), &tab.text);
         }
         if every {
             self.find.current = 0;
@@ -1502,20 +1502,6 @@ fn store_selection(ctx: &egui::Context, id: egui::Id, selection: Range<usize>) {
     state.cursor.set_char_range(Some(range));
     state.store(ctx, id);
     ctx.memory_mut(|memory| memory.request_focus(id));
-}
-
-/// Records an edit made outside the TextEdit in its undo history, so undoing
-/// after a replace steps back over the replaced text, not a stale state.
-fn feed_undo(ctx: &egui::Context, id: egui::Id, text: &str) {
-    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
-    let range = state
-        .cursor
-        .char_range()
-        .unwrap_or_else(|| CCursorRange::one(CCursor::new(0)));
-    let mut undoer = state.undoer();
-    undoer.feed_state(ctx.input(|input| input.time), &(range, text.to_owned()));
-    state.set_undoer(undoer);
-    state.store(ctx, id);
 }
 
 /// The byte range of a char range.

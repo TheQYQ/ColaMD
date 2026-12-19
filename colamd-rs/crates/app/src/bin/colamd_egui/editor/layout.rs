@@ -62,6 +62,8 @@ pub fn job_revealing(
         let mut format = text_format(tokens, font_size, style);
         if style.list_marker && piece.starts_with(['-', '*', '+']) {
             format = bullet(format, piece, tokens);
+        } else if style.task.is_some() {
+            format = checkbox(format, piece, tokens);
         }
         job.append(piece, 0.0, format);
     }
@@ -254,6 +256,19 @@ fn bullet(mut format: TextFormat, piece: &str, tokens: &Tokens) -> TextFormat {
     // Letter spacing is added between glyphs, not after the last one.
     let gaps = (glyphs - 1.0).max(1.0);
     format.extra_letter_spacing = ((room - glyphs) / gaps).max(0.0);
+    format
+}
+
+/// A task item's `- [ ]` is drawn as a checkbox by the decorations: its
+/// glyphs vanish and their advance grows to the same room as a bullet's.
+fn checkbox(mut format: TextFormat, piece: &str, tokens: &Tokens) -> TextFormat {
+    let glyphs = piece.chars().count() as f32;
+    let room = tokens.control.space_lg + tokens.control.space_xs;
+    format.font_id.size = 1.0;
+    format.color = Color32::TRANSPARENT;
+    let gaps = (glyphs - 1.0).max(1.0);
+    // At size 1 a glyph is about half a pixel wide; the rest is spacing.
+    format.extra_letter_spacing = ((room - glyphs * 0.5) / gaps).max(0.0);
     format
 }
 
@@ -838,6 +853,16 @@ mod tests {
         );
         assert_eq!(bullet.color, Color32::TRANSPARENT);
         assert!(bullet.extra_letter_spacing > 0.0);
+        // A task item's box replaces the bullet, and takes the same room.
+        let task = one(
+            "- [ ] ",
+            Style {
+                task: Some(false),
+                ..Style::default()
+            },
+        );
+        assert_eq!(task.color, Color32::TRANSPARENT);
+        assert!(task.extra_letter_spacing > 0.0);
         let rule = one(
             "---",
             Style {

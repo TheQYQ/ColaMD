@@ -23,6 +23,10 @@ pub enum Kind {
     TableRule,
     TableColumn,
     ListBullet,
+    /// A task list item's checkbox, checked or not.
+    TaskBox {
+        checked: bool,
+    },
 }
 
 /// One block decoration in galley space.
@@ -43,6 +47,9 @@ pub fn bands(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
         for kind in kinds(span.style).into_iter().flatten() {
             match kind {
                 Kind::ListBullet => bands.extend(bullet(galley, &span.range, rect)),
+                Kind::TaskBox { checked } => {
+                    bands.extend(task_box(galley, &span.range, rect, checked));
+                }
                 _ => bands.push(Band { kind, rect }),
             }
         }
@@ -153,6 +160,16 @@ fn bullet(galley: &Galley, range: &Range<usize>, row: Rect) -> Option<Band> {
     })
 }
 
+/// The checkbox of a task item, at the start of its hidden marker.
+fn task_box(galley: &Galley, range: &Range<usize>, row: Rect, checked: bool) -> Option<Band> {
+    let start = galley.text().get(..range.start)?.chars().count();
+    let x = galley.pos_from_ccursor(CCursor::new(start)).left();
+    Some(Band {
+        kind: Kind::TaskBox { checked },
+        rect: Rect::from_min_size(Pos2::new(x, row.top()), vec2(0.0, row.height())),
+    })
+}
+
 /// Paints `bands` behind text drawn at `origin`.
 pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens) {
     let painter = ui.painter();
@@ -218,19 +235,48 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens) {
                     style::color(colors.text_secondary),
                 );
             }
+            Kind::TaskBox { checked } => {
+                // The layout reserves a bullet's room for the hidden marker;
+                // the box sits centered in it.
+                let size = tokens.typography.body;
+                let room = tokens.control.space_lg + tokens.control.space_xs;
+                let rect = Rect::from_center_size(
+                    Pos2::new(rect.left() + room / 2.0, rect.center().y),
+                    vec2(size, size),
+                );
+                let rounding = Rounding::same(tokens.control.radius_small);
+                let width = tokens.control.border_width * 1.5;
+                if checked {
+                    painter.rect_filled(rect, rounding, style::color(colors.accent));
+                    // A check mark in the page's own color, on the accent.
+                    let inset = rect.shrink(rect.width() * 0.28);
+                    let pen = Stroke::new(width, style::color(colors.on_accent));
+                    let low = Pos2::new(inset.left(), inset.center().y);
+                    let corner = Pos2::new(inset.center().x, inset.bottom());
+                    painter.line_segment([low, corner], pen);
+                    painter.line_segment([corner, Pos2::new(inset.right(), inset.top())], pen);
+                } else {
+                    painter.rect_stroke(
+                        rect,
+                        rounding,
+                        Stroke::new(width, style::color(colors.text_tertiary)),
+                    );
+                }
+            }
         }
     }
 }
 
 /// The band kinds a span calls for, in painting order (later kinds draw on
 /// top, so a quote's bar stays visible on a code block inside it).
-fn kinds(style: Style) -> [Option<Kind>; 5] {
+fn kinds(style: Style) -> [Option<Kind>; 6] {
     [
         style.code_block.then_some(Kind::CodeBlock),
         style.block_quote.then_some(Kind::BlockQuote),
         style.table_header.then_some(Kind::TableHeader),
         style.thematic_break.then_some(Kind::ThematicBreak),
         style.list_marker.then_some(Kind::ListBullet),
+        style.task.map(|checked| Kind::TaskBox { checked }),
     ]
 }
 
