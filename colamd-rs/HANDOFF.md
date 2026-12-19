@@ -9,8 +9,9 @@
 > `crates/theme/src/lib.rs` 的 `Tokens`（亮暗两套，带对比度测试），字体全部内嵌在 `assets/fonts/`（OFL）。
 > 已完成：Typora 式布局（菜单栏；侧栏页签与标签页同排；文件树/大纲侧栏；居中正文列；底栏）、字体加载、
 > 亮暗切换、随主题变色的系统标题栏、标签页与文件读写（新建/打开/保存/另存为/关闭、未保存提示、最近文件、
-> 编码保真）。正文区目前是按 token 排版的纯文本视图（`editor.rs`），模块 2 会换成真正的编辑器。
-> 未完成：编辑器内核、Markdown 渲染、完整菜单（编辑/段落/格式）、搜索、命令面板、设置、版本历史、
+> 编码保真）、编辑器内核（模块 2：真正的文本编辑与光标选区；Markdown 语义着色 - 标题、粗体、斜体、
+> 删除线、行内代码、代码块、链接、引用都按 token 排版，见 `editor/` 下的 `markdown.rs`、`layout.rs`、`view.rs`）。
+> 未完成：Markdown 渲染（块级排版、表格、图片）、完整菜单（编辑/段落/格式）、搜索、命令面板、设置、版本历史、
 > 外部修改保护、拖放打开。下文凡提到 iced 的内容只描述旧二进制 `colamd`，功能对齐后它会删除。
 
 ---
@@ -44,11 +45,11 @@ cargo run --bin colamd
 # 四道门禁（CI 也跑这些）
 cargo fmt --all -- --check    # 格式
 cargo clippy --workspace --all-targets -- -D warnings  # lint
-cargo test --workspace         # 测试（23 个）
+cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：23 个（7 fs + 9 markdown 单元 + 3 GFM 一致性 + 4 CSS 解析器）
+**测试**：`cargo test --workspace` 全绿（158 个，含 egui 新外壳 29 个）
 
 **CI**：`.github/workflows/rust.yml`（ubuntu + windows 双腿），已接入 `nightly.yml`。
 
