@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use colamd_theme::Tokens;
 use eframe::egui::text::{LayoutJob, LayoutSection, TextFormat};
-use eframe::egui::{Color32, FontFamily, FontId, Stroke};
+use eframe::egui::{Color32, FontFamily, FontId, Stroke, Vec2};
 
 use super::markdown::{CodeToken, Span, Style};
 use crate::fonts::BOLD;
@@ -278,21 +278,32 @@ fn checkbox(mut format: TextFormat, piece: &str, tokens: &Tokens) -> TextFormat 
     format
 }
 
-/// Hides the source of image-only lines and gives each one the height of the
-/// image drawn in its place: `rows` holds the line ranges and their heights.
+/// The space an image takes in the text: its source range and the size it is
+/// drawn at. A zero width leaves the hidden source at its natural width - an
+/// image alone on its line is centered by the painter instead.
+#[derive(Debug, Clone)]
+pub struct Reserve {
+    pub source: Range<usize>,
+    pub size: Vec2,
+}
+
+/// Hides the source of images and gives their rows the height of the image
+/// drawn in their place.
 ///
-/// The line's text stays in the buffer and keeps its byte offsets; only its
-/// sections shrink to nothing and take the image's row height.
-pub fn image_rows(job: &mut LayoutJob, rows: &[(Range<usize>, f32)]) {
+/// The text stays in the buffer and keeps its byte offsets; only its sections
+/// shrink to nothing. An inline image also stretches its hidden source to the
+/// image's width, so the text around it makes room for the picture.
+pub fn image_rows(job: &mut LayoutJob, rows: &[Reserve]) {
     if rows.is_empty() {
         return;
     }
+    let text = &job.text;
     let mut sections = Vec::with_capacity(job.sections.len());
     for section in job.sections.drain(..) {
         let range = section.byte_range.clone();
         let mut edges = vec![range.start, range.end];
-        for (line, _) in rows {
-            for at in [line.start, line.end] {
+        for row in rows {
+            for at in [row.source.start, row.source.end] {
                 if range.start < at && at < range.end {
                     edges.push(at);
                 }
@@ -303,15 +314,21 @@ pub fn image_rows(job: &mut LayoutJob, rows: &[(Range<usize>, f32)]) {
         for pair in edges.windows(2) {
             let (start, end) = (pair[0], pair[1]);
             let mut format = section.format.clone();
-            if let Some((_, height)) = rows
+            if let Some(row) = rows
                 .iter()
-                .find(|(line, _)| line.start <= start && end <= line.end)
+                .find(|row| row.source.start <= start && end <= row.source.end)
             {
+                // One hidden glyph per character, the width spread over the
+                // gaps between them.
+                let glyphs = text
+                    .get(row.source.clone())
+                    .map_or(0, |slice| slice.chars().count()) as f32;
+                let gaps = (glyphs - 1.0).max(1.0);
                 format.font_id.size = 1.0;
                 format.color = Color32::TRANSPARENT;
                 format.background = Color32::TRANSPARENT;
-                format.line_height = Some(*height);
-                format.extra_letter_spacing = 0.0;
+                format.line_height = Some(row.size.y);
+                format.extra_letter_spacing = ((row.size.x - glyphs) / gaps).max(0.0);
                 format.italics = false;
                 format.underline = Stroke::NONE;
                 format.strikethrough = Stroke::NONE;
@@ -669,7 +686,13 @@ mod tests {
         let text = "![a](b.png)\n\ntext\n";
         let spans = markdown::spans(text);
         let mut job = job(text, &spans, &theme, 16.0, 600.0);
-        image_rows(&mut job, &[(0..12, 120.0)]);
+        image_rows(
+            &mut job,
+            &[Reserve {
+                source: 0..12,
+                size: Vec2::new(0.0, 120.0),
+            }],
+        );
         for section in job
             .sections
             .iter()
@@ -686,6 +709,28 @@ mod tests {
             .find(|section| section.byte_range.start == 12)
             .expect("the rest of the document");
         assert_eq!(next.format.font_id.size, 16.0);
+    }
+
+    #[test]
+    fn an_inline_image_stretches_its_source_to_its_width() {
+        let theme = tokens();
+        let text = "see ![a](b.png) here\n";
+        let spans = markdown::spans(text);
+        let mut job = job(text, &spans, &theme, 16.0, 600.0);
+        image_rows(
+            &mut job,
+            &[Reserve {
+                source: 4..15,
+                size: Vec2::new(80.0, 40.0),
+            }],
+        );
+        let spacing: f32 = job
+            .sections
+            .iter()
+            .filter(|section| section.byte_range.start < 15)
+            .map(|section| section.format.extra_letter_spacing)
+            .sum();
+        assert!(spacing > 0.0, "the source is stretched");
     }
 
     #[test]

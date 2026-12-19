@@ -394,23 +394,43 @@ fn code_content(text: &str, range: &Range<usize>) -> Range<usize> {
     start..end
 }
 
-/// The destination of an image that is alone on its line: the target range of
-/// `![alt](target)` when nothing but whitespace surrounds it. The editor draws
-/// such a line as the image itself.
-pub fn image_only(text: &str, line: Range<usize>) -> Option<Range<usize>> {
-    let slice = text.get(line.clone())?;
-    let trimmed = slice.trim();
-    let start = line.start + slice.len() - slice.trim_start().len();
-    let rest = trimmed.strip_prefix("![")?;
-    let close = rest.find("](")?;
-    // A title may follow the destination: `![alt](path "title")`.
-    let target = rest[close + 2..].strip_suffix(')')?;
-    let len = target.find(char::is_whitespace).unwrap_or(target.len());
-    if len == 0 {
-        return None;
+/// An image in the text: the range of its whole source (`![alt](target)`) and
+/// the range of its destination.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub source: Range<usize>,
+    pub target: Range<usize>,
+}
+
+/// Every image of `text`, in order, the ones inside code blocks included: the
+/// caller decides which of them to draw.
+pub fn images(text: &str) -> Vec<Image> {
+    let mut images = Vec::new();
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        if !matches!(event, Event::Start(Tag::Image { .. })) {
+            continue;
+        }
+        let Some(slice) = text.get(range.clone()) else {
+            continue;
+        };
+        let Some(close) = slice.find("](") else {
+            continue;
+        };
+        // A title may follow the destination: `![alt](path "title")`.
+        let Some(inner) = slice[close + 2..].strip_suffix(')') else {
+            continue;
+        };
+        let len = inner.find(char::is_whitespace).unwrap_or(inner.len());
+        if len == 0 {
+            continue;
+        }
+        let at = range.start + close + 2;
+        images.push(Image {
+            source: range,
+            target: at..at + len,
+        });
     }
-    let at = start + 2 + close + 2;
-    Some(at..at + len)
+    images
 }
 
 /// Records `range` with `style`, trimmed of trailing whitespace: the offset
@@ -802,17 +822,17 @@ mod tests {
     }
 
     #[test]
-    fn image_only_finds_the_destination() {
-        let text = "![alt](a.png)\n";
-        assert_eq!(image_only(text, 0..13), Some(7..12));
-        let titled = "![alt](a.png \"title\")\n";
-        assert_eq!(image_only(titled, 0..21), Some(7..12));
-        let indented = "  ![alt](b.jpg)  \n";
-        assert_eq!(image_only(indented, 0..18), Some(9..14));
-        let inline = "see ![alt](a.png) here\n";
-        assert_eq!(image_only(inline, 0..22), None);
-        assert_eq!(image_only("![alt]()\n", 0..9), None);
-        assert_eq!(image_only("plain\n", 0..6), None);
+    fn images_finds_every_source_and_target() {
+        let text = "see ![a](x.png) and ![b](y/z.jpg \"t\") here\n";
+        let found = images(text);
+        assert_eq!(found.len(), 2);
+        assert_eq!(&text[found[0].source.clone()], "![a](x.png)");
+        assert_eq!(&text[found[0].target.clone()], "x.png");
+        assert_eq!(&text[found[1].source.clone()], "![b](y/z.jpg \"t\")");
+        assert_eq!(&text[found[1].target.clone()], "y/z.jpg");
+        assert!(images("no images\n").is_empty());
+        // A link is not an image.
+        assert!(images("a [link](x.md) only\n").is_empty());
     }
 
     #[test]

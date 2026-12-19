@@ -341,29 +341,31 @@ fn paint_matches(ui: &Ui, origin: Pos2, galley: &Galley, found: &Found, tokens: 
 /// The tallest an image is drawn; taller pictures scroll with the page.
 const IMAGE_MAX_HEIGHT: f32 = 480.0;
 
-/// An image-only line, ready to draw.
+/// An image, ready to draw.
 struct Picture {
-    /// The line's byte range, its line break included.
-    line: Range<usize>,
     /// The file the image comes from.
     path: PathBuf,
+    /// The range of the image's source in the text.
+    source: Range<usize>,
     /// The size it is drawn at.
     size: Vec2,
+    /// Centered in the column (an image alone on its line) or in place.
+    centered: bool,
 }
 
-/// What the page does with the image-only lines of a document.
+/// What the page does with the images of a document.
 #[derive(Default)]
 struct Pictures {
-    /// Line ranges and the height each row takes, for the text layout.
-    rows: Vec<(Range<usize>, f32)>,
+    /// Source ranges and the space each takes, for the text layout.
+    rows: Vec<layout::Reserve>,
     /// The images to paint over their hidden source.
     drawn: Vec<Picture>,
 }
 
-/// Finds the image-only lines of a document and loads their images. A line
-/// whose file cannot be read keeps its text: the alt text is then the
-/// fallback, and the destination stays hidden. The line holding the caret,
-/// `reveal`, shows its source instead, so the image can be edited.
+/// Finds the images of a document and loads them. A file that cannot be read
+/// keeps its text: the alt text is then the fallback, and the destination
+/// stays hidden. The line holding the caret, `reveal`, shows its source
+/// instead, so the image can be edited.
 fn pictures(
     ctx: &egui::Context,
     tab: &Tab,
@@ -380,13 +382,8 @@ fn pictures(
         .and_then(|path| path.parent())
         .map(Path::to_path_buf);
     let margin = tokens.control.space_md;
-    let mut start = 0;
-    while start < tab.text.len() {
-        let end = tab.text[start..]
-            .find('\n')
-            .map_or(tab.text.len(), |at| start + at + 1);
-        let line = start..end;
-        start = end;
+    for image in markdown::images(&tab.text) {
+        let line = line_at(&tab.text, char_index(&tab.text, image.source.start));
         if line.start <= reveal.end && reveal.start < line.end {
             continue;
         }
@@ -396,18 +393,35 @@ fn pictures(
         }) {
             continue;
         }
-        let Some(target) = markdown::image_only(&tab.text, line.clone()) else {
-            continue;
-        };
-        let Some(path) = resolve(base.as_deref(), &tab.text[target]) else {
+        let Some(path) = resolve(base.as_deref(), &tab.text[image.target]) else {
             continue;
         };
         let Some(natural) = images.size(ctx, &path) else {
             continue;
         };
         let size = fitted(natural, Vec2::new(width, IMAGE_MAX_HEIGHT));
-        pictures.rows.push((line.clone(), size.y + 2.0 * margin));
-        pictures.drawn.push(Picture { line, path, size });
+        // Alone on its line, the image is centered in the column; inside a
+        // paragraph it sits where its source is.
+        let centered = tab.text[line.clone()].trim() == tab.text[image.source.clone()].trim();
+        let source = if centered {
+            pictures.rows.push(layout::Reserve {
+                source: line.clone(),
+                size: Vec2::new(0.0, size.y + 2.0 * margin),
+            });
+            line
+        } else {
+            pictures.rows.push(layout::Reserve {
+                source: image.source.clone(),
+                size,
+            });
+            image.source
+        };
+        pictures.drawn.push(Picture {
+            path,
+            source,
+            size,
+            centered,
+        });
     }
     pictures
 }
@@ -435,8 +449,8 @@ fn fitted(size: Vec2, max: Vec2) -> Vec2 {
     size * scale
 }
 
-/// Paints each image over the line whose source it replaces, centered in
-/// `width`.
+/// Paints each image over its hidden source: centered in `width` when it is
+/// alone on its line, in place otherwise.
 fn draw_pictures(
     ui: &Ui,
     galley: &Galley,
@@ -451,18 +465,22 @@ fn draw_pictures(
         let Some(texture) = images.texture(&picture.path) else {
             continue;
         };
-        let Some(before) = galley.text().get(..picture.line.start) else {
+        let Some(before) = galley.text().get(..picture.source.start) else {
             continue;
         };
         let cursor = CCursor::new(before.chars().count());
-        let top = galley.pos_from_ccursor(cursor).top() + galley_pos.y;
-        let left = galley_pos.x + (width - picture.size.x) / 2.0;
+        let at = galley.pos_from_ccursor(cursor);
+        let (left, top) = if picture.centered {
+            (
+                galley_pos.x + (width - picture.size.x) / 2.0,
+                at.top() + galley_pos.y + tokens.control.space_md,
+            )
+        } else {
+            (at.left() + galley_pos.x, at.top() + galley_pos.y)
+        };
         painter.image(
             texture.id(),
-            Rect::from_min_size(
-                egui::pos2(left, top + tokens.control.space_md),
-                picture.size,
-            ),
+            Rect::from_min_size(egui::pos2(left, top), picture.size),
             Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             Color32::WHITE,
         );
