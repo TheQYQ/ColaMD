@@ -782,6 +782,9 @@ impl Shell {
             palette,
             indent,
             outdent,
+            bold,
+            italic,
+            link,
         ) = ctx.input_mut(|input| {
             (
                 input.consume_key(cmd | Modifiers::SHIFT, Key::S),
@@ -790,7 +793,7 @@ impl Shell {
                 input.consume_key(cmd, Key::S),
                 input.consume_key(cmd, Key::N),
                 input.consume_key(cmd, Key::W),
-                input.consume_key(cmd, Key::B),
+                input.consume_key(cmd | Modifiers::SHIFT, Key::B),
                 input.consume_key(Modifiers::NONE, Key::F11),
                 input.consume_key(cmd, Key::Equals) || input.consume_key(cmd, Key::Plus),
                 input.consume_key(cmd, Key::Minus),
@@ -802,6 +805,9 @@ impl Shell {
                 input.consume_key(cmd | Modifiers::SHIFT, Key::P),
                 input.consume_key(cmd, Key::CloseBracket),
                 input.consume_key(cmd, Key::OpenBracket),
+                input.consume_key(cmd, Key::B),
+                input.consume_key(cmd, Key::I),
+                input.consume_key(cmd, Key::K),
             )
         });
         if save_as {
@@ -857,6 +863,15 @@ impl Shell {
         }
         if outdent {
             self.apply_command(ctx, TextCommand::Outdent);
+        }
+        if bold {
+            self.apply_command(ctx, TextCommand::Wrap("**", "**"));
+        }
+        if italic {
+            self.apply_command(ctx, TextCommand::Wrap("*", "*"));
+        }
+        if link {
+            self.apply_command(ctx, TextCommand::Link);
         }
         if ctx.input_mut(|input| input.consume_key(cmd, Key::Comma)) {
             self.settings = true;
@@ -1170,19 +1185,25 @@ impl Shell {
             toggle_fullscreen(ui.ctx());
         }
         ui.separator();
-        if check_item(ui, &tokens, self.sidebar_visible, s.item_toggle_sidebar) {
+        if check_item(
+            ui,
+            &tokens,
+            self.sidebar_visible,
+            s.item_toggle_sidebar,
+            "Ctrl+Shift+B",
+        ) {
             self.set_sidebar(!self.sidebar_visible);
         }
         let outline = self.sidebar_visible && self.sidebar_tab == SidebarTab::Outline;
-        if check_item(ui, &tokens, outline, s.outline) {
+        if check_item(ui, &tokens, outline, s.outline, "") {
             self.toggle_outline();
         }
         let source = self.source;
-        if check_item(ui, &tokens, source, s.item_source_mode) {
+        if check_item(ui, &tokens, source, s.item_source_mode, "Ctrl+/") {
             self.source = !source;
         }
         let focus = self.focus_mode;
-        if check_item(ui, &tokens, focus, s.item_focus_mode) {
+        if check_item(ui, &tokens, focus, s.item_focus_mode, "") {
             self.focus_mode = !focus;
         }
         if ui
@@ -1305,14 +1326,14 @@ impl Shell {
         let s = strings(self.lang);
         let active = self.active.is_some();
         let items = [
-            (s.item_bold, TextCommand::Wrap("**", "**")),
-            (s.item_italic, TextCommand::Wrap("*", "*")),
-            (s.item_strikethrough, TextCommand::Wrap("~~", "~~")),
-            (s.item_inline_code, TextCommand::Wrap("`", "`")),
-            (s.item_link, TextCommand::Link),
+            (s.item_bold, "Ctrl+B", TextCommand::Wrap("**", "**")),
+            (s.item_italic, "Ctrl+I", TextCommand::Wrap("*", "*")),
+            (s.item_strikethrough, "", TextCommand::Wrap("~~", "~~")),
+            (s.item_inline_code, "", TextCommand::Wrap("`", "`")),
+            (s.item_link, "Ctrl+K", TextCommand::Link),
         ];
-        for (label, command) in items {
-            if ui.add_enabled(active, menu_item(label, "")).clicked() {
+        for (label, shortcut, command) in items {
+            if ui.add_enabled(active, menu_item(label, shortcut)).clicked() {
                 self.apply_command(ui.ctx(), command);
             }
         }
@@ -2227,8 +2248,8 @@ fn palette_row(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool) -> Res
 
 /// A toggling menu entry: a plain check mark in the gutter when `checked`,
 /// with no box around it. Returns whether it was clicked.
-fn check_item(ui: &mut Ui, tokens: &Tokens, checked: bool, label: &str) -> bool {
-    let response = ui.add(menu_item(label, ""));
+fn check_item(ui: &mut Ui, tokens: &Tokens, checked: bool, label: &str, shortcut: &str) -> bool {
+    let response = ui.add(menu_item(label, shortcut));
     if checked {
         let center = egui::pos2(
             response.rect.left() + tokens.control.space_md + tokens.control.space_lg / 2.0,
