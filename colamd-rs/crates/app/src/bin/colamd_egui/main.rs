@@ -150,7 +150,7 @@ struct Shell {
     jump: Option<editor::Jump>,
     prompt: Option<Pending>,
     /// A failed file operation: the path and the error.
-    error: Option<(PathBuf, io::Error)>,
+    error: Option<(PathBuf, String)>,
     about: bool,
     /// Whether the settings dialog is open.
     settings: bool,
@@ -340,7 +340,12 @@ impl Shell {
         let tab = match Tab::open(self.next_id, path.clone()) {
             Ok(tab) => tab,
             Err(error) => {
-                self.error = Some((path, error));
+                let message = if error.kind() == io::ErrorKind::InvalidData {
+                    strings(self.lang).not_text.to_owned()
+                } else {
+                    error.to_string()
+                };
+                self.error = Some((path, message));
                 return;
             }
         };
@@ -408,7 +413,7 @@ impl Shell {
             return;
         };
         if let Err(error) = tab.save(path.clone()) {
-            self.error = Some((path, error));
+            self.error = Some((path, error.to_string()));
             return;
         }
         self.remember(path);
@@ -453,7 +458,7 @@ impl Shell {
             return;
         };
         if let Err(error) = colamd_fs::atomic_write(&path, html.as_bytes()) {
-            self.error = Some((path, error));
+            self.error = Some((path, error.to_string()));
         }
     }
 
@@ -928,18 +933,22 @@ impl Shell {
             }
         }
 
+        // The "+" is pinned to the right edge; only the tabs scroll.
+        let plus = control.hit_min;
         let mut strip = ui.new_child(
             UiBuilder::new()
                 .id_salt("documents")
                 .max_rect(Rect::from_min_max(
                     egui::pos2(row.left() + sidebar + control.space_sm, row.top()),
-                    egui::pos2(row.right() - control.space_sm, row.bottom()),
+                    egui::pos2(
+                        row.right() - control.space_sm - plus - control.space_xs,
+                        row.bottom(),
+                    ),
                 ))
                 .layout(Layout::left_to_right(Align::Center)),
         );
         let (active, tabs) = (self.active, self.tabs.as_slice());
-        let (mut activated, mut closing, mut new): (Option<usize>, Option<usize>, bool) =
-            (None, None, false);
+        let (mut activated, mut closing): (Option<usize>, Option<usize>) = (None, None);
         ScrollArea::horizontal()
             .auto_shrink([false; 2])
             .show(&mut strip, |ui| {
@@ -958,14 +967,28 @@ impl Shell {
                         } else if tab_chip.response.clicked() {
                             activated = Some(index);
                         }
+                        // The active tab stays in view however many are open.
+                        if Some(index) == active
+                            && !ui.clip_rect().contains_rect(tab_chip.response.rect)
+                        {
+                            tab_chip.response.scroll_to_me(Some(Align::Center));
+                        }
                         ui.add_space(control.space_xs);
-                    }
-                    let new_tab = icon_button(ui, tokens, plus_icon).on_hover_text(s.item_new_file);
-                    if new_tab.clicked() {
-                        new = true;
                     }
                 });
             });
+        let mut corner = ui.new_child(
+            UiBuilder::new()
+                .id_salt("new tab")
+                .max_rect(Rect::from_min_max(
+                    egui::pos2(row.right() - control.space_sm - plus, row.top()),
+                    egui::pos2(row.right() - control.space_sm, row.bottom()),
+                ))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let new = icon_button(&mut corner, tokens, plus_icon)
+            .on_hover_text(s.item_new_file)
+            .clicked();
         if let Some(index) = closing {
             self.close_tab(index);
         }
@@ -1398,7 +1421,7 @@ impl Shell {
             let mut close = false;
             dialog(s.error_title).show(ctx, |ui| {
                 ui.label(path.to_string_lossy().into_owned());
-                ui.label(error.to_string());
+                ui.label(error.as_str());
                 button_row(ui, tokens, |ui| {
                     close = ui.button(s.close).clicked();
                 });
