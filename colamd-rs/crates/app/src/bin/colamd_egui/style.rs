@@ -85,6 +85,14 @@ pub fn style(tokens: &Tokens) -> Style {
     style.spacing.interact_size = egui::vec2(k.hit_min, k.menu_item_height);
     style.spacing.menu_margin = Margin::same(k.space_xs);
     style.spacing.window_margin = Margin::same(k.space_lg);
+    // A thin floating bar in the text color instead of egui's solid gray one.
+    style.spacing.scroll = egui::style::ScrollStyle {
+        floating: true,
+        bar_width: k.space_sm,
+        bar_inner_margin: k.space_xs,
+        foreground_color: true,
+        ..egui::style::ScrollStyle::floating()
+    };
 
     let v = &mut style.visuals;
     v.override_text_color = Some(color(c.text));
