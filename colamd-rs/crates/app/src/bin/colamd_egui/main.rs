@@ -33,11 +33,12 @@ use colamd_document::{
 };
 use colamd_theme::Tokens;
 use eframe::egui::text::{CCursor, CCursorRange};
+use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::widgets::text_edit::TextEditState;
 use eframe::egui::{
     self, Align, Align2, Color32, FontFamily, FontId, Key, Layout, Modifiers, Painter, Pos2, Rect,
-    Response, RichText, Rounding, ScrollArea, Sense, Stroke, TextStyle, Theme, Ui, UiBuilder,
-    ViewportCommand,
+    Response, RichText, Rounding, ScrollArea, Sense, Stroke, TextFormat, TextStyle, Theme, Ui,
+    UiBuilder, ViewportCommand,
 };
 use i18n::{Lang, strings};
 use tabs::{Tab, TreeEntry};
@@ -2398,23 +2399,16 @@ fn chip(
     } else {
         colors.text_secondary
     });
-    let (text, close_text) = {
+    let close_text = {
         let painter = ui.painter();
-        let text = painter.layout_no_wrap(
-            label.to_owned(),
-            FontId::new(typography.ui, FontFamily::Proportional),
-            text_color,
-        );
-        let close_text = closable.then(|| {
+        closable.then(|| {
             painter.layout_no_wrap(
                 CLOSE.to_owned(),
                 FontId::new(typography.caption, FontFamily::Proportional),
                 style::color(colors.text_tertiary),
             )
-        });
-        (text, close_text)
+        })
     };
-    let text_width = text.size().x;
     let close_width = close_text.as_ref().map_or(0.0, |galley| galley.size().x);
     // The unsaved dot, between the name and the close button.
     let dot = if dirty {
@@ -2430,6 +2424,30 @@ fn chip(
         // the right to keep it centered.
         control.space_md
     };
+    // A long name is cut with an ellipsis instead of stretching the chip.
+    let text = {
+        let mut job = LayoutJob {
+            wrap: TextWrapping {
+                max_width: (tokens.layout.tab_max_width - control.space_md - dot - close_room)
+                    .max(control.space_lg),
+                max_rows: 1,
+                break_anywhere: true,
+                overflow_character: Some('…'),
+            },
+            ..Default::default()
+        };
+        job.append(
+            label,
+            0.0,
+            TextFormat {
+                font_id: FontId::new(typography.ui, FontFamily::Proportional),
+                color: text_color,
+                ..Default::default()
+            },
+        );
+        ui.painter().layout_job(job)
+    };
+    let text_width = text.size().x;
     let size = egui::vec2(
         control.space_md + text_width + dot + close_room,
         typography.ui * typography.line_height_ui + 2.0 * control.space_xs,

@@ -447,6 +447,8 @@ pub struct Layout {
     pub menubar_height: f32,
     pub statusbar_height: f32,
     pub tab_height: f32,
+    /// A tab stops growing at this width; its name is cut with an ellipsis.
+    pub tab_max_width: f32,
 }
 
 impl Layout {
@@ -462,6 +464,7 @@ impl Layout {
         menubar_height: 30.0,
         statusbar_height: 28.0,
         tab_height: 30.0,
+        tab_max_width: 220.0,
     };
 }
 
