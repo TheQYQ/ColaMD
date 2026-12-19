@@ -193,6 +193,7 @@ impl Open {
                 | Self::Strikethrough
                 | Self::Link
                 | Self::BlockQuote
+                | Self::CodeBlock
         )
     }
 }
@@ -647,7 +648,17 @@ mod tests {
     fn fenced_code_block_includes_the_fences() {
         assert_spans(
             "```rust\nfn main() {}\n```\n",
-            &[styled(0..24, |style| style.code_block = true)],
+            &[
+                styled(0..7, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+                styled(7..20, |style| style.code_block = true),
+                styled(21..24, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+            ],
         );
     }
 

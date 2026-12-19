@@ -134,10 +134,13 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
         // A delimiter that is not content shrinks to nothing, so the page
         // reads like the rendered document while the buffer stays editable.
         // The row keeps the body height: hiding a whole line (a rule) must
-        // not collapse the document.
+        // not collapse the document. A code fence is the exception: its row
+        // closes up, so the block's band hugs the code.
         format.font_id.size = 1.0;
         format.color = Color32::TRANSPARENT;
-        format.line_height = Some(t.body * t.line_height_body);
+        if !markdown.code_block {
+            format.line_height = Some(t.body * t.line_height_body);
+        }
     }
     // Decorations use the final color so they stay legible on links.
     if markdown.strikethrough {
