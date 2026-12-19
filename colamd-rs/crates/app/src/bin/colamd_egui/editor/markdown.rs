@@ -55,6 +55,8 @@ pub struct Style {
     pub table_cell: bool,
     /// A Markdown delimiter that is not content, like `#`, `**`, a backtick.
     pub marker: bool,
+    /// A marker on the caret's line: shown as source, still muted.
+    pub revealed: bool,
     /// What kind of code this is, for syntax colouring inside a code block.
     pub code_token: Option<CodeToken>,
 }
@@ -277,6 +279,7 @@ fn merge(a: Style, b: Style) -> Style {
         table_header: a.table_header || b.table_header,
         table_cell: a.table_cell || b.table_cell,
         marker: a.marker || b.marker,
+        revealed: a.revealed || b.revealed,
         task: a.task.or(b.task),
         code_token: a.code_token.or(b.code_token),
     }

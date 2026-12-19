@@ -56,7 +56,7 @@ pub fn job_revealing(
         let revealed =
             span.is_some_and(|span| span.range.start < reveal.end && reveal.start < span.range.end);
         if revealed {
-            style.marker = false;
+            style.revealed = true;
         }
         let piece = &text[start..end];
         let mut format = text_format(tokens, font_size, style);
@@ -449,10 +449,17 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
         // The row keeps the body height: hiding a whole line (a rule) must
         // not collapse the document. A code fence is the exception: its row
         // closes up, so the block's band hugs the code.
-        format.font_id.size = 1.0;
-        format.color = Color32::TRANSPARENT;
-        if !markdown.code_block {
-            format.line_height = Some(t.body * t.line_height_body);
+        //
+        // On the caret's line the delimiter is shown to be edited, but it is
+        // still syntax: it stays muted and loses the inline code's chip.
+        format.color = style::color(c.text_tertiary);
+        format.background = Color32::TRANSPARENT;
+        if !markdown.revealed {
+            format.font_id.size = 1.0;
+            format.color = Color32::TRANSPARENT;
+            if !markdown.code_block {
+                format.line_height = Some(t.body * t.line_height_body);
+            }
         }
     }
     // Decorations use the final color so they stay legible on links.
@@ -987,6 +994,7 @@ mod tests {
         let shown = sections(&job_revealing("**a", &spans, &theme, 16.0, 300.0, &(0..3)));
         assert_eq!(shown[0].0, "**");
         assert_eq!(shown[0].1.font_id.size, 16.0);
-        assert_ne!(shown[0].1.color, Color32::TRANSPARENT);
+        // Shown, but still syntax: the muted color, not the body's.
+        assert_eq!(shown[0].1.color, style::color(theme.colors.text_tertiary));
     }
 }
