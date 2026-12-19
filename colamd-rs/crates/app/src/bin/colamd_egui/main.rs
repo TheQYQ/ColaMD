@@ -964,6 +964,9 @@ impl Shell {
                         );
                         if tab_chip.close.is_some_and(|close| close.clicked()) {
                             closing = Some(index);
+                        } else if tab_chip.response.middle_clicked() {
+                            // Middle click closes a tab, like every tabbed app.
+                            closing = Some(index);
                         } else if tab_chip.response.clicked() {
                             activated = Some(index);
                         }
