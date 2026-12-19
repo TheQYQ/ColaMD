@@ -559,6 +559,14 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
     } else if markdown.block_quote {
         format.color = style::color(c.text_secondary);
     }
+    if markdown.footnote {
+        // A reference reads as a superscript: small and in the accent.
+        format.font_id.size = (t.caption * scale).max(1.0);
+        format.color = style::color(c.accent_text);
+    }
+    if markdown.footnote_definition {
+        format.color = style::color(c.text_secondary);
+    }
     if markdown.list_marker {
         format.color = style::color(c.text_secondary);
     }

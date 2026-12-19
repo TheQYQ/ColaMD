@@ -55,6 +55,10 @@ pub struct Style {
     pub table_cell: bool,
     /// A Markdown delimiter that is not content, like `#`, `**`, a backtick.
     pub marker: bool,
+    /// A footnote reference (`[^1]`) in the text.
+    pub footnote: bool,
+    /// A footnote definition block (`[^1]: …`).
+    pub footnote_definition: bool,
     /// A marker on the caret's line: shown as source, still muted.
     pub revealed: bool,
     /// What kind of code this is, for syntax colouring inside a code block.
@@ -80,8 +84,10 @@ pub struct Span {
 pub fn spans(text: &str) -> Vec<Span> {
     let mut frames: Vec<Frame> = Vec::new();
     let mut raw: Vec<(Range<usize>, Style)> = Vec::new();
-    // Tables are enabled because the `TableHead` spans below need their events.
-    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
+    // Tables are enabled because the `TableHead` spans below need their events;
+    // footnotes so a reference and its definition are not just literal text.
+    let options =
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES;
     for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
         match event {
             Event::Start(tag) => {
@@ -100,6 +106,7 @@ pub fn spans(text: &str) -> Vec<Span> {
                     TagEnd::Heading(_)
                     | TagEnd::BlockQuote(_)
                     | TagEnd::CodeBlock
+                    | TagEnd::FootnoteDefinition
                     | TagEnd::TableHead => true,
                     TagEnd::Emphasis
                     | TagEnd::Strong
@@ -147,6 +154,12 @@ pub fn spans(text: &str) -> Vec<Span> {
             Event::Code(_) => {
                 record_content(&mut frames, &range);
                 push_code(text, &mut raw, range, active(&frames));
+            }
+            Event::FootnoteReference(_) => {
+                record_content(&mut frames, &range);
+                let mut style = active(&frames);
+                style.footnote = true;
+                raw.push((range, style));
             }
             Event::Rule => {
                 record_content(&mut frames, &range);
@@ -228,6 +241,7 @@ enum Open {
     Image,
     BlockQuote,
     CodeBlock,
+    Footnote,
     TableHead,
     TableRow,
     TableCell,
@@ -244,6 +258,7 @@ impl Open {
             Tag::Image { .. } => Some(Self::Image),
             Tag::BlockQuote(_) => Some(Self::BlockQuote),
             Tag::CodeBlock(_) => Some(Self::CodeBlock),
+            Tag::FootnoteDefinition(_) => Some(Self::Footnote),
             Tag::TableHead => Some(Self::TableHead),
             Tag::TableRow => Some(Self::TableRow),
             Tag::TableCell => Some(Self::TableCell),
@@ -263,6 +278,7 @@ impl Open {
             Self::Image => style.image = true,
             Self::BlockQuote => style.block_quote = true,
             Self::CodeBlock => style.code_block = true,
+            Self::Footnote => style.footnote_definition = true,
             Self::TableHead => style.table_header = true,
             Self::TableRow => {}
             Self::TableCell => style.table_cell = true,
@@ -312,6 +328,8 @@ fn merge(a: Style, b: Style) -> Style {
         table_header: a.table_header || b.table_header,
         table_cell: a.table_cell || b.table_cell,
         marker: a.marker || b.marker,
+        footnote: a.footnote || b.footnote,
+        footnote_definition: a.footnote_definition || b.footnote_definition,
         revealed: a.revealed || b.revealed,
         task: a.task.or(b.task),
         code_token: a.code_token.or(b.code_token),
@@ -1070,6 +1088,17 @@ mod tests {
                 style.thematic_break = true;
                 style.marker = true;
             })],
+        );
+    }
+
+    #[test]
+    fn a_footnote_reference_and_its_definition_are_marked() {
+        assert_spans(
+            "text[^1]\n\n[^1]: note\n",
+            &[
+                styled(4..8, |style| style.footnote = true),
+                styled(10..20, |style| style.footnote_definition = true),
+            ],
         );
     }
 
