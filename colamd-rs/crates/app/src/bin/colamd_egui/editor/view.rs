@@ -163,7 +163,7 @@ fn text_view(
     decorations::paint(
         ui,
         origin,
-        &decorations::bands(&galley, &spans, width),
+        &decorations::bands(&galley, &spans, width, tokens),
         tokens,
     );
     if let Some(found) = &page.found {

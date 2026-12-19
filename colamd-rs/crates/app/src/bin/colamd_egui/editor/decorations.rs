@@ -38,7 +38,7 @@ pub struct Band {
 
 /// The bands for the block spans in `spans`, in galley space: the text origin
 /// is (0, 0) and every band is `width` wide.
-pub fn bands(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
+pub fn bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> Vec<Band> {
     let mut bands = Vec::new();
     for span in spans {
         let Some(rect) = span_rect(galley, span.range.clone(), width) else {
@@ -54,13 +54,13 @@ pub fn bands(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
             }
         }
     }
-    bands.extend(table(galley, spans, width));
+    bands.extend(table(galley, spans, width, tokens));
     bands
 }
 
 /// A table's chrome: the rule under its header and the lines between its
 /// columns, which the layout has already aligned.
-fn table(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
+fn table(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> Vec<Band> {
     // Rows in text order: their rect, whether they are header, and where
     // their `|` sit.
     let mut rows: Vec<(Rect, bool, Vec<f32>)> = Vec::new();
@@ -94,17 +94,17 @@ fn table(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
         if let Some(last) = group.last()
             && row.0.top() > last.0.bottom() + 0.5
         {
-            table_chrome(&mut bands, &group);
+            table_chrome(&mut bands, &group, tokens);
             group.clear();
         }
         group.push(row);
     }
-    table_chrome(&mut bands, &group);
+    table_chrome(&mut bands, &group, tokens);
     bands
 }
 
 /// One table's rule and column lines, from its rows.
-fn table_chrome(bands: &mut Vec<Band>, rows: &[&(Rect, bool, Vec<f32>)]) {
+fn table_chrome(bands: &mut Vec<Band>, rows: &[&(Rect, bool, Vec<f32>)], tokens: &Tokens) {
     let Some(first) = rows.first() else {
         return;
     };
@@ -128,6 +128,9 @@ fn table_chrome(bands: &mut Vec<Band>, rows: &[&(Rect, bool, Vec<f32>)]) {
     pipes.pop();
     pipes.dedup_by(|a, b| (*a - *b).abs() < 2.0);
     for x in pipes {
+        // The cells are pushed off the `|` by the layout's padding; the line
+        // sits halfway, with air on both sides.
+        let x = x + tokens.control.space_sm / 2.0;
         bands.push(Band {
             kind: Kind::TableColumn,
             rect: Rect::from_min_max(Pos2::new(x, top), Pos2::new(x, bottom)),
@@ -376,6 +379,10 @@ mod tests {
         context.fonts(|fonts| fonts.layout_job(job))
     }
 
+    fn tokens() -> Tokens {
+        Tokens::light()
+    }
+
     fn row_height(galley: &Galley) -> f32 {
         galley.rows[0].rect.height()
     }
@@ -398,12 +405,20 @@ mod tests {
     #[test]
     fn no_block_spans_no_bands() {
         let text = "plain words\n";
-        assert!(bands(&galley(text), &[], WIDTH).is_empty());
+        assert!(bands(&galley(text), &[], WIDTH, &tokens()).is_empty());
         let inline = Style {
             strong: true,
             ..Style::default()
         };
-        assert!(bands(&galley(text), &[span(text, "words", inline)], WIDTH).is_empty());
+        assert!(
+            bands(
+                &galley(text),
+                &[span(text, "words", inline)],
+                WIDTH,
+                &tokens()
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -411,7 +426,12 @@ mod tests {
         let text = "intro\n\n```rust\nfn main() {}\n```\n\noutro\n";
         let block = "```rust\nfn main() {}\n```";
         let galley = galley(text);
-        let bands = bands(&galley, &[span(text, block, code_block())], WIDTH);
+        let bands = bands(
+            &galley,
+            &[span(text, block, code_block())],
+            WIDTH,
+            &tokens(),
+        );
         assert_eq!(bands.len(), 1);
         let band = &bands[0];
         assert_eq!(band.kind, Kind::CodeBlock);
@@ -429,7 +449,12 @@ mod tests {
     fn span_ending_at_a_line_break_stops_on_its_row() {
         let text = "first\nsecond\n";
         let galley = galley(text);
-        let bands = bands(&galley, &[span(text, "first\n", code_block())], WIDTH);
+        let bands = bands(
+            &galley,
+            &[span(text, "first\n", code_block())],
+            WIDTH,
+            &tokens(),
+        );
         let expected = row_height(&galley);
         assert!((bands[0].rect.height() - expected).abs() < 0.5);
     }
@@ -438,7 +463,12 @@ mod tests {
     fn multibyte_range_maps_to_its_rows() {
         let text = "中文一行\n第二行\n";
         let galley = galley(text);
-        let bands = bands(&galley, &[span(text, "中文一行", code_block())], WIDTH);
+        let bands = bands(
+            &galley,
+            &[span(text, "中文一行", code_block())],
+            WIDTH,
+            &tokens(),
+        );
         let expected = row_height(&galley);
         assert!((bands[0].rect.height() - expected).abs() < 0.5);
     }
@@ -455,7 +485,7 @@ mod tests {
                 ..Style::default()
             },
         );
-        let bands = bands(&galley(text), &[quote], WIDTH);
+        let bands = bands(&galley(text), &[quote], WIDTH, &tokens());
         let kinds: Vec<Kind> = bands.iter().map(|band| band.kind).collect();
         assert_eq!(kinds, [Kind::CodeBlock, Kind::BlockQuote]);
     }
@@ -477,7 +507,7 @@ mod tests {
                 ..Style::default()
             },
         };
-        let bands = bands(&galley(text), &[span, header], WIDTH);
+        let bands = bands(&galley(text), &[span, header], WIDTH, &tokens());
         let kinds: Vec<Kind> = bands.iter().map(|band| band.kind).collect();
         // The header's row also closes with a rule.
         assert_eq!(
@@ -496,7 +526,7 @@ mod tests {
         let bullet = span(text, "- ", marker);
         let number = span(text, "1. ", marker);
         let galley = galley(text);
-        let bands = bands(&galley, &[bullet, number], WIDTH);
+        let bands = bands(&galley, &[bullet, number], WIDTH, &tokens());
         assert_eq!(bands.len(), 1);
         assert_eq!(bands[0].kind, Kind::ListBullet);
     }
@@ -509,11 +539,11 @@ mod tests {
             range: 2..2,
             style: code_block(),
         };
-        assert!(bands(&galley, &[empty], WIDTH).is_empty());
+        assert!(bands(&galley, &[empty], WIDTH, &tokens()).is_empty());
         let past_the_end = Span {
             range: 0..99,
             style: code_block(),
         };
-        assert!(bands(&galley, &[past_the_end], WIDTH).is_empty());
+        assert!(bands(&galley, &[past_the_end], WIDTH, &tokens()).is_empty());
     }
 }

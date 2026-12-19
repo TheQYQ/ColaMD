@@ -200,7 +200,8 @@ pub fn align_tables(
     }
 
     // Column starts: a column begins where its widest row would begin, but
-    // never closer than a gap to the previous column.
+    // never closer than a gap to the previous column. Every column but the
+    // first is pushed off its `|` so the column line has air on both sides.
     let gap = tokens.control.space_lg + tokens.control.space_xs;
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     let mut starts = Vec::with_capacity(columns);
@@ -218,7 +219,12 @@ pub fn align_tables(
             .last()
             .zip(widths.last())
             .map_or(0.0, |(start, width)| start + width + gap);
-        starts.push(natural.max(floor));
+        let pad = if column == 0 {
+            0.0
+        } else {
+            tokens.control.space_sm
+        };
+        starts.push(natural.max(floor) + pad);
         widths.push(widest);
     }
 
