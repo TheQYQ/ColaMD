@@ -1160,7 +1160,7 @@ impl Shell {
                         });
                 }
                 dialog_footer(ui, tokens, |ui| {
-                    if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                    if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
                         close = true;
                     }
                 });
@@ -2047,9 +2047,7 @@ impl Shell {
         let size = egui::vec2(widest + 2.0 * tokens.control.space_md, 0.0);
         let new = style::primary_button(&mut page, tokens, s.new_file, size).clicked();
         page.add_space(tokens.control.space_sm);
-        let open = page
-            .add(egui::Button::new(s.open_file).min_size(size))
-            .clicked();
+        let open = style::secondary_button(&mut page, tokens, s.open_file, size).clicked();
         if new {
             self.new_file();
         }
@@ -2156,7 +2154,7 @@ impl Shell {
                         });
                 }
                 dialog_footer(ui, tokens, |ui| {
-                    if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                    if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
                         close = true;
                     }
                 });
@@ -2253,10 +2251,12 @@ impl Shell {
                         if style::primary_button(ui, tokens, s.save, egui::Vec2::ZERO).clicked() {
                             decision = Some(Decision::Save);
                         }
-                        if ui.button(s.dont_save).clicked() {
+                        if style::secondary_button(ui, tokens, s.dont_save, egui::Vec2::ZERO)
+                            .clicked()
+                        {
                             decision = Some(Decision::Discard);
                         }
-                        if ui.button(s.cancel).clicked() {
+                        if style::ghost_button(ui, tokens, s.cancel, egui::Vec2::ZERO).clicked() {
                             decision = Some(Decision::Cancel);
                         }
                     });
@@ -2305,7 +2305,7 @@ impl Shell {
                         .wrap(),
                     );
                     dialog_footer(ui, tokens, |ui| {
-                        if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                        if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
                             close = true;
                         }
                     });
@@ -2344,7 +2344,9 @@ impl Shell {
                         if style::primary_button(ui, tokens, s.reload, egui::Vec2::ZERO).clicked() {
                             reload = true;
                         }
-                        if ui.button(s.keep_mine).clicked() {
+                        if style::secondary_button(ui, tokens, s.keep_mine, egui::Vec2::ZERO)
+                            .clicked()
+                        {
                             keep = true;
                         }
                     });
@@ -2430,7 +2432,7 @@ impl Shell {
                         );
                     });
                     dialog_footer(ui, tokens, |ui| {
-                        if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                        if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
                             close = true;
                         }
                     });
@@ -2503,7 +2505,7 @@ impl Shell {
                             });
                         });
                     dialog_footer(ui, tokens, |ui| {
-                        if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                        if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
                             close = true;
                         }
                     });
@@ -2547,7 +2549,7 @@ impl Shell {
                     ui.add_space(tokens.control.space_lg);
                     switch_row(ui, tokens, s.show_sidebar, &mut sidebar);
                     dialog_footer(ui, tokens, |ui| {
-                        if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                        if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
                             close = true;
                         }
                     });
@@ -2609,7 +2611,9 @@ impl Shell {
                         {
                             restore = true;
                         }
-                        if ui.button(s.discard).clicked() {
+                        if style::secondary_button(ui, tokens, s.discard, egui::Vec2::ZERO)
+                            .clicked()
+                        {
                             discard = true;
                         }
                     });
@@ -3195,10 +3199,12 @@ fn text_input(
         });
     let focused = response.as_ref().is_some_and(Response::has_focus);
     if focused {
+        // A neutral ring: the accent already means "the app's colour", and a
+        // red outline on a field reads as a field that failed validation.
         ui.painter().rect_stroke(
             output.response.rect,
             Rounding::same(control.radius_medium),
-            Stroke::new(control.border_width, style::color(colors.accent)),
+            Stroke::new(control.border_width, style::color(colors.focus_ring)),
         );
     }
     response.expect("the input is always drawn")
@@ -3562,55 +3568,6 @@ fn hint(ui: &mut Ui, tokens: &Tokens, text: &str) {
         ui.add_space(tokens.control.space_md + tokens.control.space_xs);
         ui.add(egui::Label::new(RichText::new(text).color(muted)));
     });
-}
-
-/// The mark in the menu bar: a small red tile plus the wordmark, ending in a
-/// hairline that separates identity from controls without a full-width rule.
-fn brand(ui: &mut Ui, tokens: &Tokens) {
-    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
-    let wordmark = ui.painter().layout_no_wrap(
-        "ColaMD".to_owned(),
-        FontId::new(typography.title, FontFamily::Name(fonts::BOLD.into())),
-        style::color(colors.text),
-    );
-    let glyph = ui.painter().layout_no_wrap(
-        "C".to_owned(),
-        FontId::new(typography.ui, FontFamily::Name(fonts::BOLD.into())),
-        style::color(colors.on_accent),
-    );
-    let mark_size = control.space_xl - control.space_xs;
-    let gap = control.space_sm;
-    let width = mark_size + gap + wordmark.size().x + control.space_md + control.border_width;
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(width, ui.available_height()), Sense::hover());
-    let mark = Rect::from_center_size(
-        egui::pos2(rect.left() + mark_size / 2.0, rect.center().y),
-        egui::vec2(mark_size, mark_size),
-    );
-    let painter = ui.painter();
-    painter.rect_filled(
-        mark,
-        Rounding::same(control.radius_small),
-        style::color(colors.accent_fill),
-    );
-    painter.galley(
-        mark.center() - glyph.size() / 2.0,
-        glyph,
-        style::color(colors.on_accent),
-    );
-    painter.galley(
-        egui::pos2(
-            mark.right() + gap,
-            rect.center().y - wordmark.size().y / 2.0,
-        ),
-        wordmark,
-        style::color(colors.text),
-    );
-    painter.vline(
-        rect.right() - control.border_width * 0.5,
-        (rect.center().y - control.space_sm)..=(rect.center().y + control.space_sm),
-        Stroke::new(control.border_width, style::color(colors.border_strong)),
-    );
 }
 
 /// A sidebar view switch: a quiet text label with a short accent underline
@@ -4159,13 +4116,12 @@ impl eframe::App for Shell {
                     UiBuilder::new()
                         .id_salt("menu items")
                         .max_rect(Rect::from_min_max(
-                            egui::pos2(rect.left() + control.space_sm, rect.top()),
+                            egui::pos2(rect.left() + control.space_lg, rect.top()),
                             rect.max,
                         ))
                         .layout(Layout::left_to_right(Align::Center)),
                 );
                 bar.spacing_mut().button_padding = egui::vec2(control.space_sm, control.space_xs);
-                brand(&mut bar, &tokens);
                 egui::menu::bar(&mut bar, |ui| self.menu_bar(ui));
             });
 
@@ -4192,8 +4148,10 @@ impl eframe::App for Shell {
                 self.tab_row(ui, &tokens);
             });
 
+        // egui draws the seam between the chrome and the canvas itself; its
+        // colour comes from `widgets.noninteractive.bg_stroke`.
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(style::color(colors.surface)))
+            .frame(egui::Frame::none().fill(style::color(colors.canvas)))
             .show(ctx, |ui| self.content(ui, &tokens));
 
         self.dialogs(ctx, &tokens);
