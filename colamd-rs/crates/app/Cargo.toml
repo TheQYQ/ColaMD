@@ -18,6 +18,7 @@ colamd-fs = { path = "../fs" }
 colamd-markdown = { path = "../markdown" }
 colamd-theme = { path = "../theme" }
 encoding_rs.workspace = true
+pulldown-cmark.workspace = true
 rfd.workspace = true
 
 [build-dependencies]

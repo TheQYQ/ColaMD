@@ -1,96 +1,39 @@
-//! The content column: the centered page a document is laid out on.
+//! The editing surface: the document's text, laid out token by token.
 //!
-//! The text view here is a stand-in until the editor module lands. It already
-//! lays text out from the tokens (body font, line height, colors), but does no
-//! Markdown styling.
+//! `markdown` turns the Markdown source into semantic spans (heading,
+//! emphasis, code, …), `layout` turns those spans into an egui text job styled
+//! from the design tokens, and `view` draws the editable page.
 
-use std::sync::Arc;
+mod layout;
+mod markdown;
+mod view;
 
-use colamd_theme::Tokens;
-use eframe::egui::text::{CCursor, LayoutJob};
-use eframe::egui::text_selection::CCursorRange;
-use eframe::egui::widgets::text_edit::TextEditState;
-use eframe::egui::{
-    self, Align, FontFamily, FontId, Frame, Galley, Layout, Margin, Rect, ScrollArea, TextEdit, Ui,
-    UiBuilder,
-};
+pub use view::{edit_id, show};
 
-use super::{style, tabs::Tab};
+#[cfg(test)]
+mod tests {
+    use colamd_theme::Tokens;
 
-/// The widget id of a tab's text, stable while the tab lives.
-pub fn edit_id(tab_id: u64) -> egui::Id {
-    egui::Id::new(("editor", tab_id))
-}
+    use super::{layout, markdown};
 
-/// Draws the document on the page column: at most `content_max_width` wide,
-/// centered, scrolled vertically. `jump` moves the caret to a 0-based line.
-pub fn show(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: Option<usize>) {
-    let layout = &tokens.layout;
-    let available = ui.available_size();
-    let column = available.x.min(layout.content_max_width);
-    let left = ui.min_rect().left() + (available.x - column) / 2.0;
-    let mut page = ui.new_child(
-        UiBuilder::new()
-            .id_salt("page")
-            .max_rect(Rect::from_min_size(
-                egui::pos2(left, ui.min_rect().top()),
-                egui::vec2(column, available.y),
-            ))
-            .layout(Layout::top_down(Align::Min)),
-    );
-    let frame = Frame::none().inner_margin(Margin {
-        left: layout.content_pad_x,
-        right: layout.content_pad_x,
-        top: layout.content_pad_top,
-        bottom: layout.content_pad_bottom,
-    });
-    frame.show(&mut page, |ui| {
-        ScrollArea::vertical()
-            .auto_shrink([false; 2])
-            .show(ui, |ui| text_view(ui, tab, tokens, font_size, jump));
-    });
-}
-
-fn text_view(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: Option<usize>) {
-    let id = edit_id(tab.id);
-    let line = jump.map(|line| line_start(&tab.text, line));
-    if let Some(index) = line {
-        let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
-        state
-            .cursor
-            .set_char_range(Some(CCursorRange::one(CCursor::new(index))));
-        state.store(ui.ctx(), id);
+    /// The two halves must agree: whatever spans the parser reports, the job
+    /// still covers the source exactly once, so egui's cursor offsets match
+    /// the string being edited.
+    #[test]
+    fn markdown_document_lays_out_without_gaps() {
+        let text = "# 标题 Heading\n\n中文 **加粗** 与 `代码`、[链接](https://example.com)。\n\n\
+                    > 引用\n\n```rust\nfn main() {}\n```\n\n- 列表一\n- 列表二\n";
+        let spans = markdown::spans(text);
+        let job = layout::job(text, &spans, &Tokens::light(), 16.0, 640.0);
+        assert_eq!(job.text, text);
+        let mut at = 0;
+        for section in &job.sections {
+            assert_eq!(section.byte_range.start, at, "gap or overlap at {at}");
+            assert!(section.byte_range.end > section.byte_range.start);
+            at = section.byte_range.end;
+        }
+        assert_eq!(at, text.len());
+        // Styled constructs really produced styled sections, not one body run.
+        assert!(job.sections.len() > 5);
     }
-
-    let text_color = style::color(tokens.colors.text);
-    let font = FontId::new(font_size, FontFamily::Proportional);
-    let line_height = font_size * tokens.typography.line_height_body;
-    let mut layouter = move |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
-        let mut job = LayoutJob::simple(text.to_owned(), font.clone(), text_color, width);
-        job.sections[0].format.line_height = Some(line_height);
-        ui.fonts(|fonts| fonts.layout_job(job))
-    };
-    let text = &mut tab.text;
-    let view = TextEdit::multiline(text)
-        .id(id)
-        .desired_width(f32::INFINITY)
-        .frame(false)
-        .margin(Margin::ZERO)
-        .layouter(&mut layouter)
-        .show(ui);
-    if let Some(index) = line {
-        let rect = view.galley.pos_from_ccursor(CCursor::new(index));
-        ui.scroll_to_rect(rect, Some(Align::Center));
-    }
-    if view.response.changed() {
-        tab.edited();
-    }
-}
-
-/// Character offset (what `CCursor` counts) where the 0-based `line` starts.
-fn line_start(text: &str, line: usize) -> usize {
-    text.split_inclusive('\n')
-        .take(line)
-        .map(|piece| piece.chars().count())
-        .sum()
 }

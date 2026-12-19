@@ -1,0 +1,386 @@
+//! Semantic spans → the egui text job the editor draws.
+//!
+//! Every byte of the text ends up in exactly one section, so the cursor
+//! positions egui computes on the galley line up with the source string.
+
+use colamd_theme::Tokens;
+use eframe::egui::text::{LayoutJob, TextFormat};
+use eframe::egui::{FontFamily, FontId, Stroke};
+
+use super::markdown::{Span, Style};
+use crate::fonts::BOLD;
+use crate::style;
+
+/// Lays `text` out with `spans` applied, wrapping at `width`.
+pub fn job(text: &str, spans: &[Span], tokens: &Tokens, font_size: f32, width: f32) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = width;
+
+    // The style can only change at a span edge, so cut the text at 0, every
+    // span start/end and text.len(); each piece then has exactly one style.
+    let mut edges = Vec::with_capacity(spans.len() * 2 + 2);
+    edges.push(0);
+    for span in spans {
+        edges.push(span.range.start);
+        edges.push(span.range.end);
+    }
+    edges.push(text.len());
+    edges.sort_unstable();
+    edges.dedup();
+
+    // Spans are sorted and non-overlapping, so one forward cursor finds the
+    // span covering the current piece; gaps fall back to body text.
+    let mut covering = 0;
+    for pair in edges.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if start == end {
+            continue;
+        }
+        while covering < spans.len() && spans[covering].range.end <= start {
+            covering += 1;
+        }
+        let style = spans
+            .get(covering)
+            .filter(|span| span.range.start <= start)
+            .map_or_else(Style::default, |span| span.style);
+        job.append(
+            &text[start..end],
+            0.0,
+            text_format(tokens, font_size, style),
+        );
+    }
+    job
+}
+
+/// The egui format of one styled stretch.
+fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
+    let t = &tokens.typography;
+    let c = &tokens.colors;
+    // Spans are laid out at `font_size`, not at the token default, so every
+    // size derived from the type scale is scaled by the same factor.
+    let scale = font_size / t.body;
+    let heading_size = markdown.heading.map(|level| {
+        let size = match level {
+            1 => t.h1,
+            2 => t.h2,
+            3 => t.h3,
+            4 => t.h4,
+            5 => t.h5,
+            _ => t.h6,
+        };
+        size * scale
+    });
+    let code_size = t.code * scale;
+
+    let mut format = TextFormat {
+        font_id: FontId::new(font_size, FontFamily::Proportional),
+        color: style::color(c.text),
+        line_height: Some(font_size * t.line_height_body),
+        ..Default::default()
+    };
+
+    // Precedence: code wins the family, background and line height over a
+    // heading or strong; a heading still decides inline code's size.
+    // Color: a link beats a block quote, which beats body text.
+    if let Some(size) = heading_size {
+        format.font_id = FontId::new(size, FontFamily::Name(BOLD.into()));
+        format.line_height = Some(size * t.line_height_heading);
+    }
+    if markdown.strong {
+        format.font_id.family = FontFamily::Name(BOLD.into());
+    }
+    if markdown.emphasis {
+        // egui has no italic faces; it slants the upright font.
+        format.italics = true;
+    }
+    if markdown.inline_code {
+        let size = heading_size.unwrap_or(code_size);
+        format.font_id = FontId::new(size, FontFamily::Monospace);
+        format.background = style::color(c.inline_code_bg);
+    }
+    if markdown.code_block {
+        format.font_id = FontId::new(code_size, FontFamily::Monospace);
+        format.background = style::color(c.code_bg);
+        format.line_height = Some(code_size * t.line_height_code);
+    }
+    if markdown.link {
+        format.color = style::color(c.accent_text);
+    } else if markdown.block_quote {
+        format.color = style::color(c.text_secondary);
+    }
+    // Decorations use the final color so they stay legible on links.
+    if markdown.strikethrough {
+        format.strikethrough = Stroke::new(1.0_f32, format.color);
+    }
+    if markdown.link {
+        format.underline = Stroke::new(1.0_f32, format.color);
+    }
+    format
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::Range;
+
+    use eframe::egui::Color32;
+
+    use super::*;
+
+    fn tokens() -> Tokens {
+        Tokens::light()
+    }
+
+    fn span(range: Range<usize>, style: Style) -> Span {
+        Span { range, style }
+    }
+
+    fn sections(job: &LayoutJob) -> Vec<(String, TextFormat)> {
+        job.sections
+            .iter()
+            .map(|section| {
+                let text = job.text[section.byte_range.clone()].to_owned();
+                (text, section.format.clone())
+            })
+            .collect()
+    }
+
+    /// The format of `text` laid out with one span covering all of it.
+    fn one(text: &str, style: Style) -> TextFormat {
+        let laid_out = job(text, &[span(0..text.len(), style)], &tokens(), 16.0, 300.0);
+        assert_eq!(laid_out.sections.len(), 1);
+        laid_out.sections[0].format.clone()
+    }
+
+    #[test]
+    fn plain_text_is_one_section_covering_everything() {
+        let theme = tokens();
+        let laid_out = job("plain words", &[], &theme, 16.0, 300.0);
+        assert_eq!(laid_out.text, "plain words");
+        assert_eq!(laid_out.wrap.max_width, 300.0);
+        let sections = sections(&laid_out);
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].0, "plain words");
+        assert_eq!(sections[0].1.font_id.family, FontFamily::Proportional);
+        assert_eq!(sections[0].1.color, style::color(theme.colors.text));
+    }
+
+    #[test]
+    fn mixed_spans_stay_contiguous_and_cover_the_text() {
+        let text = "plain **bold** and `code` end";
+        let spans = [
+            span(
+                8..12,
+                Style {
+                    strong: true,
+                    ..Style::default()
+                },
+            ),
+            span(
+                19..25,
+                Style {
+                    inline_code: true,
+                    ..Style::default()
+                },
+            ),
+        ];
+        let laid_out = job(text, &spans, &tokens(), 16.0, 200.0);
+        assert_eq!(laid_out.text, text);
+        let mut at = 0;
+        for section in &laid_out.sections {
+            assert_eq!(
+                section.byte_range.start, at,
+                "gap or overlap: {:?}",
+                section.byte_range
+            );
+            assert!(
+                section.byte_range.end > section.byte_range.start,
+                "empty section"
+            );
+            at = section.byte_range.end;
+        }
+        assert_eq!(at, text.len());
+    }
+
+    #[test]
+    fn heading_is_larger_than_body_text() {
+        let theme = tokens();
+        let body = one("text", Style::default());
+        let heading = one(
+            "text",
+            Style {
+                heading: Some(1),
+                ..Style::default()
+            },
+        );
+        assert!(heading.font_id.size > body.font_id.size);
+        assert_eq!(heading.font_id.size, theme.typography.h1);
+    }
+
+    #[test]
+    fn strong_uses_the_bold_family() {
+        let format = one(
+            "bold",
+            Style {
+                strong: true,
+                ..Style::default()
+            },
+        );
+        assert_eq!(format.font_id.family, FontFamily::Name(BOLD.into()));
+    }
+
+    #[test]
+    fn inline_code_is_monospace_with_a_background() {
+        let theme = tokens();
+        let format = one(
+            "code",
+            Style {
+                inline_code: true,
+                ..Style::default()
+            },
+        );
+        assert_eq!(format.font_id.family, FontFamily::Monospace);
+        assert_eq!(format.background, style::color(theme.colors.inline_code_bg));
+        assert_ne!(format.background, Color32::TRANSPARENT);
+    }
+
+    #[test]
+    fn inline_code_in_a_heading_keeps_the_heading_size() {
+        let theme = tokens();
+        let format = one(
+            "code",
+            Style {
+                heading: Some(2),
+                inline_code: true,
+                ..Style::default()
+            },
+        );
+        assert_eq!(format.font_id.size, theme.typography.h2);
+        assert_eq!(format.font_id.family, FontFamily::Monospace);
+    }
+
+    #[test]
+    fn code_block_uses_the_code_line_height() {
+        let theme = tokens();
+        let format = one(
+            "fn main() {}",
+            Style {
+                code_block: true,
+                ..Style::default()
+            },
+        );
+        assert_eq!(
+            format.line_height,
+            Some(theme.typography.code * theme.typography.line_height_code)
+        );
+        assert_eq!(format.background, style::color(theme.colors.code_bg));
+    }
+
+    #[test]
+    fn link_uses_the_accent_color_and_an_underline() {
+        let theme = tokens();
+        let format = one(
+            "link",
+            Style {
+                link: true,
+                ..Style::default()
+            },
+        );
+        let accent = style::color(theme.colors.accent_text);
+        assert_eq!(format.color, accent);
+        assert_eq!(format.underline.color, accent);
+        assert!(format.underline.width > 0.0);
+    }
+
+    #[test]
+    fn gaps_between_spans_get_the_body_format() {
+        let theme = tokens();
+        let text = "a b c";
+        let laid_out = job(
+            text,
+            &[span(
+                2..3,
+                Style {
+                    strong: true,
+                    ..Style::default()
+                },
+            )],
+            &theme,
+            16.0,
+            300.0,
+        );
+        let sections = sections(&laid_out);
+        assert_eq!(sections.len(), 3);
+        assert_eq!(sections[0].0, "a ");
+        assert_eq!(sections[1].0, "b");
+        assert_eq!(sections[2].0, " c");
+        for (_, format) in [&sections[0], &sections[2]] {
+            assert_eq!(format.font_id.family, FontFamily::Proportional);
+            assert_eq!(format.color, style::color(theme.colors.text));
+        }
+        assert_eq!(sections[1].1.font_id.family, FontFamily::Name(BOLD.into()));
+    }
+
+    #[test]
+    fn emphasis_is_italic_and_strikethrough_strikes_the_text() {
+        let theme = tokens();
+        let emphasis = one(
+            "em",
+            Style {
+                emphasis: true,
+                ..Style::default()
+            },
+        );
+        assert!(emphasis.italics);
+        let struck = one(
+            "gone",
+            Style {
+                strikethrough: true,
+                ..Style::default()
+            },
+        );
+        assert_eq!(struck.strikethrough.color, style::color(theme.colors.text));
+        assert!(struck.strikethrough.width > 0.0);
+    }
+
+    #[test]
+    fn block_quote_is_secondary_but_a_link_keeps_its_color() {
+        let theme = tokens();
+        let quote = one(
+            "q",
+            Style {
+                block_quote: true,
+                ..Style::default()
+            },
+        );
+        assert_eq!(quote.color, style::color(theme.colors.text_secondary));
+        let link = one(
+            "l",
+            Style {
+                link: true,
+                block_quote: true,
+                ..Style::default()
+            },
+        );
+        assert_eq!(link.color, style::color(theme.colors.accent_text));
+    }
+
+    #[test]
+    fn multibyte_ranges_stay_on_char_boundaries() {
+        let text = "中文加粗";
+        // Each CJK character is three bytes; the middle two are styled.
+        let spans = [span(
+            3..9,
+            Style {
+                strong: true,
+                ..Style::default()
+            },
+        )];
+        let laid_out = job(text, &spans, &tokens(), 16.0, 300.0);
+        assert_eq!(laid_out.text, text);
+        let texts: Vec<String> = sections(&laid_out)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        assert_eq!(texts, ["中", "文加", "粗"]);
+    }
+}
