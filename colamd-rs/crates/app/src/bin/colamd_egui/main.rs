@@ -766,6 +766,53 @@ impl Shell {
         self.palette.selected = 0;
     }
 
+    /// Opens what was dropped on the window, with a hint while it hovers.
+    fn dropped_files(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        let dropped = ctx.input(|input| input.raw.dropped_files.clone());
+        for file in dropped {
+            let Some(path) = file.path else {
+                continue;
+            };
+            if path.is_dir() {
+                self.list_folder(path);
+            } else {
+                self.open_file(path);
+            }
+        }
+        if ctx.input(|input| input.raw.hovered_files.is_empty()) {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        let painter = ctx.debug_painter();
+        let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+        let stroke = Stroke::new(control.border_width * 2.0, style::color(colors.accent));
+        painter.rect_stroke(
+            screen.shrink(control.space_lg),
+            control.radius_large,
+            stroke,
+        );
+        let galley = painter.layout_no_wrap(
+            strings(self.lang).drop_hint.to_owned(),
+            FontId::proportional(typography.h3),
+            style::color(colors.text),
+        );
+        let rect = Rect::from_center_size(
+            screen.center(),
+            galley.size() + egui::vec2(control.space_xl, control.space_lg),
+        );
+        painter.rect_filled(rect, control.radius_large, style::color(colors.overlay));
+        painter.rect_stroke(
+            rect,
+            control.radius_large,
+            Stroke::new(control.border_width, style::color(colors.border)),
+        );
+        painter.galley(
+            rect.center() - galley.size() / 2.0,
+            galley,
+            style::color(colors.text),
+        );
+    }
+
     fn open_find(&mut self) {
         if self.active.is_some() {
             self.find.open = true;
@@ -2339,6 +2386,7 @@ impl eframe::App for Shell {
         }
 
         let tokens = self.tokens();
+        self.dropped_files(ctx, &tokens);
         let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
         let border = Stroke::new(control.border_width, style::color(colors.border));
 

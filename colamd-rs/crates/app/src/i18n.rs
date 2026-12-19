@@ -83,6 +83,8 @@ pub struct Strings {
     pub command_palette: &'static str,
     /// Placeholder of the palette's query field.
     pub palette_hint: &'static str,
+    /// Shown while files are dragged over the window.
+    pub drop_hint: &'static str,
     pub item_toggle_search: &'static str,
     pub item_zoom_in: &'static str,
     pub item_zoom_out: &'static str,
@@ -281,6 +283,7 @@ pub static EN: Strings = Strings {
     item_source_mode: "Source Mode",
     command_palette: "Command Palette",
     palette_hint: "Type a command…",
+    drop_hint: "Drop to open",
     item_toggle_search: "Toggle Search",
     item_zoom_in: "Zoom In",
     item_zoom_out: "Zoom Out",
@@ -394,6 +397,7 @@ pub static ZH: Strings = Strings {
     item_source_mode: "源码模式",
     command_palette: "命令面板",
     palette_hint: "输入命令…",
+    drop_hint: "松开以打开",
     item_toggle_search: "切换搜索",
     item_zoom_in: "放大",
     item_zoom_out: "缩小",
