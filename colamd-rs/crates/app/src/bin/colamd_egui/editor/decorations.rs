@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use colamd_theme::Tokens;
 use eframe::egui::text::CCursor;
-use eframe::egui::{Align2, FontId, Galley, Pos2, Rect, Rounding, Stroke, Ui, vec2};
+use eframe::egui::{Align2, Color32, FontId, Galley, Pos2, Rect, Rounding, Stroke, Ui, vec2};
 
 use super::markdown::{Span, Style};
 use crate::style;
@@ -173,12 +173,22 @@ fn task_box(galley: &Galley, range: &Range<usize>, row: Rect, checked: bool) -> 
     })
 }
 
-/// Paints `bands` behind text drawn at `origin`.
-pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens) {
+/// Paints `bands` behind text drawn at `origin`; in focus mode the chrome off
+/// `caret_line` fades with the text.
+pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line: Option<Rect>) {
     let painter = ui.painter();
     let colors = &tokens.colors;
+    let caret_line = caret_line.map(|line| line.translate(origin.to_vec2()));
     for band in bands {
         let rect = band.rect.translate(origin.to_vec2());
+        let faded = caret_line.is_some_and(|line| !line.intersects(rect));
+        let tint = |color: Color32| {
+            if faded {
+                color.lerp_to_gamma(style::color(colors.surface), 0.7)
+            } else {
+                color
+            }
+        };
         match band.kind {
             Kind::CodeBlock => {
                 // A little breathing room and rounded corners, like Typora's
@@ -187,7 +197,7 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens) {
                 painter.rect_filled(
                     rect,
                     Rounding::same(tokens.control.radius_small),
-                    style::color(colors.code_bg),
+                    tint(style::color(colors.code_bg)),
                 );
             }
             Kind::BlockQuote => {
@@ -196,17 +206,28 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens) {
                     rect.left_top(),
                     Pos2::new(rect.left() + width, rect.bottom()),
                 );
-                painter.rect_filled(bar, Rounding::ZERO, style::color(colors.border_strong));
+                painter.rect_filled(
+                    bar,
+                    Rounding::ZERO,
+                    tint(style::color(colors.border_strong)),
+                );
             }
             Kind::ThematicBreak => {
                 painter.hline(
                     rect.x_range(),
                     rect.center().y,
-                    Stroke::new(tokens.control.border_width, style::color(colors.border)),
+                    Stroke::new(
+                        tokens.control.border_width,
+                        tint(style::color(colors.border)),
+                    ),
                 );
             }
             Kind::TableHeader => {
-                painter.rect_filled(rect, Rounding::ZERO, style::color(colors.table_header));
+                painter.rect_filled(
+                    rect,
+                    Rounding::ZERO,
+                    tint(style::color(colors.table_header)),
+                );
             }
             Kind::TableRule => {
                 painter.hline(
@@ -214,7 +235,7 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens) {
                     rect.bottom(),
                     Stroke::new(
                         tokens.control.border_width,
-                        style::color(colors.border_strong),
+                        tint(style::color(colors.border_strong)),
                     ),
                 );
             }
@@ -222,7 +243,10 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens) {
                 painter.vline(
                     rect.left(),
                     rect.y_range(),
-                    Stroke::new(tokens.control.border_width, style::color(colors.border)),
+                    Stroke::new(
+                        tokens.control.border_width,
+                        tint(style::color(colors.border)),
+                    ),
                 );
             }
             Kind::ListBullet => {
@@ -235,7 +259,7 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens) {
                         rect.center().y,
                     ),
                     radius,
-                    style::color(colors.text_secondary),
+                    tint(style::color(colors.text_secondary)),
                 );
             }
             Kind::TaskBox { checked } => {
@@ -250,10 +274,10 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens) {
                 let rounding = Rounding::same(tokens.control.radius_small);
                 let width = tokens.control.border_width * 1.5;
                 if checked {
-                    painter.rect_filled(rect, rounding, style::color(colors.accent));
+                    painter.rect_filled(rect, rounding, tint(style::color(colors.accent)));
                     // A check mark in the page's own color, on the accent.
                     let inset = rect.shrink(rect.width() * 0.28);
-                    let pen = Stroke::new(width, style::color(colors.on_accent));
+                    let pen = Stroke::new(width, tint(style::color(colors.on_accent)));
                     let low = Pos2::new(inset.left(), inset.center().y);
                     let corner = Pos2::new(inset.center().x, inset.bottom());
                     painter.line_segment([low, corner], pen);
@@ -262,7 +286,7 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens) {
                     painter.rect_stroke(
                         rect,
                         rounding,
-                        Stroke::new(width, style::color(colors.text_tertiary)),
+                        Stroke::new(width, tint(style::color(colors.text_tertiary))),
                     );
                 }
             }

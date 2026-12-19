@@ -152,6 +152,7 @@ fn text_view(
     } else {
         pictures(ui.ctx(), tab, &spans, width, tokens, images, &reveal)
     };
+    let focus = page.focus;
     let mut job: LayoutJob =
         layout::job_revealing(&tab.text, &spans, tokens, font_size, width, &reveal);
     layout::align_tables(&mut job, &spans, tokens, &|piece, format| {
@@ -162,11 +163,18 @@ fn text_view(
     });
     layout::image_rows(&mut job, &pictures.rows);
     let galley = ui.fonts(|fonts| fonts.layout_job(job));
+    // In focus mode the chrome off the caret's line fades with the text.
+    let focus_line = focus.then(|| {
+        let from = galley.pos_from_ccursor(CCursor::new(char_index(&tab.text, reveal.start)));
+        let to = galley.pos_from_ccursor(CCursor::new(char_index(&tab.text, reveal.end)));
+        from.union(to)
+    });
     decorations::paint(
         ui,
         origin,
         &decorations::bands(&galley, &spans, width, tokens),
         tokens,
+        focus_line,
     );
     if let Some(found) = &page.found {
         paint_matches(ui, origin, &galley, found, tokens);
@@ -174,7 +182,6 @@ fn text_view(
     decorations::language_labels(ui, origin, &galley, &spans, width, tokens);
 
     let rows = pictures.rows.clone();
-    let focus = page.focus;
     let mut layouter = move |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
         let spans = if source {
             Vec::new()
