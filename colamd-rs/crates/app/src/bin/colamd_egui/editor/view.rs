@@ -112,18 +112,25 @@ fn text_view(
             char_index(&tab.text, range.end),
         ),
     });
+    let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
     if let Some((start, end)) = target {
-        let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
         state.cursor.set_char_range(Some(CCursorRange::two(
             CCursor::new(start),
             CCursor::new(end),
         )));
-        state.store(ui.ctx(), id);
+    } else if state.cursor.char_range().is_none() {
+        // A page no one has edited yet starts at its first line; egui would
+        // otherwise leave the caret at the end of the text.
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(0))));
     }
     // The caret's line keeps its Markdown source visible.
-    let reveal = TextEditState::load(ui.ctx(), id)
-        .and_then(|state| state.cursor.char_range())
+    let reveal = state
+        .cursor
+        .char_range()
         .map_or(0..0, |range| line_at(&tab.text, range.primary.index));
+    state.store(ui.ctx(), id);
 
     // Block chrome is painted behind the text, so it must be laid out before
     // the TextEdit draws. The TextEdit lays the same text out again (egui
