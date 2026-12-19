@@ -161,7 +161,40 @@ pub fn spans(text: &str) -> Vec<Span> {
             _ => record_content(&mut frames, &range),
         }
     }
-    sweep(text, &raw)
+    let mut spans = sweep(text, &raw);
+    // Front matter is metadata, not Markdown: one code block, no parsing.
+    if let Some(front) = front_matter(text) {
+        spans.retain(|span| !(front.start <= span.range.start && span.range.end <= front.end));
+        spans.push(Span {
+            range: front,
+            style: Style {
+                code_block: true,
+                ..Style::default()
+            },
+        });
+        spans.sort_by_key(|span| span.range.start);
+    }
+    spans
+}
+
+/// The YAML front matter at the very start of a document: the opening `---`
+/// line through the closing `---` or `...` line, like Typora.
+fn front_matter(text: &str) -> Option<Range<usize>> {
+    let mut offset = 0;
+    let mut lines = text.split_inclusive('\n');
+    let first = lines.next()?;
+    if first.trim_end() != "---" {
+        return None;
+    }
+    offset += first.len();
+    for line in lines {
+        offset += line.len();
+        let trimmed = line.trim_end();
+        if trimmed == "---" || trimmed == "..." {
+            return Some(0..offset);
+        }
+    }
+    None
 }
 
 /// A construct opened by a `Start` event and not closed yet.
@@ -1011,6 +1044,29 @@ mod tests {
         assert_spans(
             "para\n\n---\n\npara",
             &[styled(6..9, |style| {
+                style.thematic_break = true;
+                style.marker = true;
+            })],
+        );
+    }
+
+    #[test]
+    fn front_matter_becomes_one_code_span() {
+        assert_spans(
+            "---\ntitle: Hi\n---\nbody\n",
+            &[styled(0..18, |style| style.code_block = true)],
+        );
+        assert_spans(
+            "---\na: 1\n...\nbody",
+            &[styled(0..13, |style| style.code_block = true)],
+        );
+    }
+
+    #[test]
+    fn a_rule_at_the_start_is_not_front_matter_without_a_closing_line() {
+        assert_spans(
+            "---\n\npara",
+            &[styled(0..3, |style| {
                 style.thematic_break = true;
                 style.marker = true;
             })],
