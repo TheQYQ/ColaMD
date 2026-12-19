@@ -74,6 +74,8 @@ enum TextCommand {
     /// A column after the caret's cell, or delete that column.
     TableColumn,
     TableColumnDelete,
+    /// Tab (or Shift+Tab) to the next (or previous) table cell.
+    TableCell(bool),
 }
 
 fn main() -> eframe::Result<()> {
@@ -450,6 +452,9 @@ impl Shell {
             }
             TextCommand::TableColumnDelete => {
                 commands::table_edit(&tab.text, selection, commands::TableEdit::DeleteColumn)
+            }
+            TextCommand::TableCell(backward) => {
+                commands::table_next_cell(&tab.text, selection, backward)
             }
         };
         let Some(outcome) = outcome else {
@@ -905,8 +910,31 @@ impl Shell {
         if link {
             self.apply_command(ctx, TextCommand::Link);
         }
+        self.tab_in_table(ctx);
         if ctx.input_mut(|input| input.consume_key(cmd, Key::Comma)) {
             self.settings = true;
+        }
+    }
+
+    /// Tab walks a table's cells, and only there: elsewhere the editor keeps
+    /// its own meaning for the key.
+    fn tab_in_table(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let id = editor::edit_id(tab.id);
+        if !ctx.memory(|memory| memory.has_focus(id)) {
+            return;
+        }
+        let selection = char_selection(ctx, id);
+        if !commands::in_table(&tab.text, selection) {
+            return;
+        }
+        let backward = ctx.input_mut(|input| input.consume_key(Modifiers::SHIFT, Key::Tab));
+        let forward =
+            !backward && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Tab));
+        if backward || forward {
+            self.apply_command(ctx, TextCommand::TableCell(backward));
         }
     }
 

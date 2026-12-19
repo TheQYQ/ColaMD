@@ -209,25 +209,7 @@ pub fn table_edit(text: &str, selection: Range<usize>, edit: TableEdit) -> Optio
     let selection = clamped(text, selection);
     let caret = byte_of(text, selection.start);
     let lines = lines(text);
-    let current = line_at(&lines, caret);
-
-    // The rows around the caret: the lines that hold a pipe.
-    let row_at = |index: usize| {
-        let (start, end) = lines[index];
-        text[start..end].contains('|')
-    };
-    let mut first = current;
-    while first > 0 && row_at(first - 1) {
-        first -= 1;
-    }
-    let mut last = current;
-    while last + 1 < lines.len() && row_at(last + 1) {
-        last += 1;
-    }
-    // A table is a header row and its delimiter row, then the body.
-    if last == first || !is_delimiter(&text[lines[first + 1].0..lines[first + 1].1]) {
-        return None;
-    }
+    let (first, last, current) = table_rows(text, caret)?;
 
     let row = current - first;
     let line = &text[lines[current].0..lines[current].1];
@@ -325,6 +307,121 @@ pub fn table_edit(text: &str, selection: Range<usize>, edit: TableEdit) -> Optio
             }
             Some(placed(out, caret_after))
         }
+    }
+}
+
+/// The rows of the table around `caret`: the first and last line indexes and
+/// the caret's line. `None` where there is no table.
+fn table_rows(text: &str, caret: usize) -> Option<(usize, usize, usize)> {
+    let lines = lines(text);
+    let current = line_at(&lines, caret);
+    // The rows around the caret: the lines that hold a pipe.
+    let row_at = |index: usize| {
+        let (start, end) = lines[index];
+        text[start..end].contains('|')
+    };
+    let mut first = current;
+    while first > 0 && row_at(first - 1) {
+        first -= 1;
+    }
+    let mut last = current;
+    while last + 1 < lines.len() && row_at(last + 1) {
+        last += 1;
+    }
+    // A table is a header row and its delimiter row, then the body.
+    if last == first || !is_delimiter(&text[lines[first + 1].0..lines[first + 1].1]) {
+        return None;
+    }
+    Some((first, last, current))
+}
+
+/// Whether `selection` is inside a GFM table.
+pub fn in_table(text: &str, selection: Range<usize>) -> bool {
+    let selection = clamped(text, selection);
+    table_rows(text, byte_of(text, selection.start)).is_some()
+}
+
+/// Moves the selection to the next (`backward == false`) or previous cell of
+/// the table around `selection`, skipping the delimiter row and adding a row
+/// after the last cell. `None` outside a table.
+pub fn table_next_cell(text: &str, selection: Range<usize>, backward: bool) -> Option<Outcome> {
+    let selection = clamped(text, selection);
+    let caret = byte_of(text, selection.start);
+    let (first, last, current) = table_rows(text, caret)?;
+    let lines = lines(text);
+    let line = &text[lines[current].0..lines[current].1];
+    let in_line = caret.saturating_sub(lines[current].0).min(line.len());
+    let ranges = cells(line);
+    let column = ranges
+        .iter()
+        .position(|range| range.start <= in_line && in_line <= range.end)
+        .unwrap_or(0);
+    // The delimiter row is the table's shape, never a stop.
+    let next_row = |row: usize, forward: bool| -> Option<usize> {
+        let mut step = if forward {
+            row + 1
+        } else {
+            row.checked_sub(1)?
+        };
+        if step == first + 1 {
+            step = if forward {
+                step + 1
+            } else {
+                step.checked_sub(1)?
+            };
+        }
+        (first..=last).contains(&step).then_some(step)
+    };
+    let target = if backward {
+        if column > 0 {
+            Some((current, column - 1))
+        } else {
+            next_row(current, false).map(|row| {
+                let cells = cells(&text[lines[row].0..lines[row].1]);
+                (row, cells.len().saturating_sub(1))
+            })
+        }
+    } else if column + 1 < ranges.len() {
+        Some((current, column + 1))
+    } else {
+        next_row(current, true).map(|row| (row, 0))
+    };
+    let Some((row, column)) = target else {
+        if backward {
+            return Some(select_cell(text, &lines, current, column));
+        }
+        // Past the last cell: a row is added and its first cell is selected.
+        let (_, end) = lines[last];
+        let columns = cells(&text[lines[last].0..lines[last].1]).len().max(1);
+        let new_row = format!("|{}", "  |".repeat(columns));
+        let mut out = String::with_capacity(text.len() + new_row.len() + 1);
+        out.push_str(&text[..end]);
+        out.push('\n');
+        out.push_str(&new_row);
+        out.push_str(&text[end..]);
+        let at = char_of(&out, end + 1);
+        return Some(Outcome {
+            text: out,
+            selection: at..at,
+        });
+    };
+    Some(select_cell(text, &lines, row, column))
+}
+
+/// The selection of one cell's content, without its padding spaces.
+fn select_cell(text: &str, lines: &[(usize, usize)], row: usize, column: usize) -> Outcome {
+    let (start, end) = lines[row];
+    let line = &text[start..end];
+    let ranges = cells(line);
+    let range = ranges.get(column).cloned().unwrap_or(0..0);
+    let cell = &line[range.clone()];
+    let lead = cell.len() - cell.trim_start().len();
+    let trail = cell.len() - cell.trim_end().len();
+    let from = char_of(text, start + range.start + lead);
+    let to = char_of(text, start + range.end - trail);
+    Outcome {
+        text: text.to_owned(),
+        selection: from..to,
     }
 }
 
@@ -739,6 +836,37 @@ mod tests {
     fn table_replaces_the_selection() {
         let out = table("ab", 0..2);
         assert_eq!(out.text, "|  |  |  |\n| --- | --- | --- |\n|  |  |  |");
+    }
+
+    #[test]
+    fn tab_walks_a_table_and_adds_a_row_at_the_end() {
+        let text = "| a | b |\n|---|---|\n| c | d |\n";
+        // Forward within a row.
+        assert_eq!(table_next_cell(text, 2..2, false).unwrap().selection, 6..7);
+        // The delimiter row is skipped.
+        assert_eq!(
+            table_next_cell(text, 6..6, false).unwrap().selection,
+            22..23
+        );
+        // Backward crosses rows too.
+        assert_eq!(table_next_cell(text, 22..22, true).unwrap().selection, 6..7);
+        // The first cell stays put.
+        assert_eq!(table_next_cell(text, 2..2, true).unwrap().selection, 2..3);
+        // Past the last cell a row is added.
+        let out = table_next_cell(text, 26..26, false).unwrap();
+        assert_eq!(out.text, "| a | b |\n|---|---|\n| c | d |\n|  |  |\n");
+        assert_eq!(out.selection, 30..30);
+        // Outside a table nothing happens.
+        assert!(table_next_cell("para", 0..0, false).is_none());
+        assert!(!in_table("para", 0..0));
+        assert!(in_table(text, 2..2));
+    }
+
+    #[test]
+    fn tab_selects_whole_characters() {
+        let text = "| 一 | 二 |\n|---|---|\n";
+        let out = table_next_cell(text, 2..2, false).unwrap();
+        assert_eq!(out.selection, 6..7);
     }
 
     #[test]
