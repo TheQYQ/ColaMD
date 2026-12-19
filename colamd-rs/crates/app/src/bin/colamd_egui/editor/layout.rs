@@ -185,11 +185,13 @@ pub fn align_tables(
 
     // One row per table line, each holding its cells by column.
     let mut rows: Vec<Vec<(f32, f32)>> = Vec::new();
+    let mut row_lines: Vec<usize> = Vec::new();
     let mut row_of: Vec<usize> = Vec::with_capacity(cells.len());
     let mut line = usize::MAX;
     for ((_, cell_line, column), (start, width)) in cells.iter().zip(starts.iter().zip(&widths)) {
         if *cell_line != line {
             rows.push(Vec::new());
+            row_lines.push(*cell_line);
             line = *cell_line;
         }
         let index = rows.len() - 1;
@@ -199,44 +201,66 @@ pub fn align_tables(
         row[*column] = (*start, *width);
     }
 
-    // Column starts: a column begins where its widest row would begin, but
-    // never closer than a gap to the previous column. Every column but the
-    // first is pushed off its `|` so the column line has air on both sides.
-    let gap = tokens.control.space_lg + tokens.control.space_xs;
-    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let mut starts = Vec::with_capacity(columns);
-    let mut widths: Vec<f32> = Vec::with_capacity(columns);
-    for column in 0..columns {
-        let widest = rows
-            .iter()
-            .filter_map(|row| row.get(column))
-            .fold(0.0_f32, |width, cell| width.max(cell.1));
-        let natural = rows
-            .iter()
-            .filter_map(|row| row.get(column))
-            .fold(0.0_f32, |start, cell| start.max(cell.0));
-        let floor = starts
-            .last()
-            .zip(widths.last())
-            .map_or(0.0, |(start, width)| start + width + gap);
-        let pad = if column == 0 {
-            0.0
+    // Rows of one table are consecutive lines, with the delimiter row (which
+    // has no cells) between the header and the body. A gap that is not the
+    // delimiter row starts another table, which gets its own columns.
+    let delimiter_lines: Vec<usize> = spans
+        .iter()
+        .filter(|span| span.style.table_header && span.style.marker && !span.style.table_cell)
+        .map(|span| job.text[..span.range.start].matches('\n').count())
+        .collect();
+    let mut tables: Vec<Vec<usize>> = Vec::new();
+    for (index, line) in row_lines.iter().enumerate() {
+        let continues = tables.last().is_some_and(|table| {
+            let previous = row_lines[*table.last().expect("a table has rows")];
+            *line == previous + 1
+                || (*line == previous + 2 && delimiter_lines.contains(&(previous + 1)))
+        });
+        if continues {
+            tables.last_mut().expect("checked above").push(index);
         } else {
-            tokens.control.space_sm
-        };
-        starts.push(natural.max(floor) + pad);
-        widths.push(widest);
+            tables.push(vec![index]);
+        }
     }
 
     // Pads: every row is pushed to its column's start, one column at a time,
     // so a row's later cells count the pads of its earlier ones.
+    let gap = tokens.control.space_lg + tokens.control.space_xs;
     let mut pads: Vec<Vec<f32>> = rows.iter().map(|row| vec![0.0; row.len()]).collect();
-    let mut pushed = vec![0.0_f32; rows.len()];
-    for column in 0..columns {
-        for (index, row) in rows.iter().enumerate() {
-            if let Some((start, _)) = row.get(column) {
-                pads[index][column] = (starts[column] - (start + pushed[index])).max(0.0);
-                pushed[index] += pads[index][column];
+    for table in &tables {
+        // Column starts: a column begins where its widest row would begin, but
+        // never closer than a gap to the previous column. Every column but the
+        // first is pushed off its `|` so the column line has air on both sides.
+        let columns = table
+            .iter()
+            .map(|&index| rows[index].len())
+            .max()
+            .unwrap_or(0);
+        let mut starts = Vec::with_capacity(columns);
+        let mut widths: Vec<f32> = Vec::with_capacity(columns);
+        for column in 0..columns {
+            let cells = || table.iter().filter_map(|&index| rows[index].get(column));
+            let widest = cells().fold(0.0_f32, |width, cell| width.max(cell.1));
+            let natural = cells().fold(0.0_f32, |start, cell| start.max(cell.0));
+            let floor = starts
+                .last()
+                .zip(widths.last())
+                .map_or(0.0, |(start, width)| start + width + gap);
+            let pad = if column == 0 {
+                0.0
+            } else {
+                tokens.control.space_sm
+            };
+            starts.push(natural.max(floor) + pad);
+            widths.push(widest);
+        }
+        let mut pushed = vec![0.0_f32; table.len()];
+        for column in 0..columns {
+            for (position, &index) in table.iter().enumerate() {
+                if let Some((start, _)) = rows[index].get(column) {
+                    pads[index][column] = (starts[column] - (start + pushed[position])).max(0.0);
+                    pushed[position] += pads[index][column];
+                }
             }
         }
     }
@@ -578,6 +602,44 @@ mod tests {
         assert_eq!(xs.len(), 4, "two cells on each of two rows");
         assert_eq!(xs[0], xs[2], "column 0 starts at one x");
         assert_eq!(xs[1], xs[3], "column 1 starts at one x");
+    }
+
+    #[test]
+    fn each_table_aligns_on_its_own() {
+        let theme = tokens();
+        let text =
+            "| a wide one | b |\n| --- | --- |\n| x | y |\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n";
+        let spans = markdown::spans(text);
+        let mut laid_out = job(text, &spans, &theme, 16.0, 600.0);
+        align_tables(&mut laid_out, &spans, &theme, &measured);
+
+        let mut cells = Vec::new();
+        let mut end = 0;
+        for span in spans.iter().filter(|span| span.style.table_cell) {
+            if cells.is_empty() || span.range.start > end {
+                cells.push(span.range.start);
+            }
+            end = span.range.end;
+        }
+        let mut xs = Vec::new();
+        let mut x = 0.0;
+        for section in &laid_out.sections {
+            let piece = &laid_out.text[section.byte_range.clone()];
+            x += section.leading_space;
+            if cells.contains(&section.byte_range.start) {
+                xs.push(x);
+            }
+            if piece.contains('\n') {
+                x = 0.0;
+            } else {
+                x += measured(piece, &section.format);
+            }
+        }
+        assert_eq!(xs.len(), 8, "two cells on each of four rows");
+        // The second table's column 1 follows its own short column 0 instead
+        // of the first table's wide one.
+        assert!(xs[5] < xs[1], "{} < {}", xs[5], xs[1]);
+        assert!(xs[7] < xs[3], "{} < {}", xs[7], xs[3]);
     }
 
     /// A stand-in for the fonts: every character is 8px, a hidden marker 1px.
