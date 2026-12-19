@@ -7,6 +7,7 @@
 //! the left and the open documents on the right; the sidebar and the centered
 //! page column; and a thin footer.
 
+mod commands;
 mod editor;
 mod fonts;
 // The string table is shared with the iced binary; this shell grows into it
@@ -21,12 +22,15 @@ use std::{
     cmp::Ordering,
     collections::BTreeSet,
     io,
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use colamd_document::outline::Heading;
 use colamd_theme::Tokens;
+use eframe::egui::text::{CCursor, CCursorRange};
+use eframe::egui::widgets::text_edit::TextEditState;
 use eframe::egui::{
     self, Align, Align2, FontFamily, FontId, Key, Layout, Modifiers, Painter, Pos2, Rect, Response,
     RichText, Rounding, ScrollArea, Sense, Stroke, TextStyle, Theme, Ui, UiBuilder,
@@ -37,6 +41,19 @@ use tabs::{Tab, TreeEntry};
 
 /// The close glyph of a tab.
 const CLOSE: &str = "\u{00D7}";
+
+/// A text command from the Paragraph or Format menus.
+#[derive(Clone, Copy)]
+enum TextCommand {
+    /// Wrap the selection in these markers, or unwrap it (toggle).
+    Wrap(&'static str, &'static str),
+    /// Toggle a line prefix on the lines the selection touches.
+    LinePrefix(&'static str),
+    /// Set the heading level; `None` returns to a plain paragraph.
+    Heading(Option<u8>),
+    /// Turn the selection into a link.
+    Link,
+}
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
@@ -175,6 +192,64 @@ impl Shell {
 
     fn persist(&self) {
         colamd_config::save(&self.prefs);
+    }
+
+    // ── Text commands ────────────────────────────────────────────────
+
+    fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        let index = self.active?;
+        self.tabs.get_mut(index)
+    }
+
+    /// Applies a Paragraph or Format command to the active editor's
+    /// selection and leaves the caret on the command's result.
+    fn apply_command(&mut self, ctx: &egui::Context, command: TextCommand) {
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        let id = editor::edit_id(tab.id);
+        let selection = char_selection(ctx, id);
+        let outcome = match command {
+            TextCommand::Wrap(prefix, suffix) => {
+                commands::toggle_wrap(&tab.text, selection, prefix, suffix)
+            }
+            TextCommand::LinePrefix(prefix) => {
+                commands::toggle_line_prefix(&tab.text, selection, prefix)
+            }
+            TextCommand::Heading(level) => commands::set_heading(&tab.text, selection, level),
+            TextCommand::Link => commands::link(&tab.text, selection),
+        };
+        tab.text = outcome.text;
+        tab.edited();
+        store_selection(ctx, id, outcome.selection);
+    }
+
+    /// Copies the active editor's selection to the clipboard; with `cut`,
+    /// also deletes it.
+    fn copy_selection(&mut self, ctx: &egui::Context, cut: bool) {
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        let id = editor::edit_id(tab.id);
+        let selection = char_selection(ctx, id);
+        if selection.is_empty() {
+            return;
+        }
+        let bytes = byte_range(&tab.text, selection.clone());
+        ctx.copy_text(tab.text[bytes.clone()].to_owned());
+        if cut {
+            tab.text.replace_range(bytes, "");
+            tab.edited();
+            store_selection(ctx, id, selection.start..selection.start);
+        }
+    }
+
+    fn select_all(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        let chars = tab.text.chars().count();
+        store_selection(ctx, editor::edit_id(tab.id), 0..chars);
     }
 
     // ── Documents ─────────────────────────────────────────────────────
@@ -523,6 +598,9 @@ impl Shell {
     fn menu_bar(&mut self, ui: &mut Ui) {
         let s = strings(self.lang);
         ui.menu_button(s.menu_file, |ui| self.file_menu(ui));
+        ui.menu_button(s.menu_edit, |ui| self.edit_menu(ui));
+        ui.menu_button(s.menu_paragraph, |ui| self.paragraph_menu(ui));
+        ui.menu_button(s.menu_format, |ui| self.format_menu(ui));
         ui.menu_button(s.menu_view, |ui| self.view_menu(ui));
         ui.menu_button(s.theme, |ui| self.theme_menu(ui));
         ui.menu_button(s.menu_help, |ui| self.help_menu(ui));
@@ -623,6 +701,80 @@ impl Shell {
             .clicked()
         {
             self.set_lang(Lang::Zh);
+        }
+    }
+
+    fn edit_menu(&mut self, ui: &mut Ui) {
+        let s = strings(self.lang);
+        let active = self.active.is_some();
+        if ui
+            .add_enabled(active, menu_item(s.item_copy, "Ctrl+C"))
+            .clicked()
+        {
+            self.copy_selection(ui.ctx(), false);
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_cut, "Ctrl+X"))
+            .clicked()
+        {
+            self.copy_selection(ui.ctx(), true);
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_select_all, "Ctrl+A"))
+            .clicked()
+        {
+            self.select_all(ui.ctx());
+        }
+    }
+
+    fn paragraph_menu(&mut self, ui: &mut Ui) {
+        let s = strings(self.lang);
+        let active = self.active.is_some();
+        for level in 1..=6u8 {
+            let label = format!("{} {level}", s.item_heading);
+            if ui.add_enabled(active, menu_item(&label, "")).clicked() {
+                self.apply_command(ui.ctx(), TextCommand::Heading(Some(level)));
+            }
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_paragraph, ""))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::Heading(None));
+        }
+        ui.separator();
+        let prefixes = [
+            (s.item_bullet_list, "- "),
+            (s.item_ordered_list, "1. "),
+            (s.item_block_quote, "> "),
+        ];
+        for (label, prefix) in prefixes {
+            if ui.add_enabled(active, menu_item(label, "")).clicked() {
+                self.apply_command(ui.ctx(), TextCommand::LinePrefix(prefix));
+            }
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_code_block, ""))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::Wrap("```\n", "\n```"));
+        }
+    }
+
+    fn format_menu(&mut self, ui: &mut Ui) {
+        let s = strings(self.lang);
+        let active = self.active.is_some();
+        let items = [
+            (s.item_bold, TextCommand::Wrap("**", "**")),
+            (s.item_italic, TextCommand::Wrap("*", "*")),
+            (s.item_strikethrough, TextCommand::Wrap("~~", "~~")),
+            (s.item_inline_code, TextCommand::Wrap("`", "`")),
+            (s.item_link, TextCommand::Link),
+        ];
+        for (label, command) in items {
+            if ui.add_enabled(active, menu_item(label, "")).clicked() {
+                self.apply_command(ui.ctx(), command);
+            }
         }
     }
 
@@ -1075,6 +1227,41 @@ impl eframe::App for Shell {
 /// A flat menu entry with its shortcut right-aligned.
 fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> egui::Button<'a> {
     egui::Button::new(label).shortcut_text(shortcut)
+}
+
+/// The active editor's selection in chars, or an empty one at the start.
+fn char_selection(ctx: &egui::Context, id: egui::Id) -> Range<usize> {
+    TextEditState::load(ctx, id)
+        .and_then(|state| state.cursor.char_range())
+        .map_or(0..0, |range| {
+            let (a, b) = (range.primary.index, range.secondary.index);
+            a.min(b)..a.max(b)
+        })
+}
+
+/// Stores a char selection for the editor and focuses it.
+fn store_selection(ctx: &egui::Context, id: egui::Id, selection: Range<usize>) {
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+    let range = if selection.is_empty() {
+        CCursorRange::one(CCursor::new(selection.start))
+    } else {
+        CCursorRange::two(CCursor::new(selection.start), CCursor::new(selection.end))
+    };
+    state.cursor.set_char_range(Some(range));
+    state.store(ctx, id);
+    ctx.memory_mut(|memory| memory.request_focus(id));
+}
+
+/// The byte range of a char range.
+fn byte_range(text: &str, chars: Range<usize>) -> Range<usize> {
+    let byte_at = |index: usize| {
+        text.char_indices()
+            .map(|(byte, _)| byte)
+            .chain(std::iter::once(text.len()))
+            .nth(index)
+            .unwrap_or(text.len())
+    };
+    byte_at(chars.start)..byte_at(chars.end)
 }
 
 /// A sidebar line that stands in for a list, indented like the list's rows.

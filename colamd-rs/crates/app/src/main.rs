@@ -1,5 +1,8 @@
 //! ColaMD desktop application — Rust rewrite (iced + cosmic-text).
 
+// The egui shell grows into this shared table module by module; the iced
+// binary reads only its own entries until it is retired.
+#[allow(dead_code)]
 mod i18n;
 
 use std::collections::BTreeSet;

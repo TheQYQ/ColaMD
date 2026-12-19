@@ -1,0 +1,447 @@
+//! Text commands behind the Edit, Paragraph and Format menus.
+//!
+//! Every command is a pure function from `(text, selection)` to the new text
+//! and selection, measured in chars like egui's `CCursor` - so they are tested
+//! without a window and applied by the menu code afterwards.
+//!
+//! Shared conventions:
+//!
+//! - Selections are clamped to the text and ordered, so a stale or reversed
+//!   menu selection cannot panic.
+//! - Lines are the spans between `\n`s; a trailing `\n` opens a last empty
+//!   line. A line is touched when its span, newline included, intersects the
+//!   selection, so a selection ending exactly at a line start does not touch
+//!   that line. An empty selection touches the line its caret is on.
+//! - Line commands return a selection covering the touched lines from the
+//!   first line's start to the last line's end, without the trailing newline.
+
+use std::ops::Range;
+
+/// What a command leaves behind: the new text and the new selection in chars.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    pub text: String,
+    pub selection: Range<usize>,
+}
+
+/// Wraps the selection in `prefix`/`suffix`, or unwraps it when it is already
+/// wrapped. With an empty selection the markers are inserted and the cursor
+/// is put between them.
+///
+/// Unwrapping only happens when the text right before the selection ends with
+/// `prefix` and the text right after it starts with `suffix`; the selection
+/// then shrinks by the prefix length, so wrapping twice restores the original
+/// selection.
+pub fn toggle_wrap(text: &str, selection: Range<usize>, prefix: &str, suffix: &str) -> Outcome {
+    let selection = clamped(text, selection);
+    let (start, end) = (byte_of(text, selection.start), byte_of(text, selection.end));
+    let prefix_len = prefix.chars().count();
+
+    if selection.is_empty() {
+        let mut out = String::with_capacity(text.len() + prefix.len() + suffix.len());
+        out.push_str(&text[..start]);
+        out.push_str(prefix);
+        out.push_str(suffix);
+        out.push_str(&text[start..]);
+        let caret = selection.start + prefix_len;
+        return Outcome {
+            text: out,
+            selection: caret..caret,
+        };
+    }
+
+    if text[..start].ends_with(prefix) && text[end..].starts_with(suffix) {
+        let mut out = String::with_capacity(text.len() - prefix.len() - suffix.len());
+        out.push_str(&text[..start - prefix.len()]);
+        out.push_str(&text[start..end]);
+        out.push_str(&text[end + suffix.len()..]);
+        let start = selection.start - prefix_len;
+        let end = selection.end - prefix_len;
+        return Outcome {
+            text: out,
+            selection: start..end,
+        };
+    }
+
+    let mut out = String::with_capacity(text.len() + prefix.len() + suffix.len());
+    out.push_str(&text[..start]);
+    out.push_str(prefix);
+    out.push_str(&text[start..end]);
+    out.push_str(suffix);
+    out.push_str(&text[end..]);
+    Outcome {
+        text: out,
+        selection: selection.start + prefix_len..selection.end + prefix_len,
+    }
+}
+
+/// Toggles `prefix` on every line the selection touches.
+///
+/// The prefix is removed only when every touched line already starts with it;
+/// otherwise it is added to the touched lines that lack it.
+pub fn toggle_line_prefix(text: &str, selection: Range<usize>, prefix: &str) -> Outcome {
+    let selection = clamped(text, selection);
+    let (first, last) = touched(text, &selection);
+    let lines = lines(text);
+    let remove = (first..=last).all(|i| text[lines[i].0..lines[i].1].starts_with(prefix));
+
+    edit_lines(text, first, last, |line| {
+        if remove {
+            line[prefix.len()..].to_string()
+        } else if line.starts_with(prefix) {
+            line.to_string()
+        } else {
+            format!("{prefix}{line}")
+        }
+    })
+}
+
+/// Sets the heading level of the lines the selection touches; `None` makes
+/// them plain paragraphs again.
+///
+/// An existing ATX marker (`#` repeated 1-6 times followed by a space) is
+/// replaced, not stacked: `##  x` becomes `# x` at level 1 and `x` at `None`.
+pub fn set_heading(text: &str, selection: Range<usize>, level: Option<u8>) -> Outcome {
+    let selection = clamped(text, selection);
+    let (first, last) = touched(text, &selection);
+
+    edit_lines(text, first, last, |line| match level {
+        Some(level) => format!("{} {}", "#".repeat(level as usize), heading_content(line)),
+        None => heading_content(line).to_string(),
+    })
+}
+
+/// Turns the selection into a link and selects the placeholder URL.
+///
+/// A non-empty selection becomes `[selected](url)`; an empty one becomes
+/// `[](url)` with the cursor between the brackets.
+pub fn link(text: &str, selection: Range<usize>) -> Outcome {
+    let selection = clamped(text, selection);
+    let (start, end) = (byte_of(text, selection.start), byte_of(text, selection.end));
+
+    let mut out = String::with_capacity(text.len() + 7);
+    out.push_str(&text[..start]);
+    out.push('[');
+    out.push_str(&text[start..end]);
+    out.push_str("](url)");
+    out.push_str(&text[end..]);
+
+    let selection = if selection.is_empty() {
+        let caret = selection.start + 1;
+        caret..caret
+    } else {
+        selection.end + 3..selection.end + 6
+    };
+    Outcome {
+        text: out,
+        selection,
+    }
+}
+
+/// Byte offset of a char offset; the text length for the end of the text.
+fn byte_of(text: &str, char: usize) -> usize {
+    text.char_indices()
+        .nth(char)
+        .map_or(text.len(), |(byte, _)| byte)
+}
+
+/// Char offset of a byte offset.
+fn char_of(text: &str, byte: usize) -> usize {
+    text[..byte].chars().count()
+}
+
+/// Clamps a selection into `text` and orders it.
+fn clamped(text: &str, selection: Range<usize>) -> Range<usize> {
+    let len = text.chars().count();
+    let start = selection.start.min(len);
+    let end = selection.end.min(len);
+    start.min(end)..start.max(end)
+}
+
+/// The `(start, end)` byte bounds of every line, `end` excluding the `\n`.
+fn lines(text: &str) -> Vec<(usize, usize)> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for (i, byte) in text.bytes().enumerate() {
+        if byte == b'\n' {
+            lines.push((start, i));
+            start = i + 1;
+        }
+    }
+    lines.push((start, text.len()));
+    lines
+}
+
+/// Index of the line holding a byte position.
+fn line_at(lines: &[(usize, usize)], byte: usize) -> usize {
+    lines
+        .iter()
+        .rposition(|&(start, _)| start <= byte)
+        .unwrap_or(0)
+}
+
+/// The first and last line a selection touches, both inclusive.
+fn touched(text: &str, selection: &Range<usize>) -> (usize, usize) {
+    let lines = lines(text);
+    let start = byte_of(text, selection.start);
+    let end = byte_of(text, selection.end);
+    let first = line_at(&lines, start);
+    let last = if start == end {
+        first
+    } else {
+        line_at(&lines, end - 1)
+    };
+    (first, last)
+}
+
+/// Rewrites the lines in `first..=last` with `edit` and selects the result.
+fn edit_lines(
+    text: &str,
+    first: usize,
+    last: usize,
+    mut edit: impl FnMut(&str) -> String,
+) -> Outcome {
+    let lines = lines(text);
+    let mut out = String::with_capacity(text.len());
+    let mut selection_start = 0;
+    let mut selection_end = 0;
+    for (i, &(line_start, line_end)) in lines.iter().enumerate() {
+        if i == first {
+            selection_start = out.len();
+        }
+        if (first..=last).contains(&i) {
+            out.push_str(&edit(&text[line_start..line_end]));
+        } else {
+            out.push_str(&text[line_start..line_end]);
+        }
+        if i == last {
+            selection_end = out.len();
+        }
+        if i + 1 < lines.len() {
+            out.push('\n');
+        }
+    }
+    let selection = char_of(&out, selection_start)..char_of(&out, selection_end);
+    Outcome {
+        text: out,
+        selection,
+    }
+}
+
+/// A line without its ATX heading marker, if it has one.
+fn heading_content(line: &str) -> &str {
+    let hashes = line.bytes().take_while(|&byte| byte == b'#').count();
+    if !(1..=6).contains(&hashes) {
+        return line;
+    }
+    line[hashes..]
+        .strip_prefix(' ')
+        .map_or(line, |rest| rest.trim_start_matches(' '))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrap_empty_selection_inserts_a_pair() {
+        let out = toggle_wrap("hello", 2..2, "<", ">");
+        assert_eq!(out.text, "he<>llo");
+        assert_eq!(out.selection, 3..3);
+    }
+
+    #[test]
+    fn wrap_selection_adds_markers_and_keeps_the_content_selected() {
+        let out = toggle_wrap("hello", 1..3, "**", "**");
+        assert_eq!(out.text, "h**el**lo");
+        assert_eq!(out.selection, 3..5);
+    }
+
+    #[test]
+    fn wrap_multiline_selection() {
+        let out = toggle_wrap("aa\nbb", 1..4, "<", ">");
+        assert_eq!(out.text, "a<a\nb>b");
+        assert_eq!(out.selection, 2..5);
+    }
+
+    #[test]
+    fn wrap_twice_restores_the_text() {
+        let first = toggle_wrap("hello world", 6..11, "*", "_");
+        assert_eq!(first.text, "hello *world_");
+        assert_eq!(first.selection, 7..12);
+        let second = toggle_wrap(&first.text, first.selection, "*", "_");
+        assert_eq!(second.text, "hello world");
+        assert_eq!(second.selection, 6..11);
+    }
+
+    #[test]
+    fn wrap_cjk() {
+        let out = toggle_wrap("你好世界", 1..3, "**", "**");
+        assert_eq!(out.text, "你**好世**界");
+        assert_eq!(out.selection, 3..5);
+    }
+
+    #[test]
+    fn wrap_clamps_and_orders_the_selection() {
+        assert_eq!(toggle_wrap("abc", 2..9, "[", "]").text, "ab[c]");
+        // Built field by field: a literal reversed range is a lint error.
+        let reversed = Range { start: 2, end: 1 };
+        assert_eq!(toggle_wrap("abc", reversed, "[", "]").text, "a[b]c");
+    }
+
+    #[test]
+    fn prefix_empty_selection_edits_the_caret_line() {
+        let out = toggle_line_prefix("one\ntwo", 1..1, "> ");
+        assert_eq!(out.text, "> one\ntwo");
+        assert_eq!(out.selection, 0..5);
+    }
+
+    #[test]
+    fn prefix_selection_edits_every_touched_line() {
+        let out = toggle_line_prefix("one\ntwo", 2..5, "- ");
+        assert_eq!(out.text, "- one\n- two");
+        assert_eq!(out.selection, 0..11);
+    }
+
+    #[test]
+    fn prefix_multiline_selection() {
+        let out = toggle_line_prefix("a\nb\nc", 0..5, "> ");
+        assert_eq!(out.text, "> a\n> b\n> c");
+        assert_eq!(out.selection, 0..11);
+    }
+
+    #[test]
+    fn prefix_twice_restores_the_text() {
+        let first = toggle_line_prefix("one\ntwo\nthree", 1..12, "- ");
+        assert_eq!(first.text, "- one\n- two\n- three");
+        let second = toggle_line_prefix(&first.text, first.selection, "- ");
+        assert_eq!(second.text, "one\ntwo\nthree");
+        assert_eq!(second.selection, 0..13);
+    }
+
+    #[test]
+    fn prefix_removes_only_when_every_touched_line_has_it() {
+        let out = toggle_line_prefix("> a\nb", 0..5, "> ");
+        assert_eq!(out.text, "> a\n> b");
+        assert_eq!(out.selection, 0..7);
+    }
+
+    #[test]
+    fn prefix_selection_ending_at_a_line_start_leaves_that_line_alone() {
+        let out = toggle_line_prefix("one\ntwo", 0..4, "- ");
+        assert_eq!(out.text, "- one\ntwo");
+        assert_eq!(out.selection, 0..5);
+    }
+
+    #[test]
+    fn prefix_multibyte_lines() {
+        let out = toggle_line_prefix("你好\n世界", 1..4, "- ");
+        assert_eq!(out.text, "- 你好\n- 世界");
+        assert_eq!(out.selection, 0..9);
+    }
+
+    #[test]
+    fn prefix_empty_line_at_the_end() {
+        let out = toggle_line_prefix("a\n", 2..2, "> ");
+        assert_eq!(out.text, "a\n> ");
+        assert_eq!(out.selection, 2..4);
+    }
+
+    #[test]
+    fn heading_empty_selection_sets_the_caret_line() {
+        let out = set_heading("hello", 0..0, Some(2));
+        assert_eq!(out.text, "## hello");
+        assert_eq!(out.selection, 0..8);
+    }
+
+    #[test]
+    fn heading_selection_sets_touched_lines() {
+        let out = set_heading("hello\nworld", 1..4, Some(1));
+        assert_eq!(out.text, "# hello\nworld");
+        assert_eq!(out.selection, 0..7);
+    }
+
+    #[test]
+    fn heading_multiline_selection() {
+        let out = set_heading("a\nb\nc", 0..5, Some(3));
+        assert_eq!(out.text, "### a\n### b\n### c");
+        assert_eq!(out.selection, 0..17);
+    }
+
+    #[test]
+    fn heading_replaces_an_existing_level() {
+        let out = set_heading("##  x", 0..5, Some(1));
+        assert_eq!(out.text, "# x");
+        assert_eq!(out.selection, 0..3);
+    }
+
+    #[test]
+    fn heading_none_removes_the_marker() {
+        let out = set_heading("## x", 0..4, None);
+        assert_eq!(out.text, "x");
+        assert_eq!(out.selection, 0..1);
+    }
+
+    #[test]
+    fn heading_none_removes_every_touched_marker() {
+        let out = set_heading("## a\n### b", 0..8, None);
+        assert_eq!(out.text, "a\nb");
+        assert_eq!(out.selection, 0..3);
+    }
+
+    #[test]
+    fn heading_ignores_a_hash_without_a_space() {
+        let out = set_heading("##x", 0..3, Some(1));
+        assert_eq!(out.text, "# ##x");
+        assert_eq!(out.selection, 0..5);
+    }
+
+    #[test]
+    fn heading_selection_ending_at_a_line_start_leaves_that_line_alone() {
+        let out = set_heading("a\nb", 0..2, Some(1));
+        assert_eq!(out.text, "# a\nb");
+        assert_eq!(out.selection, 0..3);
+    }
+
+    #[test]
+    fn heading_multibyte_lines() {
+        let out = set_heading("你好\n世界", 0..4, Some(2));
+        assert_eq!(out.text, "## 你好\n## 世界");
+        assert_eq!(out.selection, 0..11);
+    }
+
+    #[test]
+    fn link_empty_selection_inserts_an_empty_link() {
+        let out = link("hello", 2..2);
+        assert_eq!(out.text, "he[](url)llo");
+        assert_eq!(out.selection, 3..3);
+    }
+
+    #[test]
+    fn link_selection_wraps_it_and_selects_the_url() {
+        let out = link("hello", 1..4);
+        assert_eq!(out.text, "h[ell](url)o");
+        assert_eq!(out.selection, 7..10);
+    }
+
+    #[test]
+    fn link_multiline_selection() {
+        let out = link("a\nb", 0..3);
+        assert_eq!(out.text, "[a\nb](url)");
+        assert_eq!(out.selection, 6..9);
+    }
+
+    #[test]
+    fn link_cjk() {
+        let out = link("你好", 0..2);
+        assert_eq!(out.text, "[你好](url)");
+        assert_eq!(out.selection, 5..8);
+    }
+
+    #[test]
+    fn link_clamps_the_selection() {
+        let out = link("abc", 1..9);
+        assert_eq!(out.text, "a[bc](url)");
+        assert_eq!(out.selection, 6..9);
+    }
+}
