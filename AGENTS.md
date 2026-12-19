@@ -160,6 +160,13 @@ cargo test --workspace
 - 不提交构建产物（`target/`、`node_modules/`、`dist/`、`out/`）。
 - rebase 冲突只解决你改过的文件；冲突在别人改的文件里就中止并询问。
 
+### 分支流程（强制）
+
+1. 开始新改动前，先执行 `git fetch origin`，从最新的 `develop` 创建分支（如 `git switch -c <type>/<short-name> origin/develop`）；不要在 `main` 或 `develop` 上直接开发。
+2. 改动和提交留在该分支；完成后把分支合并回 `develop`，在 `develop` 上确认合并无误并通过四道门禁。
+3. `develop` 验证通过后，再把 `develop` 合并回 `main`；在 `develop` 合并验证前不得合并到 `main`。
+4. `main` 和 `develop` 只接收经过验证的合并，不绕过 `develop` 直接向 `main` 合并。
+
 ## 10. 团队与协作
 
 - 团队小（人类维护者 + AI 编码代理），本文件的规则同时面向人和代理。
