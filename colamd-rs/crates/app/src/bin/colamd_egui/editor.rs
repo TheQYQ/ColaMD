@@ -7,6 +7,7 @@
 mod decorations;
 mod layout;
 mod markdown;
+mod syntax;
 mod view;
 
 pub use view::{edit_id, show};

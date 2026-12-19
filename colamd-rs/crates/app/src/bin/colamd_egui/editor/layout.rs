@@ -9,7 +9,7 @@ use colamd_theme::Tokens;
 use eframe::egui::text::{LayoutJob, LayoutSection, TextFormat};
 use eframe::egui::{Color32, FontFamily, FontId, Stroke};
 
-use super::markdown::{Span, Style};
+use super::markdown::{CodeToken, Span, Style};
 use crate::fonts::BOLD;
 use crate::style;
 
@@ -307,6 +307,12 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
         format.font_id = FontId::new(code_size, FontFamily::Monospace);
         format.line_height = Some(code_size * t.line_height_code);
     }
+    if let Some(token) = markdown.code_token {
+        format.color = code_color(c, token);
+        if token == CodeToken::Comment {
+            format.italics = true;
+        }
+    }
     if markdown.link {
         format.color = style::color(c.accent_text);
     } else if markdown.block_quote {
@@ -340,6 +346,18 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
         format.underline = Stroke::new(1.0_f32, format.color);
     }
     format
+}
+
+/// The colour of a code token: the accent marks keywords and numbers, the
+/// rest is graded neutral, so the editor keeps its one hue.
+fn code_color(colors: &colamd_theme::Colors, token: CodeToken) -> Color32 {
+    match token {
+        CodeToken::Keyword | CodeToken::Number => style::color(colors.accent_text),
+        CodeToken::String | CodeToken::Function | CodeToken::Type => {
+            style::color(colors.text_secondary)
+        }
+        CodeToken::Comment => style::color(colors.text_tertiary),
+    }
 }
 
 #[cfg(test)]

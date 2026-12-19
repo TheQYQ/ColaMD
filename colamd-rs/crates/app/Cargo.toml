@@ -20,6 +20,7 @@ colamd-theme = { path = "../theme" }
 encoding_rs.workspace = true
 pulldown-cmark.workspace = true
 rfd.workspace = true
+syntect.workspace = true
 
 [build-dependencies]
 winresource = "0.1"

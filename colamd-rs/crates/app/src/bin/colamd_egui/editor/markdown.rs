@@ -13,6 +13,17 @@ use std::ops::Range;
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
+/// What a piece of code is, for syntax colouring.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum CodeToken {
+    Keyword,
+    String,
+    Comment,
+    Number,
+    Function,
+    Type,
+}
+
 /// The Markdown constructs covering one stretch of text.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Style {
@@ -39,6 +50,16 @@ pub struct Style {
     pub table_cell: bool,
     /// A Markdown delimiter that is not content, like `#`, `**`, a backtick.
     pub marker: bool,
+    /// What kind of code this is, for syntax colouring inside a code block.
+    pub code_token: Option<CodeToken>,
+}
+
+impl Style {
+    /// Marks this style as a code token of `token`'s kind.
+    pub fn code_token(mut self, token: CodeToken) -> Self {
+        self.code_token = Some(token);
+        self
+    }
 }
 
 /// A styled byte range of the source.
@@ -245,6 +266,7 @@ fn merge(a: Style, b: Style) -> Style {
         table_header: a.table_header || b.table_header,
         table_cell: a.table_cell || b.table_cell,
         marker: a.marker || b.marker,
+        code_token: a.code_token.or(b.code_token),
     }
 }
 

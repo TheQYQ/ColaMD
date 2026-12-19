@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use colamd_theme::Tokens;
 use eframe::egui::text::CCursor;
-use eframe::egui::{Galley, Pos2, Rect, Rounding, Stroke, Ui, vec2};
+use eframe::egui::{Align2, FontId, Galley, Pos2, Rect, Rounding, Stroke, Ui, vec2};
 
 use super::markdown::{Span, Style};
 use crate::style;
@@ -234,6 +234,50 @@ fn kinds(style: Style) -> [Option<Kind>; 5] {
     ]
 }
 
+/// Draws the language of each fenced code block at its top right, where the
+/// hidden fence line used to spell it out.
+pub fn language_labels(
+    ui: &Ui,
+    origin: Pos2,
+    galley: &Galley,
+    spans: &[Span],
+    width: f32,
+    tokens: &Tokens,
+) {
+    let text = galley.text();
+    let painter = ui.painter();
+    for span in spans {
+        if !span.style.code_block {
+            continue;
+        }
+        let Some(row) = span_rect(galley, span.range.clone(), width) else {
+            continue;
+        };
+        let Some(language) = text.get(span.range.clone()).and_then(fence_language) else {
+            continue;
+        };
+        painter.text(
+            Pos2::new(
+                origin.x + width - tokens.control.space_xs,
+                origin.y + row.top() + tokens.control.space_xs,
+            ),
+            Align2::RIGHT_TOP,
+            language,
+            FontId::monospace(tokens.typography.caption),
+            style::color(tokens.colors.text_tertiary),
+        );
+    }
+}
+
+/// The language of a fence line: "```rust" gives "rust".
+fn fence_language(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let rest = line
+        .strip_prefix("```")
+        .or_else(|| line.strip_prefix("~~~"))?;
+    rest.split_whitespace().next()
+}
+
 /// The full-width rectangle covering the rows of a byte range, or `None` when
 /// the range is empty or off the text.
 fn span_rect(galley: &Galley, range: Range<usize>, width: f32) -> Option<Rect> {
@@ -263,6 +307,15 @@ mod tests {
     use super::*;
 
     const WIDTH: f32 = 600.0;
+
+    #[test]
+    fn fence_lines_name_their_language() {
+        assert_eq!(fence_language("```rust"), Some("rust"));
+        assert_eq!(fence_language("~~~python"), Some("python"));
+        assert_eq!(fence_language("  ``` js"), Some("js"));
+        assert_eq!(fence_language("```"), None);
+        assert_eq!(fence_language("plain text"), None);
+    }
 
     fn galley(text: &str) -> Arc<Galley> {
         let context = Context::default();

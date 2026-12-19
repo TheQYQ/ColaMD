@@ -16,7 +16,7 @@ use eframe::egui::{
     UiBuilder,
 };
 
-use super::{decorations, layout, markdown};
+use super::{decorations, layout, markdown, syntax};
 use crate::tabs::Tab;
 
 /// The widget id of a tab's text, stable while the tab lives.
@@ -75,7 +75,7 @@ fn text_view(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: 
     // caches the job), and its galley starts exactly at the current cursor.
     let width = ui.available_width();
     let origin = ui.cursor().min;
-    let spans = markdown::spans(&tab.text);
+    let spans = syntax::highlight(&tab.text, markdown::spans(&tab.text));
     let mut job: LayoutJob =
         layout::job_revealing(&tab.text, &spans, tokens, font_size, width, &reveal);
     layout::align_tables(&mut job, &spans, tokens, &|piece, format| {
@@ -88,9 +88,10 @@ fn text_view(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: 
         &decorations::bands(&galley, &spans, width),
         tokens,
     );
+    decorations::language_labels(ui, origin, &galley, &spans, width, tokens);
 
     let mut layouter = move |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
-        let spans = markdown::spans(text);
+        let spans = syntax::highlight(text, markdown::spans(text));
         let mut job: LayoutJob =
             layout::job_revealing(text, &spans, tokens, font_size, width, &reveal);
         layout::align_tables(&mut job, &spans, tokens, &|piece, format| {
