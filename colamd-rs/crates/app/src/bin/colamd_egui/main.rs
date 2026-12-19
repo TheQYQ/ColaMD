@@ -74,6 +74,8 @@ enum TextCommand {
     /// A column after the caret's cell, or delete that column.
     TableColumn,
     TableColumnDelete,
+    /// Align the caret's table column.
+    AlignColumn(commands::ColumnAlign),
     /// Tab (or Shift+Tab) to the next (or previous) table cell.
     TableCell(bool),
 }
@@ -158,11 +160,14 @@ enum Command {
     TableRowDelete,
     TableColumnDelete,
     LineEnding,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
 }
 
 impl Command {
     /// Every command, in palette order.
-    const ALL: [Command; 25] = [
+    const ALL: [Command; 28] = [
         Command::New,
         Command::Open,
         Command::OpenFolder,
@@ -188,6 +193,9 @@ impl Command {
         Command::TableRowDelete,
         Command::TableColumnDelete,
         Command::LineEnding,
+        Command::AlignLeft,
+        Command::AlignCenter,
+        Command::AlignRight,
     ];
 
     /// What the palette lists it as.
@@ -219,6 +227,9 @@ impl Command {
             Command::TableRowDelete => s.item_table_row_delete,
             Command::TableColumnDelete => s.item_table_column_delete,
             Command::LineEnding => s.item_line_ending,
+            Command::AlignLeft => s.item_align_left,
+            Command::AlignCenter => s.item_align_center,
+            Command::AlignRight => s.item_align_right,
         }
     }
 }
@@ -453,6 +464,7 @@ impl Shell {
             TextCommand::TableColumnDelete => {
                 commands::table_edit(&tab.text, selection, commands::TableEdit::DeleteColumn)
             }
+            TextCommand::AlignColumn(align) => commands::align_column(&tab.text, selection, align),
             TextCommand::TableCell(backward) => {
                 commands::table_next_cell(&tab.text, selection, backward)
             }
@@ -1376,6 +1388,15 @@ impl Shell {
         ] {
             if ui.add_enabled(active, menu_item(label, "")).clicked() {
                 self.apply_command(ui.ctx(), command);
+            }
+        }
+        for (label, align) in [
+            (s.item_align_left, commands::ColumnAlign::Left),
+            (s.item_align_center, commands::ColumnAlign::Center),
+            (s.item_align_right, commands::ColumnAlign::Right),
+        ] {
+            if ui.add_enabled(active, menu_item(label, "")).clicked() {
+                self.apply_command(ui.ctx(), TextCommand::AlignColumn(align));
             }
         }
         ui.separator();
@@ -2389,6 +2410,15 @@ impl Shell {
                 if let Some(tab) = self.active_tab_mut() {
                     tab.toggle_line_ending();
                 }
+            }
+            Command::AlignLeft => {
+                self.apply_command(ctx, TextCommand::AlignColumn(commands::ColumnAlign::Left));
+            }
+            Command::AlignCenter => {
+                self.apply_command(ctx, TextCommand::AlignColumn(commands::ColumnAlign::Center));
+            }
+            Command::AlignRight => {
+                self.apply_command(ctx, TextCommand::AlignColumn(commands::ColumnAlign::Right));
             }
         }
     }

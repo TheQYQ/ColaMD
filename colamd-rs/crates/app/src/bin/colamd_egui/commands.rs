@@ -353,6 +353,58 @@ pub fn in_table(text: &str, selection: Range<usize>) -> bool {
     table_rows(text, byte_of(text, selection.start)).is_some()
 }
 
+/// How a table column's cells are aligned, set by the delimiter row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ColumnAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// Rewrites the delimiter row's cell for the caret's column, which is what
+/// aligns that column. `None` outside a table.
+pub fn align_column(text: &str, selection: Range<usize>, align: ColumnAlign) -> Option<Outcome> {
+    let selection = clamped(text, selection);
+    let caret = byte_of(text, selection.start);
+    let (first, _, current) = table_rows(text, caret)?;
+    let lines = lines(text);
+    let (start, end) = lines[first + 1];
+    let row = &text[start..end];
+    // The caret's column, read from its own row.
+    let (line_start, line_end) = lines[current];
+    let in_line = caret.saturating_sub(line_start).min(line_end - line_start);
+    let line = &text[line_start..line_end];
+    let column = cells(line)
+        .iter()
+        .position(|range| range.start <= in_line && in_line <= range.end)
+        .unwrap_or(0);
+    let range = cells(row).get(column).cloned()?;
+    let cell = &row[range.clone()];
+    let marker = match align {
+        ColumnAlign::Left => ":---",
+        ColumnAlign::Center => ":---:",
+        ColumnAlign::Right => "---:",
+    };
+    let trimmed = cell.trim();
+    let new = if trimmed.is_empty() {
+        format!(" {marker} ")
+    } else {
+        let lead = cell.len() - cell.trim_start().len();
+        let trail = cell.len() - cell.trim_end().len();
+        format!("{}{marker}{}", &cell[..lead], &cell[cell.len() - trail..])
+    };
+    let mut out = text.to_owned();
+    out.replace_range(start + range.start..start + range.end, &new);
+    // The selection is in chars: a longer delimiter cell moves what follows.
+    let delta = new.chars().count() as isize - cell.chars().count() as isize;
+    let shift = if current > first + 1 { delta } else { 0 };
+    let moved = |at: usize| at.saturating_add_signed(shift);
+    Some(Outcome {
+        text: out,
+        selection: moved(selection.start)..moved(selection.end),
+    })
+}
+
 /// Moves the selection to the next (`backward == false`) or previous cell of
 /// the table around `selection`, skipping the delimiter row and adding a row
 /// after the last cell. `None` outside a table.
@@ -886,6 +938,22 @@ mod tests {
         let text = "| 一 | 二 |\n|---|---|\n";
         let out = table_next_cell(text, 2..2, false).unwrap();
         assert_eq!(out.selection, 6..7);
+    }
+
+    #[test]
+    fn column_alignment_rewrites_the_delimiter_cell() {
+        let text = "| a | b |\n| --- | --- |\n| c | d |\n";
+        let caret = text.find('c').unwrap();
+        let out = align_column(text, caret..caret, ColumnAlign::Center).unwrap();
+        assert_eq!(out.text, "| a | b |\n| :---: | --- |\n| c | d |\n");
+        // The caret moves with the longer delimiter cell.
+        assert_eq!(out.selection, caret + 2..caret + 2);
+        // The second column, from its own cell.
+        let caret = text.find('d').unwrap();
+        let out = align_column(text, caret..caret, ColumnAlign::Right).unwrap();
+        assert_eq!(out.text, "| a | b |\n| --- | ---: |\n| c | d |\n");
+        // Outside a table there is nothing to align.
+        assert!(align_column("para", 0..0, ColumnAlign::Left).is_none());
     }
 
     #[test]
