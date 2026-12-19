@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use colamd_theme::Tokens;
 use eframe::egui::text::CCursor;
-use eframe::egui::{Galley, Pos2, Rect, Rounding, Stroke, Ui};
+use eframe::egui::{Galley, Pos2, Rect, Rounding, Stroke, Ui, vec2};
 
 use super::markdown::{Span, Style};
 use crate::style;
@@ -52,7 +52,14 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens) {
         let rect = band.rect.translate(origin.to_vec2());
         match band.kind {
             Kind::CodeBlock => {
-                painter.rect_filled(rect, Rounding::ZERO, style::color(colors.code_bg));
+                // A little breathing room and rounded corners, like Typora's
+                // code blocks; the text's own rows no longer paint a background.
+                let rect = rect.expand2(vec2(0.0, tokens.control.space_xs));
+                painter.rect_filled(
+                    rect,
+                    Rounding::same(tokens.control.radius_small),
+                    style::color(colors.code_bg),
+                );
             }
             Kind::BlockQuote => {
                 let width = tokens.control.border_width * 3.0;

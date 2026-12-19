@@ -100,7 +100,6 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
     }
     if markdown.code_block {
         format.font_id = FontId::new(code_size, FontFamily::Monospace);
-        format.background = style::color(c.code_bg);
         format.line_height = Some(code_size * t.line_height_code);
     }
     if markdown.link {
@@ -112,6 +111,10 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
         format.color = style::color(c.text_secondary);
     }
     if markdown.thematic_break {
+        format.color = style::color(c.text_tertiary);
+    }
+    // Delimiters are dimmed, not hidden: they keep their width in the buffer.
+    if markdown.marker {
         format.color = style::color(c.text_tertiary);
     }
     // Decorations use the final color so they stay legible on links.
@@ -278,7 +281,9 @@ mod tests {
             format.line_height,
             Some(theme.typography.code * theme.typography.line_height_code)
         );
-        assert_eq!(format.background, style::color(theme.colors.code_bg));
+        // The block background is one decorated band behind the rows, not a
+        // per-row format background.
+        assert_eq!(format.background, Color32::TRANSPARENT);
     }
 
     #[test]
@@ -417,5 +422,14 @@ mod tests {
             },
         );
         assert_eq!(header.font_id.family, FontFamily::Name(BOLD.into()));
+        let delimiter = one(
+            "**",
+            Style {
+                strong: true,
+                marker: true,
+                ..Style::default()
+            },
+        );
+        assert_eq!(delimiter.color, style::color(theme.colors.text_tertiary));
     }
 }

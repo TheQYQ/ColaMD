@@ -4,6 +4,10 @@
 //! [`Style`] is the set of constructs, so nested ones (`**bold _and italic_**`)
 //! add up instead of replacing each other. Spans are sorted, non-overlapping
 //! and never cover a trailing newline, so a consumer can walk the text once.
+//!
+//! Delimiters that are not content (`#`, `**`, backticks, a link's brackets and
+//! destination) get a span of their own with [`Style::marker`] set, so a
+//! consumer can hide them without hiding the text they delimit.
 
 use std::ops::Range;
 
@@ -17,7 +21,7 @@ pub struct Style {
     pub strong: bool,
     pub emphasis: bool,
     pub strikethrough: bool,
-    /// Inline code, backtick delimiters included.
+    /// Inline code; the backtick delimiters are markers too.
     pub inline_code: bool,
     /// A fenced or indented code block, fence lines included.
     pub code_block: bool,
@@ -30,6 +34,8 @@ pub struct Style {
     pub thematic_break: bool,
     /// A GFM table's header row; the delimiter row is not included.
     pub table_header: bool,
+    /// A Markdown delimiter that is not content, like `#`, `**`, a backtick.
+    pub marker: bool,
 }
 
 /// A styled byte range of the source.
@@ -51,7 +57,11 @@ pub fn spans(text: &str) -> Vec<Span> {
                 if matches!(&tag, Tag::Item) {
                     push_list_marker(text, &frames, &mut raw, range.start);
                 } else if let Some(open) = Open::from_tag(&tag) {
-                    frames.push(Frame { open, start: range });
+                    frames.push(Frame {
+                        open,
+                        start: range,
+                        content: Vec::new(),
+                    });
                 }
             }
             Event::End(end) => {
@@ -68,22 +78,37 @@ pub fn spans(text: &str) -> Vec<Span> {
                 let Some(frame) = frames.pop() else {
                     continue;
                 };
-                if block {
-                    push_block(text, &mut raw, frame, range);
+                let whole = frame.whole(&range);
+                if frame.open.marks_delimiters() {
+                    push_markers(text, &mut raw, &frame, &whole, &frames);
+                } else if block {
+                    // Block ranges end after the line break that closes them.
+                    push_trimmed(text, &mut raw, whole.clone(), frame.open.style());
+                }
+                // The parent sees a child construct - delimiters included -
+                // as content, so markers of different constructs never
+                // overlap.
+                if let Some(parent) = frames.last_mut() {
+                    parent.content.push(whole);
                 }
             }
-            Event::Text(_) => raw.push((range, active(&frames))),
+            Event::Text(_) => {
+                record_content(&mut frames, &range);
+                raw.push((range, active(&frames)));
+            }
             Event::Code(_) => {
-                let mut style = active(&frames);
-                style.inline_code = true;
-                raw.push((range, style));
+                record_content(&mut frames, &range);
+                push_code(text, &mut raw, range, active(&frames));
             }
             Event::Rule => {
+                record_content(&mut frames, &range);
                 let mut style = active(&frames);
                 style.thematic_break = true;
                 push_trimmed(text, &mut raw, range, style);
             }
-            _ => {}
+            // Breaks, HTML and everything else inside a construct is content:
+            // only the delimiters around it are markers.
+            _ => record_content(&mut frames, &range),
         }
     }
     sweep(text, &raw)
@@ -95,6 +120,18 @@ struct Frame {
     /// The `Start` event's range. Block constructs keep it because their
     /// markers (`#`, fences, `>`) are not covered by any child event.
     start: Range<usize>,
+    /// The ranges of the events directly inside this construct. Everything
+    /// else in its `Start`..`End` range is a marker.
+    content: Vec<Range<usize>>,
+}
+
+impl Frame {
+    /// The construct's whole range. pulldown-cmark 0.13.6 reports the same
+    /// complete range on both the `Start` and the `End` event; the union
+    /// keeps that true if either ever shrinks to just the delimiter.
+    fn whole(&self, end: &Range<usize>) -> Range<usize> {
+        self.start.start.min(end.start)..self.start.end.max(end.end)
+    }
 }
 
 /// The constructs whose nesting `spans` tracks.
@@ -140,6 +177,16 @@ impl Open {
         }
         style
     }
+
+    /// Whether this construct's delimiters become marker spans. Inline syntax
+    /// (`*`, `~~`, brackets, backticks) is what an editor hides; block markers
+    /// (`>`, fences) are already part of their block's span.
+    fn marks_delimiters(self) -> bool {
+        matches!(
+            self,
+            Self::Heading(_) | Self::Emphasis | Self::Strong | Self::Strikethrough | Self::Link
+        )
+    }
 }
 
 /// The style of every construct currently open.
@@ -163,15 +210,117 @@ fn merge(a: Style, b: Style) -> Style {
         list_marker: a.list_marker || b.list_marker,
         thematic_break: a.thematic_break || b.thematic_break,
         table_header: a.table_header || b.table_header,
+        marker: a.marker || b.marker,
     }
 }
 
-/// Records a block construct from its `Start` to its `End` range, markers
-/// included, without the trailing whitespace both ranges carry.
-fn push_block(text: &str, raw: &mut Vec<(Range<usize>, Style)>, frame: Frame, end: Range<usize>) {
-    let start = frame.start.start.min(end.start);
-    let end = frame.start.end.max(end.end);
-    push_trimmed(text, raw, start..end, frame.open.style());
+/// Adds `range` to the content of the innermost open construct.
+fn record_content(frames: &mut [Frame], range: &Range<usize>) {
+    if let Some(frame) = frames.last_mut() {
+        frame.content.push(range.clone());
+    }
+}
+
+/// Records the markers of `frame`: its whole range minus its content.
+///
+/// The rule is generic: a construct's range is the union of its `Start` and
+/// `End` ranges, and its content is the union of the ranges of the events
+/// directly inside it - text, code and breaks, plus nested constructs, whose
+/// ranges include their own delimiters. Every byte of the construct that no
+/// child covers is a delimiter, so nested markers never overlap.
+fn push_markers(
+    text: &str,
+    raw: &mut Vec<(Range<usize>, Style)>,
+    frame: &Frame,
+    whole: &Range<usize>,
+    parent: &[Frame],
+) {
+    let Some(slice) = text.get(whole.clone()) else {
+        return;
+    };
+    let whole = whole.start..whole.start + slice.trim_end().len();
+    let mut style = merge(active(parent), frame.open.style());
+    style.marker = true;
+    for range in subtract(whole, &frame.content) {
+        let range = trim_newlines(text, range);
+        if range.start < range.end {
+            raw.push((range, style));
+        }
+    }
+}
+
+/// The parts of `whole` that no range in `cut` covers.
+fn subtract(whole: Range<usize>, cut: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut pieces = vec![whole];
+    for cut in cut {
+        let mut next = Vec::with_capacity(pieces.len() + 1);
+        for piece in pieces {
+            if cut.end <= piece.start || cut.start >= piece.end {
+                next.push(piece);
+                continue;
+            }
+            if piece.start < cut.start {
+                next.push(piece.start..cut.start);
+            }
+            if cut.end < piece.end {
+                next.push(cut.end..piece.end);
+            }
+        }
+        pieces = next;
+    }
+    pieces
+}
+
+/// `range` without line breaks at either end: a construct's range can start on
+/// the break before its content, as a setext heading's does (`para\n---` is one
+/// heading over both lines).
+fn trim_newlines(text: &str, range: Range<usize>) -> Range<usize> {
+    let Some(slice) = text.get(range.clone()) else {
+        return range;
+    };
+    let start = range.start + slice.len() - slice.trim_start_matches(['\r', '\n']).len();
+    let end = range.end - (slice.len() - slice.trim_end_matches(['\r', '\n']).len());
+    start..end.max(start)
+}
+
+/// Records an inline code event split into its backtick delimiters and its
+/// content. The content keeps `inline_code`; the markers carry it too so the
+/// whole run stays in the code font and background.
+fn push_code(
+    text: &str,
+    raw: &mut Vec<(Range<usize>, Style)>,
+    range: Range<usize>,
+    mut style: Style,
+) {
+    let content = code_content(text, &range);
+    style.inline_code = true;
+    let mut marker = style;
+    marker.marker = true;
+    if range.start < content.start {
+        raw.push((range.start..content.start, marker));
+    }
+    if content.start < content.end {
+        raw.push((content.clone(), style));
+    }
+    if content.end < range.end {
+        raw.push((content.end..range.end, marker));
+    }
+}
+
+/// The content of an inline code event: its range minus the backtick runs at
+/// both ends. A backtick inside the content (double backticks around one)
+/// stays, because only the ends are stripped.
+fn code_content(text: &str, range: &Range<usize>) -> Range<usize> {
+    let bytes = text.as_bytes();
+    let mut start = range.start;
+    while start < range.end && bytes.get(start) == Some(&b'`') {
+        start += 1;
+    }
+    let mut end = range.end;
+    while end > start && bytes.get(end - 1) == Some(&b'`') {
+        end -= 1;
+    }
+    start..end
 }
 
 /// Records `range` with `style`, trimmed of trailing whitespace: the offset
@@ -356,37 +505,134 @@ mod tests {
     }
 
     #[test]
-    fn heading_covers_the_marker_line() {
+    fn heading_marks_the_prefix_and_styles_the_text() {
         assert_spans(
-            "# Title\n\nbody",
-            &[styled(0..7, |style| style.heading = Some(1))],
+            "# Title",
+            &[
+                styled(0..2, |style| {
+                    style.heading = Some(1);
+                    style.marker = true;
+                }),
+                styled(2..7, |style| style.heading = Some(1)),
+            ],
         );
     }
 
     #[test]
-    fn strong_covers_its_content() {
-        assert_spans("**bold**", &[styled(2..6, |style| style.strong = true)]);
+    fn strong_marks_its_delimiters() {
+        assert_spans(
+            "**bold**",
+            &[
+                styled(0..2, |style| {
+                    style.strong = true;
+                    style.marker = true;
+                }),
+                styled(2..6, |style| style.strong = true),
+                styled(6..8, |style| {
+                    style.strong = true;
+                    style.marker = true;
+                }),
+            ],
+        );
     }
 
     #[test]
-    fn emphasis_covers_its_content() {
-        assert_spans("*em*", &[styled(1..3, |style| style.emphasis = true)]);
+    fn emphasis_marks_its_delimiters() {
+        assert_spans(
+            "*em*",
+            &[
+                styled(0..1, |style| {
+                    style.emphasis = true;
+                    style.marker = true;
+                }),
+                styled(1..3, |style| style.emphasis = true),
+                styled(3..4, |style| {
+                    style.emphasis = true;
+                    style.marker = true;
+                }),
+            ],
+        );
     }
 
     #[test]
     fn nested_strong_and_emphasis_add_up() {
         assert_spans(
-            "**_both_**",
-            &[styled(3..7, |style| {
-                style.strong = true;
-                style.emphasis = true;
-            })],
+            "**bold _and italic_**",
+            &[
+                styled(0..2, |style| {
+                    style.strong = true;
+                    style.marker = true;
+                }),
+                styled(2..7, |style| style.strong = true),
+                styled(7..8, |style| {
+                    style.strong = true;
+                    style.emphasis = true;
+                    style.marker = true;
+                }),
+                styled(8..18, |style| {
+                    style.strong = true;
+                    style.emphasis = true;
+                }),
+                styled(18..19, |style| {
+                    style.strong = true;
+                    style.emphasis = true;
+                    style.marker = true;
+                }),
+                styled(19..21, |style| {
+                    style.strong = true;
+                    style.marker = true;
+                }),
+            ],
         );
     }
 
     #[test]
-    fn inline_code_includes_the_backticks() {
-        assert_spans("`code`", &[styled(0..6, |style| style.inline_code = true)]);
+    fn adjacent_nested_delimiters_do_not_overlap() {
+        assert_spans(
+            "**_both_**",
+            &[
+                styled(0..2, |style| {
+                    style.strong = true;
+                    style.marker = true;
+                }),
+                styled(2..3, |style| {
+                    style.strong = true;
+                    style.emphasis = true;
+                    style.marker = true;
+                }),
+                styled(3..7, |style| {
+                    style.strong = true;
+                    style.emphasis = true;
+                }),
+                styled(7..8, |style| {
+                    style.strong = true;
+                    style.emphasis = true;
+                    style.marker = true;
+                }),
+                styled(8..10, |style| {
+                    style.strong = true;
+                    style.marker = true;
+                }),
+            ],
+        );
+    }
+
+    #[test]
+    fn inline_code_marks_the_backticks() {
+        assert_spans(
+            "`code`",
+            &[
+                styled(0..1, |style| {
+                    style.inline_code = true;
+                    style.marker = true;
+                }),
+                styled(1..5, |style| style.inline_code = true),
+                styled(5..6, |style| {
+                    style.inline_code = true;
+                    style.marker = true;
+                }),
+            ],
+        );
     }
 
     #[test]
@@ -408,16 +654,64 @@ mod tests {
     #[test]
     fn link_styles_the_text_not_the_destination() {
         assert_spans(
-            "[link](https://example.com)",
-            &[styled(1..5, |style| style.link = true)],
+            "[text](url)",
+            &[
+                styled(0..1, |style| {
+                    style.link = true;
+                    style.marker = true;
+                }),
+                styled(1..5, |style| style.link = true),
+                styled(5..11, |style| {
+                    style.link = true;
+                    style.marker = true;
+                }),
+            ],
         );
     }
 
     #[test]
-    fn strikethrough_covers_its_content() {
+    fn strikethrough_marks_its_delimiters() {
         assert_spans(
-            "~~strike~~",
-            &[styled(2..8, |style| style.strikethrough = true)],
+            "~~gone~~",
+            &[
+                styled(0..2, |style| {
+                    style.strikethrough = true;
+                    style.marker = true;
+                }),
+                styled(2..6, |style| style.strikethrough = true),
+                styled(6..8, |style| {
+                    style.strikethrough = true;
+                    style.marker = true;
+                }),
+            ],
+        );
+    }
+
+    #[test]
+    fn multibyte_markers_stay_on_char_boundaries() {
+        // 中文 **加粗** 与 `代码`
+        assert_spans(
+            "中文 **加粗** 与 `代码`",
+            &[
+                styled(7..9, |style| {
+                    style.strong = true;
+                    style.marker = true;
+                }),
+                styled(9..15, |style| style.strong = true),
+                styled(15..17, |style| {
+                    style.strong = true;
+                    style.marker = true;
+                }),
+                styled(22..23, |style| {
+                    style.inline_code = true;
+                    style.marker = true;
+                }),
+                styled(23..29, |style| style.inline_code = true),
+                styled(29..30, |style| {
+                    style.inline_code = true;
+                    style.marker = true;
+                }),
+            ],
         );
     }
 
@@ -479,7 +773,13 @@ mod tests {
     fn setext_heading_is_not_a_thematic_break() {
         assert_spans(
             "para\n---",
-            &[styled(0..8, |style| style.heading = Some(2))],
+            &[
+                styled(0..4, |style| style.heading = Some(2)),
+                styled(5..8, |style| {
+                    style.heading = Some(2);
+                    style.marker = true;
+                }),
+            ],
         );
     }
 
