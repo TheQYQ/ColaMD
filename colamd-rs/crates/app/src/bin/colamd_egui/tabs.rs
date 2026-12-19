@@ -8,6 +8,7 @@ use std::{
 };
 
 use colamd_document::outline::{Heading, outline};
+use colamd_fs::FileWatcher;
 use encoding_rs::Encoding;
 
 /// One open document.
@@ -21,6 +22,8 @@ pub struct Tab {
     dirty: bool,
     encoding: &'static Encoding,
     had_bom: bool,
+    /// Reports the file changing under us, when it exists on disk.
+    watcher: Option<FileWatcher>,
     /// What the shell shows about the text; refreshed by [`Tab::edited`].
     pub outline: Vec<Heading>,
     pub lines: usize,
@@ -37,6 +40,7 @@ impl Tab {
             dirty: false,
             encoding: encoding_rs::UTF_8,
             had_bom: false,
+            watcher: None,
             outline: Vec::new(),
             lines: 0,
             words: 0,
@@ -54,11 +58,13 @@ impl Tab {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "binary"));
         }
         let name = file_name(&path);
+        let watcher = FileWatcher::new(&path).ok();
         let mut tab = Self {
             path: Some(path),
             name,
             encoding: file.encoding,
             had_bom: file.had_bom,
+            watcher,
             text: file.text,
             ..Self::new(id)
         };
@@ -100,7 +106,24 @@ impl Tab {
         self.name = file_name(&path);
         self.path = Some(path);
         self.dirty = false;
+        // Writing is itself a change event; watch the new file from now on.
+        self.rearm();
         Ok(())
+    }
+
+    /// Whether the file changed on disk since the last check.
+    pub fn externally_modified(&mut self) -> bool {
+        self.watcher
+            .as_mut()
+            .is_some_and(|watcher| watcher.check_modified())
+    }
+
+    /// Starts watching the file afresh, dropping any pending events.
+    pub fn rearm(&mut self) {
+        self.watcher = self
+            .path
+            .as_deref()
+            .and_then(|path| FileWatcher::new(path).ok());
     }
 
     /// Marks the text as not needing a save, for "don't save".

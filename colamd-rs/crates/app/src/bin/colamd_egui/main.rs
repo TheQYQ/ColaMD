@@ -151,6 +151,8 @@ struct Shell {
     prompt: Option<Pending>,
     /// A failed file operation: the path and the error.
     error: Option<(PathBuf, String)>,
+    /// A file changed on disk while its tab had unsaved edits.
+    conflict: Option<PathBuf>,
     about: bool,
     /// Whether the settings dialog is open.
     settings: bool,
@@ -190,6 +192,7 @@ impl Shell {
             jump: None,
             prompt: None,
             error: None,
+            conflict: None,
             about: false,
             settings: false,
             titled: None,
@@ -363,6 +366,38 @@ impl Shell {
         recent.insert(0, text);
         recent.truncate(10);
         self.persist();
+    }
+
+    /// Takes in files that changed on disk: a tab without edits reloads, a
+    /// tab with edits asks first.
+    fn check_external_change(&mut self, ctx: &egui::Context) {
+        for index in 0..self.tabs.len() {
+            if !self.tabs[index].externally_modified() {
+                continue;
+            }
+            if self.tabs[index].is_dirty() {
+                self.conflict = self.tabs[index].path.clone();
+            } else {
+                self.reload(index, ctx);
+            }
+            return;
+        }
+    }
+
+    /// Reads a tab's file again, replacing its text.
+    fn reload(&mut self, index: usize, ctx: &egui::Context) {
+        let Some(path) = self.tabs[index].path.clone() else {
+            return;
+        };
+        let id = self.tabs[index].id;
+        match Tab::open(id, path.clone()) {
+            Ok(tab) => {
+                self.tabs[index] = tab;
+                // The old cursor pointed into text that no longer exists.
+                TextEditState::default().store(ctx, editor::edit_id(id));
+            }
+            Err(error) => self.error = Some((path, error.to_string())),
+        }
     }
 
     fn activate(&mut self, index: usize) {
@@ -1472,6 +1507,38 @@ impl Shell {
             }
         }
 
+        if let Some(path) = self.conflict.clone() {
+            let mut open = true;
+            let (mut reload, mut keep) = (false, false);
+            dialog(s.conflict_title).open(&mut open).show(ctx, |ui| {
+                ui.label(path.to_string_lossy().into_owned());
+                ui.label(s.conflict_body);
+                button_row(ui, tokens, |ui| {
+                    if style::primary_button(ui, tokens, s.reload, egui::Vec2::ZERO).clicked() {
+                        reload = true;
+                    }
+                    if ui.button(s.keep_mine).clicked() {
+                        keep = true;
+                    }
+                });
+            });
+            if reload || keep || !open {
+                self.conflict = None;
+                if let Some(index) = self
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.path.as_deref() == Some(path.as_path()))
+                {
+                    if reload {
+                        self.reload(index, ctx);
+                    } else {
+                        // Keep the edits; watch for the next change.
+                        self.tabs[index].rearm();
+                    }
+                }
+            }
+        }
+
         if self.about {
             let (mut open, mut close) = (true, false);
             dialog(s.about_title).open(&mut open).show(ctx, |ui| {
@@ -1531,6 +1598,7 @@ impl eframe::App for Shell {
         if self.prompt.is_some() && self.prompted().is_none() {
             self.resolve_prompt(ctx);
         }
+        self.check_external_change(ctx);
         self.shortcuts(ctx);
         if self.focus && ctx.input(|input| input.focused) {
             if let Some(tab) = self.active_tab() {
