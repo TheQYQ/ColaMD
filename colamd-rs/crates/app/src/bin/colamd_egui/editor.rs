@@ -25,7 +25,7 @@ mod tests {
         let text = "# 标题 Heading\n\n中文 **加粗** 与 `代码`、[链接](https://example.com)。\n\n\
                     > 引用\n\n```rust\nfn main() {}\n```\n\n- 列表一\n- 列表二\n";
         let spans = markdown::spans(text);
-        let job = layout::job(text, &spans, &Tokens::light(), 16.0, 640.0);
+        let job = layout::job_revealing(text, &spans, &Tokens::light(), 16.0, 640.0, &(0..0));
         assert_eq!(job.text, text);
         let mut at = 0;
         for section in &job.sections {

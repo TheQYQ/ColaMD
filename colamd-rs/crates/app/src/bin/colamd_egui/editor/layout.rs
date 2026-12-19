@@ -3,6 +3,8 @@
 //! Every byte of the text ends up in exactly one section, so the cursor
 //! positions egui computes on the galley line up with the source string.
 
+use std::ops::Range;
+
 use colamd_theme::Tokens;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{Color32, FontFamily, FontId, Stroke};
@@ -11,8 +13,17 @@ use super::markdown::{Span, Style};
 use crate::fonts::BOLD;
 use crate::style;
 
-/// Lays `text` out with `spans` applied, wrapping at `width`.
-pub fn job(text: &str, spans: &[Span], tokens: &Tokens, font_size: f32, width: f32) -> LayoutJob {
+/// Lays `text` out with `spans` applied, wrapping at `width`. The delimiters
+/// overlapping `reveal` stay visible: the line the caret is on shows its
+/// Markdown source, the way Typora does.
+pub fn job_revealing(
+    text: &str,
+    spans: &[Span],
+    tokens: &Tokens,
+    font_size: f32,
+    width: f32,
+    reveal: &Range<usize>,
+) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
 
@@ -39,10 +50,14 @@ pub fn job(text: &str, spans: &[Span], tokens: &Tokens, font_size: f32, width: f
         while covering < spans.len() && spans[covering].range.end <= start {
             covering += 1;
         }
-        let style = spans
-            .get(covering)
-            .filter(|span| span.range.start <= start)
-            .map_or_else(Style::default, |span| span.style);
+        let span = spans.get(covering).filter(|span| span.range.start <= start);
+        let mut style = span.map_or_else(Style::default, |span| span.style);
+        // A marker on the caret's line is source to be edited, not chrome.
+        let revealed =
+            span.is_some_and(|span| span.range.start < reveal.end && reveal.start < span.range.end);
+        if revealed {
+            style.marker = false;
+        }
         job.append(
             &text[start..end],
             0.0,
@@ -141,6 +156,11 @@ mod tests {
     use eframe::egui::Color32;
 
     use super::*;
+
+    /// Shorthand for tests that are not about the caret's line.
+    fn job(text: &str, spans: &[Span], tokens: &Tokens, font_size: f32, width: f32) -> LayoutJob {
+        job_revealing(text, spans, tokens, font_size, width, &(0..0))
+    }
 
     fn tokens() -> Tokens {
         Tokens::light()
@@ -443,5 +463,23 @@ mod tests {
             delimiter.line_height,
             Some(theme.typography.body * theme.typography.line_height_body)
         );
+    }
+
+    #[test]
+    fn a_revealed_marker_keeps_its_text() {
+        let theme = tokens();
+        let spans = [span(
+            0..2,
+            Style {
+                marker: true,
+                ..Style::default()
+            },
+        )];
+        let hidden = sections(&job("**a", &spans, &theme, 16.0, 300.0));
+        assert_eq!(hidden[0].1.font_id.size, 1.0);
+        let shown = sections(&job_revealing("**a", &spans, &theme, 16.0, 300.0, &(0..3)));
+        assert_eq!(shown[0].0, "**");
+        assert_eq!(shown[0].1.font_id.size, 16.0);
+        assert_ne!(shown[0].1.color, Color32::TRANSPARENT);
     }
 }

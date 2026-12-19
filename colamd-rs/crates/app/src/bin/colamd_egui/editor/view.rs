@@ -4,6 +4,7 @@
 //! `TextEdit`; this module configures it (fonts, tokens, per-tab scroll and
 //! focus) and feeds it the token layout.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use colamd_theme::Tokens;
@@ -64,6 +65,10 @@ fn text_view(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: 
             .set_char_range(Some(CCursorRange::one(CCursor::new(index))));
         state.store(ui.ctx(), id);
     }
+    // The caret's line keeps its Markdown source visible.
+    let reveal = TextEditState::load(ui.ctx(), id)
+        .and_then(|state| state.cursor.char_range())
+        .map_or(0..0, |range| line_at(&tab.text, range.primary.index));
 
     // Block chrome is painted behind the text, so it must be laid out before
     // the TextEdit draws. The TextEdit lays the same text out again (egui
@@ -71,7 +76,8 @@ fn text_view(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: 
     let width = ui.available_width();
     let origin = ui.cursor().min;
     let spans = markdown::spans(&tab.text);
-    let job: LayoutJob = layout::job(&tab.text, &spans, tokens, font_size, width);
+    let job: LayoutJob =
+        layout::job_revealing(&tab.text, &spans, tokens, font_size, width, &reveal);
     let galley = ui.fonts(|fonts| fonts.layout_job(job));
     decorations::paint(
         ui,
@@ -82,7 +88,7 @@ fn text_view(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: 
 
     let mut layouter = move |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
         let spans = markdown::spans(text);
-        let job: LayoutJob = layout::job(text, &spans, tokens, font_size, width);
+        let job: LayoutJob = layout::job_revealing(text, &spans, tokens, font_size, width, &reveal);
         ui.fonts(|fonts| fonts.layout_job(job))
     };
     let text = &mut tab.text;
@@ -115,4 +121,33 @@ fn line_start(text: &str, line: usize) -> usize {
         .take(line)
         .map(|piece| piece.chars().count())
         .sum()
+}
+
+/// Byte range of the line holding the character at `index`.
+fn line_at(text: &str, index: usize) -> Range<usize> {
+    let byte = text
+        .char_indices()
+        .nth(index)
+        .map_or(text.len(), |(byte, _)| byte);
+    let start = text[..byte].rfind('\n').map_or(0, |line| line + 1);
+    let end = text[byte..]
+        .find('\n')
+        .map_or(text.len(), |line| byte + line);
+    start..end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::line_at;
+
+    #[test]
+    fn line_at_holds_the_whole_line_of_a_character() {
+        let text = "ab\ncde\n中f";
+        assert_eq!(line_at(text, 0), 0..2);
+        assert_eq!(line_at(text, 2), 0..2);
+        assert_eq!(line_at(text, 4), 3..6);
+        // Character offsets, not bytes: 中 starts at byte 7.
+        assert_eq!(line_at(text, 7), 7..11);
+        assert_eq!(line_at(text, 9), 7..11);
+    }
 }
