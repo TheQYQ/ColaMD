@@ -27,7 +27,10 @@ use std::{
     sync::Arc,
 };
 
-use colamd_document::outline::Heading;
+use colamd_document::{
+    history::{HistoryEntry, VersionHistory},
+    outline::Heading,
+};
 use colamd_theme::Tokens;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::widgets::text_edit::TextEditState;
@@ -260,6 +263,12 @@ struct Shell {
     palette: Palette,
     /// Whether the page shows the Markdown source instead of the styled text.
     source: bool,
+    /// Saved versions of files, on disk.
+    history: VersionHistory,
+    /// The active document's versions, newest first.
+    versions: Vec<HistoryEntry>,
+    /// Whether the version history window is open.
+    versions_open: bool,
 }
 
 impl Shell {
@@ -296,6 +305,9 @@ impl Shell {
             find: Find::default(),
             palette: Palette::default(),
             source: false,
+            history: VersionHistory::new(&history_root()),
+            versions: Vec::new(),
+            versions_open: false,
         };
         shell.open_arguments();
         shell
@@ -551,6 +563,8 @@ impl Shell {
             self.error = Some((path, error.to_string()));
             return;
         }
+        // Every save leaves a version behind, so the history can go back.
+        let _ = self.history.record(&path, &tab.text, None);
         self.remember(path);
         // A new file may have appeared in the listed folder.
         self.refresh_tree();
@@ -926,6 +940,12 @@ impl Shell {
             .clicked()
         {
             self.export_html();
+        }
+        if ui
+            .add_enabled(active, menu_item(s.version_history, ""))
+            .clicked()
+        {
+            self.open_versions();
         }
         if ui
             .add_enabled(tabs, menu_item(s.item_close_tab, "Ctrl+W"))
@@ -1641,6 +1661,80 @@ impl Shell {
 
     // ── Dialogs ───────────────────────────────────────────────────────
 
+    /// The active document's saved versions, with a way back.
+    fn versions(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        if !self.versions_open {
+            return;
+        }
+        let s = strings(self.lang);
+        let mut open = true;
+        let mut restore = None;
+        egui::Window::new(s.version_history)
+            .order(egui::Order::Foreground)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_min_width(tokens.layout.sidebar_width);
+                ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
+                if self.versions.is_empty() {
+                    ui.label(s.no_history);
+                }
+                let time_width = tokens.layout.sidebar_width - tokens.control.space_xl;
+                for entry in &self.versions {
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [time_width, tokens.control.menu_item_height],
+                            egui::Label::new(time_ago(entry.timestamp, self.lang)),
+                        );
+                        ui.label(size(entry.bytes));
+                        if ui.button(s.restore).clicked() {
+                            restore = Some(entry.id.clone());
+                        }
+                    });
+                }
+            });
+        self.versions_open = open;
+        if let Some(id) = restore {
+            self.restore_version(&id, ctx);
+        }
+    }
+
+    /// Loads the active document's versions and opens the window on them.
+    fn open_versions(&mut self) {
+        self.versions = self
+            .active
+            .and_then(|index| self.tabs.get(index))
+            .and_then(|tab| tab.path.clone())
+            .map(|path| self.history.list(&path))
+            .unwrap_or_default();
+        self.versions_open = true;
+    }
+
+    /// Puts a saved version back into the active tab, keeping the text it
+    /// replaces as a version of its own.
+    fn restore_version(&mut self, id: &str, ctx: &egui::Context) {
+        let Some(index) = self.active else {
+            return;
+        };
+        let Some(path) = self.tabs[index].path.clone() else {
+            return;
+        };
+        let Ok(text) = self.history.read(&path, id) else {
+            return;
+        };
+        let _ = self.history.record(&path, &self.tabs[index].text, None);
+        let tab = &mut self.tabs[index];
+        tab.text = text;
+        tab.edited();
+        tab.refresh();
+        // The old cursor points into text that no longer exists.
+        TextEditState::default().store(ctx, editor::edit_id(tab.id));
+        self.versions = self.history.list(&path);
+        self.focus = true;
+    }
+
     fn dialogs(&mut self, ctx: &egui::Context, tokens: &Tokens) {
         let s = strings(self.lang);
         // Kept above menus and popups.
@@ -1782,6 +1876,7 @@ impl Shell {
             }
             self.settings = open && !close;
         }
+        self.versions(ctx, tokens);
     }
     // ── Command palette ───────────────────────────────────────────────
 
@@ -1966,6 +2061,45 @@ fn button_row(ui: &mut Ui, tokens: &Tokens, buttons: impl FnOnce(&mut Ui)) {
 fn toggle_fullscreen(ctx: &egui::Context) {
     let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
     ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!fullscreen));
+}
+
+/// Root of the per-document version history, next to the preferences.
+fn history_root() -> PathBuf {
+    colamd_config::config_path()
+        .and_then(|path| path.parent().map(|dir| dir.join("history")))
+        .unwrap_or_else(|| PathBuf::from("history"))
+}
+
+/// A millisecond timestamp as a relative age.
+fn time_ago(ms: u64, lang: Lang) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let seconds = now.saturating_sub(ms) / 1000;
+    match lang {
+        Lang::Zh => match seconds {
+            0..60 => "刚刚".to_string(),
+            60..3600 => format!("{} 分钟前", seconds / 60),
+            3600..86400 => format!("{} 小时前", seconds / 3600),
+            _ => format!("{} 天前", seconds / 86400),
+        },
+        Lang::En => match seconds {
+            0..60 => "just now".to_string(),
+            60..3600 => format!("{} min ago", seconds / 60),
+            3600..86400 => format!("{} h ago", seconds / 3600),
+            _ => format!("{} d ago", seconds / 86400),
+        },
+    }
+}
+
+/// A byte count as `512 B` or `1.2 KB`.
+fn size(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else {
+        format!("{:.1} KB", bytes as f32 / 1024.0)
+    }
 }
 
 /// The active editor's selection in chars, or an empty one at the start.

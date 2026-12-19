@@ -93,7 +93,7 @@ impl Tab {
     }
 
     /// Recomputes what the shell shows about the text.
-    fn refresh(&mut self) {
+    pub fn refresh(&mut self) {
         self.outline = outline(&self.text);
         self.lines = self.text.lines().count();
         self.words = count_words(&self.text);
