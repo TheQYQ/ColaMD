@@ -15,8 +15,9 @@ pub fn color(c: Rgba8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
 
-/// The one action a dialog or page is about. Ink rather than accent keeps red
-/// for state markers instead of turning every primary action into a brand wall.
+/// The one action a dialog or page is about. It carries the brand accent, so
+/// the app's colour is where the user acts, not only where something is
+/// selected; the darker `error` keeps the alert meaning to itself.
 pub fn primary_button(
     ui: &mut Ui,
     tokens: &Tokens,
@@ -28,14 +29,66 @@ pub fn primary_button(
     let plain = ui.visuals().clone();
     let widgets = &mut ui.visuals_mut().widgets;
     for (state, fill) in [
-        (&mut widgets.inactive, c.text),
-        (&mut widgets.hovered, c.text_secondary),
-        (&mut widgets.active, c.text_tertiary),
+        (&mut widgets.inactive, c.accent_fill),
+        (&mut widgets.hovered, c.accent_fill_hover),
+        (&mut widgets.active, c.accent_fill_active),
     ] {
         state.weak_bg_fill = color(fill);
         state.bg_fill = color(fill);
         state.bg_stroke = Stroke::NONE;
-        state.fg_stroke = Stroke::new(1.0_f32, color(c.bg));
+        state.fg_stroke = Stroke::new(1.0_f32, color(c.on_accent));
+    }
+    let response = ui.add(egui::Button::new(text).min_size(min_size));
+    *ui.visuals_mut() = plain;
+    response
+}
+
+/// A button that only answers with its label: the way out of a dialog, and
+/// the other half of a pair that has one primary action.
+pub fn ghost_button(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    text: impl Into<WidgetText>,
+    min_size: egui::Vec2,
+) -> Response {
+    let c = &tokens.colors;
+    let plain = ui.visuals().clone();
+    let widgets = &mut ui.visuals_mut().widgets;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        state.weak_bg_fill = Color32::TRANSPARENT;
+        state.bg_fill = Color32::TRANSPARENT;
+        state.bg_stroke = Stroke::NONE;
+        state.fg_stroke = Stroke::new(1.0_f32, color(c.text));
+    }
+    let response = ui.add(egui::Button::new(text).min_size(min_size));
+    *ui.visuals_mut() = plain;
+    response
+}
+
+/// A button beside the primary one: a filled well with an outline, so it
+/// reads as an action without competing for the eye.
+pub fn secondary_button(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    text: impl Into<WidgetText>,
+    min_size: egui::Vec2,
+) -> Response {
+    let c = &tokens.colors;
+    let plain = ui.visuals().clone();
+    let widgets = &mut ui.visuals_mut().widgets;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        state.weak_bg_fill = color(c.surface_alt);
+        state.bg_fill = color(c.surface_alt);
+        state.bg_stroke = Stroke::new(1.0_f32, color(c.border_strong));
+        state.fg_stroke = Stroke::new(1.0_f32, color(c.text));
     }
     let response = ui.add(egui::Button::new(text).min_size(min_size));
     *ui.visuals_mut() = plain;
@@ -130,12 +183,14 @@ pub fn style(tokens: &Tokens) -> Style {
     v.selection.stroke = Stroke::NONE;
     v.window_shadow = shadow(tokens);
     v.popup_shadow = shadow(tokens);
-    v.text_cursor.stroke = Stroke::new(k.caret_width, color(c.accent));
+    v.text_cursor.stroke = Stroke::new(k.caret_width, color(c.text));
 
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = color(c.surface);
     w.noninteractive.weak_bg_fill = color(c.surface);
-    w.noninteractive.bg_stroke = border();
+    // egui draws the seam between two panels with this stroke, so it is the
+    // hairline that separates the chrome from the canvas.
+    w.noninteractive.bg_stroke = Stroke::new(k.border_width, color(c.divider));
     w.noninteractive.fg_stroke = Stroke::new(1.0_f32, color(c.text));
     w.noninteractive.rounding = control_rounding;
     w.inactive.bg_fill = color(c.surface_alt);
