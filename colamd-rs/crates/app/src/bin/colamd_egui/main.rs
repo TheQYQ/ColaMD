@@ -45,6 +45,9 @@ use tabs::{Tab, TreeEntry};
 /// The close glyph of a tab.
 const CLOSE: &str = "\u{00D7}";
 
+/// Hits the folder-wide search stops at.
+const SEARCH_HITS: usize = 200;
+
 /// Spaces one indent step adds; two matches a Markdown list's `- ` marker.
 const INDENT: usize = 2;
 
@@ -127,6 +130,7 @@ enum Command {
     ExportHtml,
     Find,
     Replace,
+    SearchFolder,
     SourceMode,
     ToggleSidebar,
     Settings,
@@ -142,7 +146,7 @@ enum Command {
 
 impl Command {
     /// Every command, in palette order.
-    const ALL: [Command; 19] = [
+    const ALL: [Command; 20] = [
         Command::New,
         Command::Open,
         Command::OpenFolder,
@@ -151,6 +155,7 @@ impl Command {
         Command::ExportHtml,
         Command::Find,
         Command::Replace,
+        Command::SearchFolder,
         Command::SourceMode,
         Command::ToggleSidebar,
         Command::Settings,
@@ -176,6 +181,7 @@ impl Command {
             Command::ExportHtml => s.item_export_html,
             Command::Find => s.item_find,
             Command::Replace => s.item_replace,
+            Command::SearchFolder => s.item_search_folder,
             Command::SourceMode => s.item_source_mode,
             Command::ToggleSidebar => s.item_toggle_sidebar,
             Command::Settings => s.settings,
@@ -213,6 +219,17 @@ struct Palette {
     query: String,
     /// Index into the filtered list.
     selected: usize,
+    /// Asks for the keyboard focus after opening.
+    focus: bool,
+}
+
+/// Search across every text file of the open folder.
+#[derive(Default)]
+struct FolderSearch {
+    open: bool,
+    query: String,
+    /// Path, 0-based line and the line's text for each hit.
+    hits: Vec<(PathBuf, usize, String)>,
     /// Asks for the keyboard focus after opening.
     focus: bool,
 }
@@ -259,6 +276,8 @@ struct Shell {
     images: editor::images::Images,
     /// The find bar.
     find: Find,
+    /// The folder-wide search window.
+    search: FolderSearch,
     /// The command palette.
     palette: Palette,
     /// Whether the page shows the Markdown source instead of the styled text.
@@ -303,6 +322,7 @@ impl Shell {
             titled: None,
             images: editor::images::Images::default(),
             find: Find::default(),
+            search: FolderSearch::default(),
             palette: Palette::default(),
             source: false,
             history: VersionHistory::new(&history_root()),
@@ -711,6 +731,7 @@ impl Shell {
             zoom_in,
             zoom_out,
             zoom_reset,
+            search,
             find,
             source,
             replace,
@@ -730,6 +751,7 @@ impl Shell {
                 input.consume_key(cmd, Key::Equals) || input.consume_key(cmd, Key::Plus),
                 input.consume_key(cmd, Key::Minus),
                 input.consume_key(cmd, Key::Num0),
+                input.consume_key(cmd | Modifiers::SHIFT, Key::F),
                 input.consume_key(cmd, Key::F),
                 input.consume_key(cmd, Key::Slash),
                 input.consume_key(cmd, Key::H),
@@ -773,6 +795,9 @@ impl Shell {
         }
         if find {
             self.open_find();
+        }
+        if search {
+            self.open_search();
         }
         if source {
             self.source = !self.source;
@@ -858,6 +883,106 @@ impl Shell {
     fn open_replace(&mut self) {
         self.open_find();
         self.find.replacing = true;
+    }
+
+    /// Opens the folder-wide search window.
+    fn open_search(&mut self) {
+        self.search.open = true;
+        self.search.focus = true;
+    }
+
+    /// Fills the search window with every hit of the query in the folder.
+    fn run_search(&mut self) {
+        self.search.hits.clear();
+        let Some(folder) = self.folder.clone() else {
+            return;
+        };
+        let query = self.search.query.to_lowercase();
+        if query.is_empty() {
+            return;
+        }
+        for path in files_under(&folder) {
+            let text_file = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| matches!(extension, "md" | "markdown" | "txt"));
+            if !text_file {
+                continue;
+            }
+            let Ok(file) = colamd_fs::read_text_file(&path) else {
+                continue;
+            };
+            for (number, line) in file.text.lines().enumerate() {
+                if line.to_lowercase().contains(&query) {
+                    self.search
+                        .hits
+                        .push((path.clone(), number, line.trim().to_owned()));
+                    if self.search.hits.len() >= SEARCH_HITS {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The folder-wide search window: query, then the hits.
+    fn folder_search(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        if !self.search.open {
+            return;
+        }
+        let s = strings(self.lang);
+        let mut open = true;
+        let (mut run, mut opened) = (false, None);
+        egui::Window::new(s.item_search_folder)
+            .order(egui::Order::Foreground)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_min_width(tokens.layout.sidebar_width * 2.0);
+                ui.horizontal(|ui| {
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut self.search.query)
+                            .hint_text(s.search_placeholder),
+                    );
+                    if self.search.focus {
+                        field.request_focus();
+                        self.search.focus = false;
+                    }
+                    if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                        run = true;
+                    }
+                    if ui.button(s.item_find).clicked() {
+                        run = true;
+                    }
+                });
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(tokens.layout.sidebar_width * 2.0)
+                    .show(ui, |ui| {
+                        if self.search.hits.is_empty() {
+                            ui.label(s.no_results);
+                        }
+                        for (path, line, text) in &self.search.hits {
+                            let name = path.file_name().map_or_else(String::new, |name| {
+                                name.to_string_lossy().into_owned()
+                            });
+                            let label = format!("{}:{}  {text}", name, line + 1);
+                            if ui.selectable_label(false, label).clicked() {
+                                opened = Some((path.clone(), *line));
+                            }
+                        }
+                    });
+            });
+        self.search.open = open;
+        if run {
+            self.run_search();
+        }
+        if let Some((path, line)) = opened {
+            self.open_file(path);
+            self.jump = Some(editor::Jump::Line(line));
+        }
     }
 
     fn close_find(&mut self, ctx: &egui::Context) {
@@ -1053,6 +1178,15 @@ impl Shell {
             .clicked()
         {
             self.open_replace();
+        }
+        if ui
+            .add_enabled(
+                self.folder.is_some(),
+                menu_item(s.item_search_folder, "Ctrl+Shift+F"),
+            )
+            .clicked()
+        {
+            self.open_search();
         }
     }
 
@@ -1877,6 +2011,7 @@ impl Shell {
             self.settings = open && !close;
         }
         self.versions(ctx, tokens);
+        self.folder_search(ctx, tokens);
     }
     // ── Command palette ───────────────────────────────────────────────
 
@@ -1970,6 +2105,7 @@ impl Shell {
             Command::ExportHtml => self.export_html(),
             Command::Find => self.open_find(),
             Command::Replace => self.open_replace(),
+            Command::SearchFolder => self.open_search(),
             Command::SourceMode => self.source = !self.source,
             Command::ToggleSidebar => self.set_sidebar(!self.sidebar_visible),
             Command::Settings => self.settings = true,
@@ -2068,6 +2204,29 @@ fn history_root() -> PathBuf {
     colamd_config::config_path()
         .and_then(|path| path.parent().map(|dir| dir.join("history")))
         .unwrap_or_else(|| PathBuf::from("history"))
+}
+
+/// Every file under `root`, skipping hidden entries, in path order.
+fn files_under(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => pending.push(entry.path()),
+                Ok(kind) if kind.is_file() => files.push(entry.path()),
+                _ => {}
+            }
+        }
+    }
+    files.sort();
+    files
 }
 
 /// A millisecond timestamp as a relative age.

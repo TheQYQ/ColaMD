@@ -60,6 +60,10 @@ pub struct Strings {
     pub item_replace: &'static str,
     /// Placeholder of the find bar's replacement field.
     pub replace_hint: &'static str,
+    /// Edit menu: search every file of the open folder.
+    pub item_search_folder: &'static str,
+    /// Shown in the search window when nothing matched.
+    pub no_results: &'static str,
 
     // ── Paragraph and Format menus ────────────────────────────────────
     pub menu_paragraph: &'static str,
@@ -267,6 +271,8 @@ pub static EN: Strings = Strings {
     find_hint: "Find…",
     item_replace: "Replace",
     replace_hint: "Replace with…",
+    item_search_folder: "Search in Folder",
+    no_results: "No results",
 
     menu_paragraph: "Paragraph",
     menu_format: "Format",
@@ -384,6 +390,8 @@ pub static ZH: Strings = Strings {
     find_hint: "查找…",
     item_replace: "替换",
     replace_hint: "替换为…",
+    item_search_folder: "在文件夹中搜索",
+    no_results: "没有匹配项",
 
     menu_paragraph: "段落",
     menu_format: "格式",
