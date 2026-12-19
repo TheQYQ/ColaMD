@@ -117,6 +117,7 @@ pub struct Strings {
     // ── Help menu ─────────────────────────────────────────────────────
     pub item_settings: &'static str,
     pub item_about: &'static str,
+    pub item_shortcuts: &'static str,
 
     // ── Sidebar ──────────────────────────────────────────────────────
     pub outline: &'static str,
@@ -325,6 +326,7 @@ pub static EN: Strings = Strings {
 
     item_settings: "Settings",
     item_about: "About ColaMD",
+    item_shortcuts: "Keyboard Shortcuts",
 
     outline: "Outline",
     no_folder_open: "No folder open",
@@ -449,6 +451,7 @@ pub static ZH: Strings = Strings {
 
     item_settings: "设置",
     item_about: "关于 ColaMD",
+    item_shortcuts: "快捷键",
 
     outline: "大纲",
     no_folder_open: "未打开文件夹",

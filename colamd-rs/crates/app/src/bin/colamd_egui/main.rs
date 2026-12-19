@@ -289,6 +289,8 @@ struct Shell {
     /// A file changed on disk while its tab had unsaved edits.
     conflict: Option<PathBuf>,
     about: bool,
+    /// Whether the shortcut sheet is open.
+    shortcuts_help: bool,
     /// Whether the settings dialog is open.
     settings: bool,
     /// Id of the tab named in the window title.
@@ -345,6 +347,7 @@ impl Shell {
             error: None,
             conflict: None,
             about: false,
+            shortcuts_help: false,
             settings: false,
             titled: None,
             images: editor::images::Images::default(),
@@ -1350,10 +1353,11 @@ impl Shell {
     }
 
     fn help_menu(&mut self, ui: &mut Ui) {
-        if ui
-            .add(menu_item(strings(self.lang).item_about, ""))
-            .clicked()
-        {
+        let s = strings(self.lang);
+        if ui.add(menu_item(s.item_shortcuts, "")).clicked() {
+            self.shortcuts_help = true;
+        }
+        if ui.add(menu_item(s.item_about, "")).clicked() {
             self.about = true;
         }
     }
@@ -2056,6 +2060,54 @@ impl Shell {
             self.about = open && !close;
         }
 
+        if self.shortcuts_help {
+            let (mut open, mut close) = (true, false);
+            dialog(s.item_shortcuts).open(&mut open).show(ctx, |ui| {
+                let left = [
+                    (s.menu_file, ""),
+                    (s.new_file, "Ctrl+N"),
+                    (s.open_file, "Ctrl+O"),
+                    (s.save, "Ctrl+S"),
+                    (s.item_save_as, "Ctrl+Shift+S"),
+                    (s.item_export_html, "Ctrl+Shift+E"),
+                    (s.item_close_tab, "Ctrl+W"),
+                    (s.settings, "Ctrl+,"),
+                    (s.menu_edit, ""),
+                    (s.item_find, "Ctrl+F"),
+                    (s.replace, "Ctrl+H"),
+                    (s.item_search_folder, "Ctrl+Shift+F"),
+                    (s.command_palette, "Ctrl+Shift+P"),
+                    (s.item_undo, "Ctrl+Z"),
+                    (s.item_redo, "Ctrl+Y"),
+                ];
+                let right = [
+                    (s.menu_paragraph, ""),
+                    (s.item_indent, "Ctrl+]"),
+                    (s.item_outdent, "Ctrl+["),
+                    (s.menu_format, ""),
+                    (s.item_bold, "Ctrl+B"),
+                    (s.item_italic, "Ctrl+I"),
+                    (s.item_link, "Ctrl+K"),
+                    (s.menu_view, ""),
+                    (s.item_toggle_sidebar, "Ctrl+Shift+B"),
+                    (s.item_source_mode, "Ctrl+/"),
+                    (s.item_zoom_in, "Ctrl+="),
+                    (s.item_zoom_out, "Ctrl+-"),
+                    (s.item_zoom_reset, "Ctrl+0"),
+                    (s.item_fullscreen, "F11"),
+                ];
+                ui.horizontal_top(|ui| {
+                    shortcut_grid(ui, tokens, "shortcuts", &left);
+                    ui.add_space(tokens.control.space_xl);
+                    shortcut_grid(ui, tokens, "shortcuts right", &right);
+                });
+                button_row(ui, tokens, |ui| {
+                    close = ui.button(s.close).clicked();
+                });
+            });
+            self.shortcuts_help = open && !close;
+        }
+
         if self.settings {
             let (mut open, mut close) = (true, false);
             let (mut lang, mut dark, mut sidebar) = (self.lang, self.dark, self.sidebar_visible);
@@ -2276,6 +2328,26 @@ fn check_mark(painter: &Painter, center: Pos2, stroke: Stroke) {
 fn button_row(ui: &mut Ui, tokens: &Tokens, buttons: impl FnOnce(&mut Ui)) {
     let size = egui::vec2(ui.available_width(), tokens.control.button_height);
     ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), buttons);
+}
+
+/// One column of the shortcut sheet: a section name, then its actions.
+fn shortcut_grid(ui: &mut Ui, tokens: &Tokens, id: &str, rows: &[(&str, &str)]) {
+    let bold = FontId::new(tokens.typography.ui, FontFamily::Name(fonts::BOLD.into()));
+    let muted = style::color(tokens.colors.text_secondary);
+    egui::Grid::new(id)
+        .num_columns(2)
+        .spacing([tokens.control.space_xl, tokens.control.space_xs])
+        .show(ui, |ui| {
+            for (label, keys) in rows {
+                if keys.is_empty() {
+                    ui.label(RichText::new(*label).font(bold.clone()));
+                } else {
+                    ui.label(*label);
+                    ui.label(RichText::new(*keys).monospace().color(muted));
+                }
+                ui.end_row();
+            }
+        });
 }
 
 /// Flips the window between fullscreen and normal.
