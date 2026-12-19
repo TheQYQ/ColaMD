@@ -110,6 +110,10 @@ enum Decision {
 struct Find {
     open: bool,
     query: String,
+    /// The replacement text, edited in the second row.
+    replace: String,
+    /// Whether the replacement row is shown.
+    replacing: bool,
     /// Index of the match shown as current.
     current: usize,
     /// Asks for the keyboard focus after opening.
@@ -551,6 +555,7 @@ impl Shell {
             zoom_reset,
             find,
             source,
+            replace,
         ) = ctx.input_mut(|input| {
             (
                 input.consume_key(cmd | Modifiers::SHIFT, Key::S),
@@ -565,6 +570,7 @@ impl Shell {
                 input.consume_key(cmd, Key::Num0),
                 input.consume_key(cmd, Key::F),
                 input.consume_key(cmd, Key::Slash),
+                input.consume_key(cmd, Key::H),
             )
         });
         if save_as {
@@ -603,6 +609,9 @@ impl Shell {
         if source {
             self.source = !self.source;
         }
+        if replace {
+            self.open_replace();
+        }
     }
 
     fn open_find(&mut self) {
@@ -610,6 +619,11 @@ impl Shell {
             self.find.open = true;
             self.find.focus = true;
         }
+    }
+
+    fn open_replace(&mut self) {
+        self.open_find();
+        self.find.replacing = true;
     }
 
     fn close_find(&mut self, ctx: &egui::Context) {
@@ -787,6 +801,12 @@ impl Shell {
             .clicked()
         {
             self.open_find();
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_replace, "Ctrl+H"))
+            .clicked()
+        {
+            self.open_replace();
         }
     }
 
@@ -1070,10 +1090,12 @@ impl Shell {
             .active_tab()
             .map(|tab| editor::find::all(&tab.text, &self.find.query))
             .unwrap_or_default();
-        let (count, current) = (matches.len(), self.find.current);
+        let (count, current, replacing) = (matches.len(), self.find.current, self.find.replacing);
         let focus = std::mem::take(&mut self.find.focus);
         let query = &mut self.find.query;
+        let replacement = &mut self.find.replace;
         let (mut next, mut prev, mut close, mut changed) = (false, false, false, false);
+        let (mut once, mut every) = (false, false);
         let muted = style::color(tokens.colors.text_tertiary);
         // Just under the page's top edge, hugging the right side.
         let page = ui.max_rect();
@@ -1083,39 +1105,62 @@ impl Shell {
             .anchor(Align2::RIGHT_TOP, egui::vec2(-tokens.control.space_lg, top))
             .show(ui.ctx(), |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let field = ui.add(
-                            egui::TextEdit::singleline(query)
-                                .id(egui::Id::new("find query"))
-                                .hint_text(s.find_hint)
-                                .desired_width(160.0),
-                        );
-                        if focus {
-                            field.request_focus();
-                        }
-                        changed = field.changed();
-                        if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
-                            if ui.input(|input| input.modifiers.shift) {
-                                prev = true;
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            let field = ui.add(
+                                egui::TextEdit::singleline(query)
+                                    .id(egui::Id::new("find query"))
+                                    .hint_text(s.find_hint)
+                                    .desired_width(160.0),
+                            );
+                            if focus {
+                                field.request_focus();
+                            }
+                            changed = field.changed();
+                            if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter))
+                            {
+                                if ui.input(|input| input.modifiers.shift) {
+                                    prev = true;
+                                } else {
+                                    next = true;
+                                }
+                                field.request_focus();
+                            }
+                            let shown = if count == 0 {
+                                0
                             } else {
+                                current.min(count - 1) + 1
+                            };
+                            ui.label(RichText::new(format!("{shown}/{count}")).color(muted));
+                            if icon_button(ui, tokens, find_prev_icon).clicked() {
+                                prev = true;
+                            }
+                            if icon_button(ui, tokens, find_next_icon).clicked() {
                                 next = true;
                             }
-                            field.request_focus();
-                        }
-                        let shown = if count == 0 {
-                            0
-                        } else {
-                            current.min(count - 1) + 1
-                        };
-                        ui.label(RichText::new(format!("{shown}/{count}")).color(muted));
-                        if icon_button(ui, tokens, find_prev_icon).clicked() {
-                            prev = true;
-                        }
-                        if icon_button(ui, tokens, find_next_icon).clicked() {
-                            next = true;
-                        }
-                        if icon_button(ui, tokens, close_icon).clicked() {
-                            close = true;
+                            if icon_button(ui, tokens, close_icon).clicked() {
+                                close = true;
+                            }
+                        });
+                        if replacing {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(replacement)
+                                        .id(egui::Id::new("replace text"))
+                                        .hint_text(s.replace_hint)
+                                        .desired_width(160.0),
+                                );
+                                let has = count > 0;
+                                if ui.add_enabled(has, egui::Button::new(s.replace)).clicked() {
+                                    once = true;
+                                }
+                                if ui
+                                    .add_enabled(has, egui::Button::new(s.replace_all))
+                                    .clicked()
+                                {
+                                    every = true;
+                                }
+                            });
                         }
                     });
                 });
@@ -1124,30 +1169,68 @@ impl Shell {
             self.close_find(ui.ctx());
             return;
         }
+        if once || every {
+            self.replace_matches(ui.ctx(), every);
+            return;
+        }
         if !(changed || next || prev) {
             return;
         }
         // The bar edits the query this frame, so the matches made above can
         // be one keystroke old: search again before moving the caret.
-        let matches = self
-            .active_tab()
-            .map(|tab| editor::find::all(&tab.text, &self.find.query))
-            .unwrap_or_default();
         if changed {
             self.find.current = 0;
         }
+        let count = self.matches().len();
+        if next && count > 0 {
+            self.find.current = (self.find.current + 1) % count;
+        }
+        if prev && count > 0 {
+            self.find.current = (self.find.current + count - 1) % count;
+        }
+        self.jump_to_match();
+    }
+
+    /// The find bar's matches in the active tab.
+    fn matches(&self) -> Vec<Range<usize>> {
+        self.active_tab()
+            .map(|tab| editor::find::all(&tab.text, &self.find.query))
+            .unwrap_or_default()
+    }
+
+    /// Selects the current match and scrolls it into view.
+    fn jump_to_match(&mut self) {
+        let matches = self.matches();
         if matches.is_empty() {
             return;
         }
-        let count = matches.len();
-        if next {
-            self.find.current = (self.find.current + 1) % count;
-        }
-        if prev {
-            self.find.current = (self.find.current + count - 1) % count;
-        }
-        self.find.current = self.find.current.min(count - 1);
+        self.find.current = self.find.current.min(matches.len() - 1);
         self.jump = Some(editor::Jump::Range(matches[self.find.current].clone()));
+    }
+
+    /// Replaces the current match, or every match when `every` is set, and
+    /// stays on the same index so the next match follows a single replace.
+    fn replace_matches(&mut self, ctx: &egui::Context, every: bool) {
+        if let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) {
+            let matches = editor::find::all(&tab.text, &self.find.query);
+            let ranges: Vec<Range<usize>> = if every {
+                matches
+            } else {
+                match matches.get(self.find.current) {
+                    Some(range) => vec![range.clone()],
+                    None => return,
+                }
+            };
+            if editor::find::replace(&mut tab.text, &ranges, &self.find.replace) == 0 {
+                return;
+            }
+            tab.edited();
+            feed_undo(ctx, editor::edit_id(tab.id), &tab.text);
+        }
+        if every {
+            self.find.current = 0;
+        }
+        self.jump_to_match();
     }
 
     /// The page shown while no document is open.
@@ -1419,6 +1502,20 @@ fn store_selection(ctx: &egui::Context, id: egui::Id, selection: Range<usize>) {
     state.cursor.set_char_range(Some(range));
     state.store(ctx, id);
     ctx.memory_mut(|memory| memory.request_focus(id));
+}
+
+/// Records an edit made outside the TextEdit in its undo history, so undoing
+/// after a replace steps back over the replaced text, not a stale state.
+fn feed_undo(ctx: &egui::Context, id: egui::Id, text: &str) {
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+    let range = state
+        .cursor
+        .char_range()
+        .unwrap_or_else(|| CCursorRange::one(CCursor::new(0)));
+    let mut undoer = state.undoer();
+    undoer.feed_state(ctx.input(|input| input.time), &(range, text.to_owned()));
+    state.set_undoer(undoer);
+    state.store(ctx, id);
 }
 
 /// The byte range of a char range.

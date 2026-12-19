@@ -35,9 +35,24 @@ pub fn all(text: &str, query: &str) -> Vec<Range<usize>> {
     matches
 }
 
+/// Replaces every range of `matches` in `text` with `replacement`, from the
+/// last to the first so the earlier offsets stay valid. Returns how many
+/// ranges were replaced; ranges that no longer fit the text are skipped.
+pub fn replace(text: &mut String, matches: &[Range<usize>], replacement: &str) -> usize {
+    let mut done = 0;
+    for range in matches.iter().rev() {
+        if text.get(range.clone()).is_none() {
+            continue;
+        }
+        text.replace_range(range.clone(), replacement);
+        done += 1;
+    }
+    done
+}
+
 #[cfg(test)]
 mod tests {
-    use super::all;
+    use super::{all, replace};
 
     #[test]
     fn finds_every_occurrence_in_order() {
@@ -70,5 +85,20 @@ mod tests {
     fn case_folding_keeps_byte_offsets_of_the_original() {
         // Ä is two bytes: the match reports the original text's offsets.
         assert_eq!(all("xÄpfel", "äPFEL"), vec![1..7]);
+    }
+
+    #[test]
+    fn replace_rewrites_from_the_end_so_offsets_hold() {
+        let mut text = "a cat and a CAT".to_owned();
+        let matches = all(&text, "cat");
+        assert_eq!(replace(&mut text, &matches, "dog"), 2);
+        assert_eq!(text, "a dog and a dog");
+    }
+
+    #[test]
+    fn replace_skips_ranges_that_no_longer_fit() {
+        let mut text = "short".to_owned();
+        assert_eq!(replace(&mut text, &[0..3, 10..12], "x"), 1);
+        assert_eq!(text, "xrt");
     }
 }
