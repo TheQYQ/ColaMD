@@ -910,15 +910,16 @@ impl Shell {
         if link {
             self.apply_command(ctx, TextCommand::Link);
         }
-        self.tab_in_table(ctx);
+        self.handle_tab(ctx);
         if ctx.input_mut(|input| input.consume_key(cmd, Key::Comma)) {
             self.settings = true;
         }
     }
 
-    /// Tab walks a table's cells, and only there: elsewhere the editor keeps
-    /// its own meaning for the key.
-    fn tab_in_table(&mut self, ctx: &egui::Context) {
+    /// Tab indents with spaces, or walks a table's cells; Shift+Tab undoes
+    /// both. Only while the editor has the focus, so fields and menus keep
+    /// their own meaning for the key.
+    fn handle_tab(&mut self, ctx: &egui::Context) {
         let Some(tab) = self.active_tab() else {
             return;
         };
@@ -927,15 +928,21 @@ impl Shell {
             return;
         }
         let selection = char_selection(ctx, id);
-        if !commands::in_table(&tab.text, selection) {
-            return;
-        }
+        let table = commands::in_table(&tab.text, selection);
         let backward = ctx.input_mut(|input| input.consume_key(Modifiers::SHIFT, Key::Tab));
         let forward =
             !backward && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Tab));
-        if backward || forward {
-            self.apply_command(ctx, TextCommand::TableCell(backward));
+        if !(backward || forward) {
+            return;
         }
+        self.apply_command(
+            ctx,
+            match (table, backward) {
+                (true, backward) => TextCommand::TableCell(backward),
+                (false, true) => TextCommand::Outdent,
+                (false, false) => TextCommand::Indent,
+            },
+        );
     }
 
     fn open_palette(&mut self) {
