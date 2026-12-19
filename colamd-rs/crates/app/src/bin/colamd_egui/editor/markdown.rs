@@ -79,11 +79,12 @@ pub fn spans(text: &str) -> Vec<Span> {
                     continue;
                 };
                 let whole = frame.whole(&range);
-                if frame.open.marks_delimiters() {
-                    push_markers(text, &mut raw, &frame, &whole, &frames);
-                } else if block {
+                if block {
                     // Block ranges end after the line break that closes them.
                     push_trimmed(text, &mut raw, whole.clone(), frame.open.style());
+                }
+                if frame.open.marks_delimiters() {
+                    push_markers(text, &mut raw, &frame, &whole, &frames);
                 }
                 // The parent sees a child construct - delimiters included -
                 // as content, so markers of different constructs never
@@ -104,6 +105,8 @@ pub fn spans(text: &str) -> Vec<Span> {
                 record_content(&mut frames, &range);
                 let mut style = active(&frames);
                 style.thematic_break = true;
+                // The decorations draw the rule; its source is a marker.
+                style.marker = true;
                 push_trimmed(text, &mut raw, range, style);
             }
             // Breaks, HTML and everything else inside a construct is content:
@@ -184,7 +187,12 @@ impl Open {
     fn marks_delimiters(self) -> bool {
         matches!(
             self,
-            Self::Heading(_) | Self::Emphasis | Self::Strong | Self::Strikethrough | Self::Link
+            Self::Heading(_)
+                | Self::Emphasis
+                | Self::Strong
+                | Self::Strikethrough
+                | Self::Link
+                | Self::BlockQuote
         )
     }
 }
@@ -647,8 +655,24 @@ mod tests {
     fn block_quote_includes_the_markers() {
         assert_spans(
             "> quote\n",
-            &[styled(0..7, |style| style.block_quote = true)],
+            &[
+                styled(0..2, |style| {
+                    style.block_quote = true;
+                    style.marker = true;
+                }),
+                styled(2..7, |style| style.block_quote = true),
+            ],
         );
+    }
+
+    #[test]
+    fn every_quote_line_prefix_is_a_marker() {
+        let markers: Vec<_> = spans("> a\n> b\n")
+            .into_iter()
+            .filter(|span| span.style.marker)
+            .map(|span| span.range)
+            .collect();
+        assert_eq!(markers, [0..2, 4..6]);
     }
 
     #[test]
@@ -765,7 +789,10 @@ mod tests {
     fn thematic_break_covers_the_rule_line() {
         assert_spans(
             "para\n\n---\n\npara",
-            &[styled(6..9, |style| style.thematic_break = true)],
+            &[styled(6..9, |style| {
+                style.thematic_break = true;
+                style.marker = true;
+            })],
         );
     }
 
@@ -785,7 +812,13 @@ mod tests {
 
     #[test]
     fn asterisk_thematic_break() {
-        assert_spans("***", &[styled(0..3, |style| style.thematic_break = true)]);
+        assert_spans(
+            "***",
+            &[styled(0..3, |style| {
+                style.thematic_break = true;
+                style.marker = true;
+            })],
+        );
     }
 
     #[test]

@@ -5,7 +5,7 @@
 
 use colamd_theme::Tokens;
 use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{FontFamily, FontId, Stroke};
+use eframe::egui::{Color32, FontFamily, FontId, Stroke};
 
 use super::markdown::{Span, Style};
 use crate::fonts::BOLD;
@@ -113,9 +113,16 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
     if markdown.thematic_break {
         format.color = style::color(c.text_tertiary);
     }
-    // Delimiters are dimmed, not hidden: they keep their width in the buffer.
-    if markdown.marker {
-        format.color = style::color(c.text_tertiary);
+    // A list's `-` is shown as its bullet, even when it is also a delimiter
+    // of the construct around it (a quote's `> - item`).
+    if markdown.marker && !markdown.list_marker {
+        // A delimiter that is not content shrinks to nothing, so the page
+        // reads like the rendered document while the buffer stays editable.
+        // The row keeps the body height: hiding a whole line (a rule) must
+        // not collapse the document.
+        format.font_id.size = 1.0;
+        format.color = Color32::TRANSPARENT;
+        format.line_height = Some(t.body * t.line_height_body);
     }
     // Decorations use the final color so they stay legible on links.
     if markdown.strikethrough {
@@ -430,6 +437,11 @@ mod tests {
                 ..Style::default()
             },
         );
-        assert_eq!(delimiter.color, style::color(theme.colors.text_tertiary));
+        assert_eq!(delimiter.font_id.size, 1.0);
+        assert_eq!(delimiter.color, Color32::TRANSPARENT);
+        assert_eq!(
+            delimiter.line_height,
+            Some(theme.typography.body * theme.typography.line_height_body)
+        );
     }
 }
