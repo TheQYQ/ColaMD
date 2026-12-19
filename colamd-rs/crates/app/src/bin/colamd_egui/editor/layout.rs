@@ -651,7 +651,11 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
     if markdown.inline_code {
         let size = heading_size.unwrap_or(code_size);
         format.font_id = FontId::new(size, FontFamily::Monospace);
-        format.background = style::color(c.inline_code_bg);
+        // In a table cell the background belongs to the decorations: it has
+        // to stay inside the column, and the text layout cannot clip it.
+        if !markdown.table_cell {
+            format.background = style::color(c.inline_code_bg);
+        }
     }
     if markdown.code_block {
         format.font_id = FontId::new(code_size, FontFamily::Monospace);

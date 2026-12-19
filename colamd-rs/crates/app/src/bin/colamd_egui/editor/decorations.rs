@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use colamd_theme::Tokens;
 use eframe::egui::text::CCursor;
-use eframe::egui::{Align2, Color32, FontId, Galley, Pos2, Rect, Rounding, Stroke, Ui, vec2};
+use eframe::egui::{Align2, Color32, FontId, Galley, Pos2, Rect, Rounding, Stroke, Ui, Vec2, vec2};
 
 use super::markdown::{Span, Style};
 use crate::style;
@@ -20,7 +20,6 @@ pub enum Kind {
     BlockQuote,
     ThematicBreak,
     TableHeader,
-    TableRule,
     TableColumn,
     ListBullet,
     /// A task list item's checkbox, checked or not.
@@ -213,8 +212,8 @@ struct TableRow {
     cells: Vec<Range<usize>>,
 }
 
-/// A table's chrome: the rule under its header and the lines between its
-/// columns, which the layout has already aligned.
+/// A table's chrome: the background of its header, the lines between its
+/// columns, and the inline code inside its cells.
 fn table(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
     let mut rows: Vec<TableRow> = Vec::new();
     for span in spans {
@@ -253,39 +252,32 @@ fn table(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
         if let Some(last) = group.last()
             && row.rect.top() > last.rect.bottom() + 0.5
         {
-            table_chrome(&mut bands, &group, galley.text(), &bounds);
+            bands.extend(table_chrome(galley, &group, &bounds));
             group.clear();
         }
         group.push(row);
     }
-    table_chrome(&mut bands, &group, galley.text(), &bounds);
+    bands.extend(table_chrome(galley, &group, &bounds));
     bands
 }
 
-/// One table's rule and column lines, from its rows.
-fn table_chrome(
-    bands: &mut Vec<Band>,
-    rows: &[&TableRow],
-    text: &str,
-    glyphs: &[Option<(f32, f32)>],
-) {
+/// One table's chrome: the background of its header and the lines between
+/// its columns.
+fn table_chrome(galley: &Galley, rows: &[&TableRow], glyphs: &[Option<(f32, f32)>]) -> Vec<Band> {
     let Some(first) = rows.first() else {
-        return;
+        return Vec::new();
     };
     let top = first.rect.top();
     let bottom = rows.last().map_or(top, |row| row.rect.bottom());
-    // The header closes with a rule under its delimiter row.
-    for (index, row) in rows.iter().enumerate() {
-        let next_is_header = rows.get(index + 1).is_some_and(|next| next.header);
-        if row.header && !next_is_header {
-            bands.push(Band {
-                kind: Kind::TableRule,
-                rect: Rect::from_min_max(
-                    Pos2::new(0.0, row.rect.top()),
-                    Pos2::new(row.rect.right(), row.rect.bottom()),
-                ),
-            });
-        }
+    let mut bands = Vec::new();
+    // The header's background is the height of the header row alone: the
+    // delimiter row under it belongs to the table, not to the header, so
+    // the header reads as a band and not as a box of its own.
+    if let Some(row) = rows.iter().find(|row| row.header && !row.cells.is_empty()) {
+        bands.push(Band {
+            kind: Kind::TableHeader,
+            rect: row.rect,
+        });
     }
     // The box each aligned column fills, from the glyphs actually drawn: its
     // leftmost and rightmost edge over all rows. The layout aligns cells to
@@ -295,7 +287,7 @@ fn table_chrome(
     let mut boxes = vec![None::<(f32, f32)>; columns];
     for row in rows {
         for (column, range) in row.cells.iter().enumerate() {
-            let Some((left, right)) = cell_bounds(text, glyphs, range) else {
+            let Some((left, right)) = cell_bounds(galley.text(), glyphs, range) else {
                 continue;
             };
             boxes[column] = Some(match boxes[column] {
@@ -318,6 +310,7 @@ fn table_chrome(
             rect: Rect::from_min_max(Pos2::new(x, top), Pos2::new(x, bottom)),
         });
     }
+    bands
 }
 
 /// Each character's laid-out horizontal extent, parallel to `text.chars()`;
@@ -437,16 +430,6 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
                     tint(style::color(colors.table_header)),
                 );
             }
-            Kind::TableRule => {
-                painter.hline(
-                    rect.x_range(),
-                    rect.bottom(),
-                    Stroke::new(
-                        tokens.control.border_width,
-                        tint(style::color(colors.border_strong)),
-                    ),
-                );
-            }
             Kind::TableColumn => {
                 painter.vline(
                     rect.left(),
@@ -504,11 +487,14 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
 
 /// The band kinds a span calls for, in painting order (later kinds draw on
 /// top, so a quote's bar stays visible on a code block inside it).
-fn kinds(style: Style) -> [Option<Kind>; 6] {
+///
+/// The table's header and its columns are not among them: they are drawn
+/// from the table's own geometry, where the cells and their columns are
+/// known.
+fn kinds(style: Style) -> [Option<Kind>; 5] {
     [
         style.code_block.then_some(Kind::CodeBlock),
         style.block_quote.then_some(Kind::BlockQuote),
-        style.table_header.then_some(Kind::TableHeader),
         style.thematic_break.then_some(Kind::ThematicBreak),
         style.list_marker.then_some(Kind::ListBullet),
         style.task.map(|checked| Kind::TaskBox { checked }),
@@ -527,6 +513,8 @@ pub fn language_labels(
 ) {
     let text = galley.text();
     let painter = ui.painter();
+    let font = FontId::monospace(tokens.typography.caption);
+    let color = style::color(tokens.colors.text_secondary);
     for span in spans {
         if !span.style.code_block {
             continue;
@@ -537,23 +525,42 @@ pub fn language_labels(
         let Some(language) = text.get(span.range.clone()).and_then(fence_language) else {
             continue;
         };
-        let pos = language_pos(row, width, tokens);
+        let size = ui.fonts(|fonts| {
+            fonts
+                .layout_no_wrap(language.to_owned(), font.clone(), color)
+                .size()
+        });
+        let chip = language_chip(row, width, tokens, size);
+        painter.rect_filled(
+            chip.translate(origin.to_vec2()),
+            Rounding::same(tokens.control.radius_small),
+            style::color(tokens.colors.inline_code_bg),
+        );
         painter.text(
-            Pos2::new(origin.x + pos.x, origin.y + pos.y),
-            Align2::RIGHT_TOP,
+            origin + chip.center().to_vec2(),
+            Align2::CENTER_CENTER,
             language,
-            FontId::monospace(tokens.typography.caption),
-            style::color(tokens.colors.text_tertiary),
+            font.clone(),
+            color,
         );
     }
 }
 
-/// Where a code block's language label sits in galley space: inside the top
-/// right corner of the widened band, with the theme's inset from its edge.
-fn language_pos(row: Rect, width: f32, tokens: &Tokens) -> Pos2 {
+/// The chip a code block's language label sits in: a small box in the top
+/// right corner of the block, inset from its edge and padded around the
+/// label, so it reads as a label and not as stray text.
+fn language_chip(row: Rect, width: f32, tokens: &Tokens, size: Vec2) -> Rect {
     let pad = band_padding(tokens);
     let inset = tokens.control.space_sm.min(pad);
-    Pos2::new(width + pad - inset, row.top() + tokens.control.space_xs)
+    let padding = tokens.control.space_xs;
+    // The block's backdrop reaches into the gutter on both sides, so its
+    // corner is further out than the text's.
+    let right = width + pad - inset;
+    let top = row.top() + tokens.control.space_xs;
+    Rect::from_min_size(
+        Pos2::new(right - size.x - padding * 2.0, top),
+        vec2(size.x + padding * 2.0, size.y + padding * 2.0),
+    )
 }
 
 /// The language of a fence line: "```rust" gives "rust".
@@ -722,14 +729,19 @@ mod tests {
     }
 
     #[test]
-    fn language_label_sits_inside_the_top_right_corner() {
+    fn the_language_chip_sits_inside_the_top_right_corner() {
         let tokens = tokens();
         let row = Rect::from_min_max(Pos2::new(0.0, 10.0), Pos2::new(WIDTH, 30.0));
-        let pos = language_pos(row, WIDTH, &tokens);
+        let label = vec2(20.0, 16.0);
+        let chip = language_chip(row, WIDTH, &tokens, label);
         let pad = tokens.control.space_md.min(tokens.layout.content_pad_x);
-        assert!(pos.x <= WIDTH + pad);
-        assert!(pos.x >= WIDTH);
-        assert_eq!(pos.y, row.top() + tokens.control.space_xs);
+        assert!(chip.right() <= WIDTH + pad);
+        assert!(chip.right() >= WIDTH);
+        assert_eq!(chip.top(), row.top() + tokens.control.space_xs);
+        // The label sits inside the chip, with room around it.
+        let padding = tokens.control.space_xs;
+        assert!((chip.width() - label.x - padding * 2.0).abs() < 0.01);
+        assert!((chip.height() - label.y - padding * 2.0).abs() < 0.01);
     }
 
     #[test]
@@ -875,28 +887,56 @@ mod tests {
     }
 
     #[test]
+    fn the_inline_code_of_a_cell_has_no_background() {
+        let text = "| crate | what |\n| --- | --- |\n| `app` | shell |\n";
+        let tokens = tokens();
+        let spans = super::super::markdown::spans(text);
+        let job = super::super::layout::job_revealing(
+            text,
+            &spans,
+            &tokens,
+            tokens.typography.body,
+            WIDTH,
+            &(0..0),
+        );
+        let code = job
+            .sections
+            .iter()
+            .find(|section| &job.text[section.byte_range.clone()] == "app")
+            .expect("the cell has inline code");
+        // The code of a cell is drawn as plain monospace text: a background
+        // would spill over the line between the columns.
+        assert_eq!(code.format.background, Color32::TRANSPARENT);
+    }
+
+    #[test]
     fn break_and_table_header_get_their_own_bands() {
         let text = "---\n\n| a | b |\n|---|---|\n";
-        let span = Span {
-            range: 0..3,
-            style: Style {
-                thematic_break: true,
-                ..Style::default()
-            },
-        };
-        let header = Span {
-            range: 5..14,
-            style: Style {
-                table_header: true,
-                ..Style::default()
-            },
-        };
-        let bands = bands(&galley(text), &[span, header], WIDTH, &tokens());
+        let spans = super::super::markdown::spans(text);
+        let bands = bands(&galley(text), &spans, WIDTH, &tokens());
         let kinds: Vec<Kind> = bands.iter().map(|band| band.kind).collect();
-        // The header's row also closes with a rule.
-        assert_eq!(
-            kinds,
-            [Kind::ThematicBreak, Kind::TableHeader, Kind::TableRule]
+        // The table draws no rule of its own: the header is a band of the
+        // table, not a box on top of it.
+        assert_eq!(kinds, [Kind::ThematicBreak, Kind::TableHeader]);
+    }
+
+    #[test]
+    fn the_header_band_covers_the_header_row_alone() {
+        let text = "| a | b |\n|---|---|\n| c | d |\n";
+        let spans = super::super::markdown::spans(text);
+        let galley = galley(text);
+        let bands = bands(&galley, &spans, WIDTH, &tokens());
+        let header: Vec<&Band> = bands
+            .iter()
+            .filter(|band| band.kind == Kind::TableHeader)
+            .collect();
+        assert_eq!(header.len(), 1, "one band for the header");
+        // The delimiter row under the header is not part of it.
+        let expected = row_height(&galley);
+        assert!(
+            (header[0].rect.height() - expected).abs() < 0.5,
+            "the header covers {} rows",
+            header[0].rect.height() / expected
         );
     }
 

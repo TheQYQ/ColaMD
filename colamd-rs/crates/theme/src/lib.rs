@@ -466,6 +466,10 @@ pub struct Layout {
     pub menubar_height: f32,
     pub statusbar_height: f32,
     pub tab_height: f32,
+    /// Width of one window control (minimize, maximize, close).
+    pub window_button_width: f32,
+    /// The invisible grip along the window edge that resizes the window.
+    pub resize_edge: f32,
     /// A tab stops growing at this width; its name is cut with an ellipsis.
     pub tab_max_width: f32,
 }
@@ -483,6 +487,8 @@ impl Layout {
         menubar_height: 36.0,
         statusbar_height: 32.0,
         tab_height: 44.0,
+        window_button_width: 46.0,
+        resize_edge: 5.0,
         tab_max_width: 240.0,
     };
 }

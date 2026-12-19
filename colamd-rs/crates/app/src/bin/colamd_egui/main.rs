@@ -84,6 +84,9 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([width, height])
             .with_min_inner_size([640.0, 400.0])
+            // The system title bar is a light band that clashes with the
+            // warm chrome, so the window draws its own controls instead.
+            .with_decorations(false)
             .with_icon(window_icon()),
         ..Default::default()
     };
@@ -334,6 +337,8 @@ struct Shell {
     backup_at: std::time::Instant,
     /// Last window size, saved on exit.
     window_size: egui::Vec2,
+    /// The window edge the pointer is dragging, while the system resizes.
+    resize: Option<egui::viewport::ResizeDirection>,
 }
 
 impl Shell {
@@ -382,6 +387,7 @@ impl Shell {
             recovered: tabs::recover(&recovery_root()),
             backup_at: std::time::Instant::now(),
             window_size,
+            resize: None,
         };
         // A path on the command line wins over the last session's documents.
         if std::env::args_os().len() > 1 {
@@ -1206,6 +1212,62 @@ impl Shell {
         }
     }
 
+    /// A frameless window has no system grip, so the app hands the edge to
+    /// the system as soon as the pointer takes hold of it.
+    fn window_resize(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        let screen = ctx.screen_rect();
+        let Some(pointer) = ctx.input(|i| i.pointer.hover_pos()) else {
+            return;
+        };
+        if ctx.input(|i| i.pointer.any_released()) {
+            self.resize = None;
+        }
+        // The window controls own their corner; a grip there would fight them.
+        let controls = Rect::from_min_max(
+            egui::pos2(
+                screen.right() - tokens.layout.window_button_width * 3.0,
+                screen.top(),
+            ),
+            egui::pos2(screen.right(), screen.top() + tokens.layout.menubar_height),
+        );
+        if controls.contains(pointer) {
+            return;
+        }
+        let edge = tokens.layout.resize_edge;
+        let left = pointer.x < screen.left() + edge;
+        let right = pointer.x > screen.right() - edge;
+        let top = pointer.y < screen.top() + edge;
+        let bottom = pointer.y > screen.bottom() - edge;
+        let direction = match (left, right, top, bottom) {
+            (true, _, true, _) => Some(egui::viewport::ResizeDirection::NorthWest),
+            (_, true, true, _) => Some(egui::viewport::ResizeDirection::NorthEast),
+            (true, _, _, true) => Some(egui::viewport::ResizeDirection::SouthWest),
+            (_, true, _, true) => Some(egui::viewport::ResizeDirection::SouthEast),
+            (true, _, _, _) => Some(egui::viewport::ResizeDirection::West),
+            (_, true, _, _) => Some(egui::viewport::ResizeDirection::East),
+            (_, _, true, _) => Some(egui::viewport::ResizeDirection::North),
+            (_, _, _, true) => Some(egui::viewport::ResizeDirection::South),
+            _ => None,
+        };
+        let Some(direction) = direction else {
+            return;
+        };
+        ctx.set_cursor_icon(match direction {
+            egui::viewport::ResizeDirection::NorthWest => egui::CursorIcon::ResizeNorthWest,
+            egui::viewport::ResizeDirection::North => egui::CursorIcon::ResizeNorth,
+            egui::viewport::ResizeDirection::NorthEast => egui::CursorIcon::ResizeNorthEast,
+            egui::viewport::ResizeDirection::West => egui::CursorIcon::ResizeWest,
+            egui::viewport::ResizeDirection::East => egui::CursorIcon::ResizeEast,
+            egui::viewport::ResizeDirection::SouthWest => egui::CursorIcon::ResizeSouthWest,
+            egui::viewport::ResizeDirection::South => egui::CursorIcon::ResizeSouth,
+            egui::viewport::ResizeDirection::SouthEast => egui::CursorIcon::ResizeSouthEast,
+        });
+        if self.resize.is_none() && ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
+            self.resize = Some(direction);
+        }
+    }
+
     /// Names the active document in the window title, when it changes.
     fn sync_title(&mut self, ctx: &egui::Context) {
         let id = self.active_tab().map(|tab| tab.id);
@@ -1690,6 +1752,8 @@ impl Shell {
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                // The rows are close enough to read as one list.
+                ui.spacing_mut().item_spacing.y = 0.0;
                 for heading in headings {
                     let active = Some(heading.line) == current;
                     if outline_row(ui, heading, tokens, active).clicked() {
@@ -1704,6 +1768,12 @@ impl Shell {
 
     fn content(&mut self, ui: &mut Ui, tokens: &Tokens) {
         let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
+        // Without a document there is no page: an empty sheet the size of the
+        // window is a big blank, so the invitation sits on the desk instead.
+        if !self.active.is_some_and(|index| index < self.tabs.len()) {
+            self.empty_state(ui, tokens);
+            return;
+        }
         // A single sheet of paper floats over the desk. Its width is readable,
         // never a full-width pane, and its height fills the shelf below the docs.
         let area = ui.max_rect();
@@ -2687,6 +2757,8 @@ impl Shell {
             .show(ctx, |ui| {
                 style::overlay_frame(tokens, padding).show(ui, |ui| {
                     ui.set_width(width);
+                    overlay_title(ui, tokens, s.command_palette);
+                    ui.add_space(control.space_sm);
                     let field = text_input(
                         ui,
                         tokens,
@@ -3045,11 +3117,9 @@ fn modal_backdrop(ctx: &egui::Context, tokens: &Tokens, id: &str) -> Response {
         .inner
 }
 
-/// A borderless title bar: an accent tick for identity, the dialog title, and
-/// one quiet close button. Returns whether that button was clicked.
-fn overlay_header(ui: &mut Ui, tokens: &Tokens, title: &str, close_hint: &str) -> bool {
+/// The name of a floating surface: an accent tick and the title.
+fn overlay_title(ui: &mut Ui, tokens: &Tokens, title: &str) {
     let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
-    let mut close = false;
     ui.horizontal(|ui| {
         let height = typography.h4 * typography.line_height_heading;
         let (mark, _) = ui.allocate_exact_size(
@@ -3072,6 +3142,15 @@ fn overlay_header(ui: &mut Ui, tokens: &Tokens, title: &str, close_hint: &str) -
                 ))
                 .color(style::color(colors.text)),
         ));
+    });
+}
+
+/// A borderless title bar: the name of the surface and one quiet close button.
+/// Returns whether that button was clicked.
+fn overlay_header(ui: &mut Ui, tokens: &Tokens, title: &str, close_hint: &str) -> bool {
+    let mut close = false;
+    ui.horizontal(|ui| {
+        overlay_title(ui, tokens, title);
         if !close_hint.is_empty() {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 close = icon_button(ui, tokens, close_icon)
@@ -3882,6 +3961,99 @@ fn close_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
     );
 }
 
+/// The window controls of a frameless window. They sit at the end of the
+/// menu bar, so the window keeps the row the system title bar used to take.
+fn window_buttons(ui: &mut Ui, tokens: &Tokens, maximized: bool) {
+    let control = &tokens.control;
+    let colors = &tokens.colors;
+    let width = tokens.layout.window_button_width;
+    let height = ui.available_height();
+
+    // The row runs right to left, so the close button is allocated first.
+    let (rect, close) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
+    let over_close = close.hovered();
+    if over_close {
+        ui.painter()
+            .rect_filled(rect, Rounding::ZERO, style::color(colors.error));
+    }
+    close_icon(
+        ui.painter(),
+        rect.center(),
+        Stroke::new(
+            control.border_width,
+            style::color(if over_close {
+                colors.on_accent
+            } else {
+                colors.text_secondary
+            }),
+        ),
+    );
+    if close.clicked() {
+        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+    }
+
+    let (rect, toggle) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
+    if toggle.hovered() {
+        ui.painter()
+            .rect_filled(rect, Rounding::ZERO, style::color(colors.surface_alt));
+    }
+    let stroke = Stroke::new(control.border_width, style::color(colors.text_secondary));
+    if maximized {
+        restore_icon(ui.painter(), rect.center(), stroke);
+    } else {
+        maximize_icon(ui.painter(), rect.center(), stroke);
+    }
+    if toggle.clicked() {
+        ui.ctx()
+            .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+    }
+
+    let (rect, minimize) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
+    if minimize.hovered() {
+        ui.painter()
+            .rect_filled(rect, Rounding::ZERO, style::color(colors.surface_alt));
+    }
+    minimize_icon(
+        ui.painter(),
+        rect.center(),
+        Stroke::new(control.border_width, style::color(colors.text_secondary)),
+    );
+    if minimize.clicked() {
+        ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
+    }
+}
+
+/// The line of the minimize button.
+fn minimize_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
+    let across = egui::vec2(4.5, 0.0);
+    painter.line_segment([center - across, center + across], stroke);
+}
+
+/// The square of the maximize button.
+fn maximize_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
+    let d = egui::vec2(4.5, 4.5);
+    painter.rect_stroke(
+        Rect::from_center_size(center, d * 2.0),
+        Rounding::ZERO,
+        stroke,
+    );
+}
+
+/// Two squares: the window fills the screen and can be put back.
+fn restore_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
+    let d = egui::vec2(4.0, 4.0);
+    painter.rect_stroke(
+        Rect::from_center_size(center + egui::vec2(1.5, -1.5), d * 2.0),
+        Rounding::ZERO,
+        stroke,
+    );
+    painter.rect_stroke(
+        Rect::from_center_size(center + egui::vec2(-1.5, 1.5), d * 2.0),
+        Rounding::ZERO,
+        stroke,
+    );
+}
+
 /// The sidebar, with its divider.
 fn sidebar_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
     let rect = Rect::from_center_size(center, egui::vec2(14.0, 12.0));
@@ -4018,9 +4190,10 @@ fn outline_row(ui: &mut Ui, heading: &Heading, tokens: &Tokens, active: bool) ->
     let painter = ui.painter();
     row_surface(painter, rect, active, hovered, tokens);
     let level = heading.level.max(1);
+    // Each level steps further in, so the shape of the document reads.
     let indent = control.space_lg
         + control.space_xs
-        + usize::from(level.saturating_sub(1)) as f32 * control.space_md;
+        + usize::from(level.saturating_sub(1)) as f32 * control.space_lg;
     let text_left = rect.left() + indent;
     let bold = active || level == 1;
     let family = if bold {
@@ -4104,6 +4277,7 @@ impl eframe::App for Shell {
         }
 
         let tokens = self.tokens();
+        self.window_resize(ctx, &tokens);
         self.dropped_files(ctx, &tokens);
         let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
 
@@ -4112,17 +4286,63 @@ impl eframe::App for Shell {
             .frame(egui::Frame::none().fill(style::color(colors.surface)))
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
-                let mut bar = ui.new_child(
+                let controls = layout.window_button_width * 3.0;
+                let mut menus = ui.new_child(
                     UiBuilder::new()
                         .id_salt("menu items")
                         .max_rect(Rect::from_min_max(
                             egui::pos2(rect.left() + control.space_lg, rect.top()),
-                            rect.max,
+                            egui::pos2(rect.right() - controls, rect.bottom()),
                         ))
                         .layout(Layout::left_to_right(Align::Center)),
                 );
-                bar.spacing_mut().button_padding = egui::vec2(control.space_sm, control.space_xs);
-                egui::menu::bar(&mut bar, |ui| self.menu_bar(ui));
+                // The bar's own buttons are quiet: no fill, no border.
+                let style = menus.style_mut();
+                style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+                style.visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+                style.visuals.widgets.active.bg_stroke = Stroke::NONE;
+                menus.spacing_mut().button_padding = egui::vec2(control.space_sm, control.space_xs);
+                self.menu_bar(&mut menus);
+
+                let mut chrome = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt("window controls")
+                        .max_rect(Rect::from_min_max(
+                            egui::pos2(rect.right() - controls, rect.top()),
+                            rect.max,
+                        ))
+                        .layout(Layout::right_to_left(Align::Center)),
+                );
+                // The controls sit shoulder to shoulder, the way the system
+                // title bar had them.
+                chrome.spacing_mut().item_spacing.x = 0.0;
+                let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
+                window_buttons(&mut chrome, &tokens, maximized);
+
+                // What the menus left free drags the window.
+                let handle = Rect::from_min_max(
+                    egui::pos2(
+                        menus.min_rect().right().min(rect.right() - controls),
+                        rect.top(),
+                    ),
+                    egui::pos2(rect.right() - controls, rect.bottom()),
+                );
+                let drag =
+                    ui.interact(handle, ui.id().with("window drag"), Sense::click_and_drag());
+                // A double click fills the window, the way the system title
+                // bar used to. egui counts clicks by time alone, so the
+                // pointer has to be over the handle to mean it.
+                if ctx.input(|i| {
+                    i.pointer
+                        .button_double_clicked(egui::PointerButton::Primary)
+                }) && handle.contains(ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default())
+                {
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                }
+                if drag.drag_started() {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
             });
 
         egui::TopBottomPanel::bottom("footer")
@@ -4152,7 +4372,15 @@ impl eframe::App for Shell {
         // colour comes from `widgets.noninteractive.bg_stroke`.
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(style::color(colors.canvas)))
-            .show(ctx, |ui| self.content(ui, &tokens));
+            .show(ctx, |ui| {
+                self.content(ui, &tokens);
+                // Without a system frame the window has no edge of its own.
+                ui.painter().rect_stroke(
+                    ctx.screen_rect().shrink(0.5),
+                    Rounding::ZERO,
+                    Stroke::new(control.border_width, style::color(colors.border)),
+                );
+            });
 
         self.dialogs(ctx, &tokens);
         self.palette(ctx, &tokens);
