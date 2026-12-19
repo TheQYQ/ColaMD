@@ -77,15 +77,24 @@ pub fn job_revealing(
 /// height.
 fn shrink_blank_rows(job: &mut LayoutJob, text: &str, spans: &[Span], tokens: &Tokens) {
     let bytes = text.as_bytes();
+    // The code block ranges, walked alongside the bytes: asking every span
+    // about every byte is quadratic on a large document.
+    let code: Vec<Range<usize>> = spans
+        .iter()
+        .filter(|span| span.style.code_block)
+        .map(|span| span.range.clone())
+        .collect();
+    let mut inside = 0;
     let mut sections = Vec::with_capacity(job.sections.len());
     for section in job.sections.drain(..) {
         let mut edges = vec![section.byte_range.start, section.byte_range.end];
         for at in section.byte_range.clone() {
+            while inside < code.len() && code[inside].end <= at {
+                inside += 1;
+            }
+            let in_code = code.get(inside).is_some_and(|range| range.start <= at);
             let blank = bytes[at] == b'\n' && (at == 0 || bytes[at - 1] == b'\n');
-            let code = spans
-                .iter()
-                .any(|span| span.style.code_block && span.range.contains(&at));
-            if blank && !code {
+            if blank && !in_code {
                 edges.push(at);
                 edges.push(at + 1);
             }
@@ -100,7 +109,7 @@ fn shrink_blank_rows(job: &mut LayoutJob, text: &str, spans: &[Span], tokens: &T
             let mut format = section.format.clone();
             if bytes[start] == b'\n' && end == start + 1 {
                 // A heading gets more air above it than a paragraph.
-                let next = spans.iter().find(|span| span.range.contains(&(start + 1)));
+                let next = span_at(spans, start + 1);
                 let height = match next {
                     Some(span) if span.style.heading.is_some() => tokens.control.space_xl,
                     _ => tokens.control.space_lg,
@@ -119,6 +128,15 @@ fn shrink_blank_rows(job: &mut LayoutJob, text: &str, spans: &[Span], tokens: &T
         }
     }
     job.sections = sections;
+}
+
+/// The span covering `at`, by binary search: spans are sorted and do not
+/// overlap, so there is at most one.
+fn span_at(spans: &[Span], at: usize) -> Option<&Span> {
+    let index = spans.partition_point(|span| span.range.start <= at);
+    spans
+        .get(index.checked_sub(1)?)
+        .filter(|span| span.range.end > at)
 }
 
 /// Pads every table cell so that a column starts at the same x on every row.
@@ -1210,5 +1228,32 @@ mod tests {
         assert_eq!(shown[0].1.font_id.size, 16.0);
         // Shown, but still syntax: the muted color, not the body's.
         assert_eq!(shown[0].1.color, style::color(theme.colors.text_tertiary));
+    }
+
+    #[test]
+    fn a_large_document_lays_out_quickly() {
+        let mut text = String::new();
+        for _ in 0..2000 {
+            text.push_str(
+                "## Section\n\nA paragraph with **bold**, *italic* and `code`.\n\n\
+                 - item\n- item\n\n> quote\n\n```rust\nfn main() {}\n```\n\n",
+            );
+        }
+        let theme = tokens();
+        let started = std::time::Instant::now();
+        let spans = markdown::spans(&text);
+        let parsed = started.elapsed();
+        let started = std::time::Instant::now();
+        let coloured = crate::editor::syntax::highlight(&text, spans.clone());
+        let highlighted = started.elapsed();
+        let started = std::time::Instant::now();
+        let _ = job_revealing(&text, &coloured, &theme, 16.0, 800.0, &(0..0));
+        let laid_out = started.elapsed();
+        eprintln!(
+            "{} bytes, {} spans: parse {parsed:?}, highlight {highlighted:?}, job {laid_out:?}",
+            text.len(),
+            spans.len()
+        );
+        assert!(laid_out < std::time::Duration::from_secs(1), "{laid_out:?}");
     }
 }
