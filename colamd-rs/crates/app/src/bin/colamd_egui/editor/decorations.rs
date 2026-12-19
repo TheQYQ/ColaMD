@@ -20,6 +20,7 @@ pub enum Kind {
     BlockQuote,
     ThematicBreak,
     TableHeader,
+    ListBullet,
 }
 
 /// One block decoration in galley space.
@@ -38,10 +39,28 @@ pub fn bands(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
             continue;
         };
         for kind in kinds(span.style).into_iter().flatten() {
-            bands.push(Band { kind, rect });
+            match kind {
+                Kind::ListBullet => bands.extend(bullet(galley, &span.range, rect)),
+                _ => bands.push(Band { kind, rect }),
+            }
         }
     }
     bands
+}
+
+/// The dot of a bullet list marker, at the start of its text. Ordered list
+/// numbers stay as text, so they get no band.
+fn bullet(galley: &Galley, range: &Range<usize>, row: Rect) -> Option<Band> {
+    let text = galley.text();
+    if !text.get(range.clone())?.starts_with(['-', '*', '+']) {
+        return None;
+    }
+    let start = text.get(..range.start)?.chars().count();
+    let x = galley.pos_from_ccursor(CCursor::new(start)).left();
+    Some(Band {
+        kind: Kind::ListBullet,
+        rect: Rect::from_min_size(Pos2::new(x, row.top()), vec2(0.0, row.height())),
+    })
 }
 
 /// Paints `bands` behind text drawn at `origin`.
@@ -79,18 +98,32 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens) {
             Kind::TableHeader => {
                 painter.rect_filled(rect, Rounding::ZERO, style::color(colors.table_header));
             }
+            Kind::ListBullet => {
+                // The layout reserves `space_lg` for the marker's room; the
+                // dot sits in the middle of it, where the `-` used to be.
+                let radius = tokens.typography.body * 0.15;
+                painter.circle_filled(
+                    Pos2::new(
+                        rect.left() + tokens.control.space_xs + radius,
+                        rect.center().y,
+                    ),
+                    radius,
+                    style::color(colors.text_secondary),
+                );
+            }
         }
     }
 }
 
 /// The band kinds a span calls for, in painting order (later kinds draw on
 /// top, so a quote's bar stays visible on a code block inside it).
-fn kinds(style: Style) -> [Option<Kind>; 4] {
+fn kinds(style: Style) -> [Option<Kind>; 5] {
     [
         style.code_block.then_some(Kind::CodeBlock),
         style.block_quote.then_some(Kind::BlockQuote),
         style.table_header.then_some(Kind::TableHeader),
         style.thematic_break.then_some(Kind::ThematicBreak),
+        style.list_marker.then_some(Kind::ListBullet),
     ]
 }
 
@@ -241,6 +274,21 @@ mod tests {
         let bands = bands(&galley(text), &[span, header], WIDTH);
         let kinds: Vec<Kind> = bands.iter().map(|band| band.kind).collect();
         assert_eq!(kinds, [Kind::ThematicBreak, Kind::TableHeader]);
+    }
+
+    #[test]
+    fn only_bullet_markers_get_a_dot() {
+        let text = "a - one\n1. two\n";
+        let marker = Style {
+            list_marker: true,
+            ..Style::default()
+        };
+        let bullet = span(text, "- ", marker);
+        let number = span(text, "1. ", marker);
+        let galley = galley(text);
+        let bands = bands(&galley, &[bullet, number], WIDTH);
+        assert_eq!(bands.len(), 1);
+        assert_eq!(bands[0].kind, Kind::ListBullet);
     }
 
     #[test]

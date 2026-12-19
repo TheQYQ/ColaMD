@@ -58,13 +58,28 @@ pub fn job_revealing(
         if revealed {
             style.marker = false;
         }
-        job.append(
-            &text[start..end],
-            0.0,
-            text_format(tokens, font_size, style),
-        );
+        let piece = &text[start..end];
+        let mut format = text_format(tokens, font_size, style);
+        if style.list_marker && piece.starts_with(['-', '*', '+']) {
+            format = bullet(format, piece, tokens);
+        }
+        job.append(piece, 0.0, format);
     }
     job
+}
+
+/// A bullet list's `-` is drawn as a dot by the decorations: its glyphs
+/// vanish, but their advance grows to the marker's room so the item's text
+/// stays where it was.
+fn bullet(mut format: TextFormat, piece: &str, tokens: &Tokens) -> TextFormat {
+    let glyphs = piece.chars().count() as f32;
+    let room = tokens.control.space_lg + tokens.control.space_xs;
+    format.font_id.size = 1.0;
+    format.color = Color32::TRANSPARENT;
+    // Letter spacing is added between glyphs, not after the last one.
+    let gaps = (glyphs - 1.0).max(1.0);
+    format.extra_letter_spacing = ((room - glyphs) / gaps).max(0.0);
+    format
 }
 
 /// The egui format of one styled stretch.
@@ -429,13 +444,23 @@ mod tests {
     fn markers_breaks_and_table_headers_follow_the_tokens() {
         let theme = tokens();
         let marker = one(
-            "- ",
+            "1. ",
             Style {
                 list_marker: true,
                 ..Style::default()
             },
         );
         assert_eq!(marker.color, style::color(theme.colors.text_secondary));
+        // A bullet's glyphs are drawn as a dot by the decorations.
+        let bullet = one(
+            "- ",
+            Style {
+                list_marker: true,
+                ..Style::default()
+            },
+        );
+        assert_eq!(bullet.color, Color32::TRANSPARENT);
+        assert!(bullet.extra_letter_spacing > 0.0);
         let rule = one(
             "---",
             Style {
