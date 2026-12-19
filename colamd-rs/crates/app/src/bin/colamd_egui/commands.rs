@@ -138,6 +138,58 @@ pub fn link(text: &str, selection: Range<usize>) -> Outcome {
     }
 }
 
+/// Indents the touched lines by `width` spaces; empty lines stay empty.
+pub fn indent(text: &str, selection: Range<usize>, width: usize) -> Outcome {
+    let selection = clamped(text, selection);
+    let (first, last) = touched(text, &selection);
+    edit_lines(text, first, last, |line| {
+        if line.is_empty() {
+            line.to_string()
+        } else {
+            format!("{}{line}", " ".repeat(width))
+        }
+    })
+}
+
+/// Removes up to `width` leading spaces, or one tab, from the touched lines.
+pub fn outdent(text: &str, selection: Range<usize>, width: usize) -> Outcome {
+    let selection = clamped(text, selection);
+    let (first, last) = touched(text, &selection);
+    edit_lines(text, first, last, |line| {
+        if let Some(rest) = line.strip_prefix('\t') {
+            return rest.to_string();
+        }
+        let spaces = line.len() - line.trim_start_matches(' ').len();
+        line[spaces.min(width)..].to_string()
+    })
+}
+
+/// Inserts a 3-column GFM table skeleton at the caret, on its own lines, and
+/// puts the caret in its first header cell.
+pub fn table(text: &str, selection: Range<usize>) -> Outcome {
+    const SKELETON: &str = "|  |  |  |\n| --- | --- | --- |\n|  |  |  |";
+    let selection = clamped(text, selection);
+    let (start, end) = (byte_of(text, selection.start), byte_of(text, selection.end));
+    let mut out = String::with_capacity(text.len() + SKELETON.len() + 2);
+    out.push_str(&text[..start]);
+    // The table sits on its own lines, apart from the text around it.
+    let mut prefix = 0;
+    if start > 0 && !text[..start].ends_with('\n') {
+        out.push('\n');
+        prefix += 1;
+    }
+    out.push_str(SKELETON);
+    if end < text.len() && !text[end..].starts_with('\n') {
+        out.push('\n');
+    }
+    let caret = char_of(&out, start + prefix + 2);
+    out.push_str(&text[end..]);
+    Outcome {
+        text: out,
+        selection: caret..caret,
+    }
+}
+
 /// Byte offset of a char offset; the text length for the end of the text.
 fn byte_of(text: &str, char: usize) -> usize {
     text.char_indices()
@@ -443,5 +495,68 @@ mod tests {
         let out = link("abc", 1..9);
         assert_eq!(out.text, "a[bc](url)");
         assert_eq!(out.selection, 6..9);
+    }
+
+    #[test]
+    fn indent_adds_spaces_to_the_touched_lines() {
+        let out = indent("a\nb", 0..3, 2);
+        assert_eq!(out.text, "  a\n  b");
+        assert_eq!(out.selection, 0..7);
+    }
+
+    #[test]
+    fn indent_skips_empty_lines() {
+        let out = indent("a\n\nb", 0..4, 2);
+        assert_eq!(out.text, "  a\n\n  b");
+    }
+
+    #[test]
+    fn indent_then_outdent_restores_the_text() {
+        let first = indent("a\nb", 0..3, 2);
+        let second = outdent(&first.text, first.selection, 2);
+        assert_eq!(second.text, "a\nb");
+    }
+
+    #[test]
+    fn outdent_removes_up_to_the_width() {
+        let out = outdent("    a\n  b\nc", 0..11, 2);
+        assert_eq!(out.text, "  a\nb\nc");
+    }
+
+    #[test]
+    fn outdent_takes_one_tab() {
+        assert_eq!(outdent("\ta", 0..2, 2).text, "a");
+    }
+
+    #[test]
+    fn table_on_an_empty_page() {
+        let out = table("", 0..0);
+        assert_eq!(out.text, "|  |  |  |\n| --- | --- | --- |\n|  |  |  |");
+        assert_eq!(out.selection, 2..2);
+    }
+
+    #[test]
+    fn table_breaks_away_from_surrounding_text() {
+        let out = table("ab", 1..1);
+        assert_eq!(
+            out.text,
+            "a\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\nb"
+        );
+        assert_eq!(out.selection, 4..4);
+    }
+
+    #[test]
+    fn table_at_a_line_start_needs_no_leading_break() {
+        let out = table("a\nb", 2..2);
+        assert_eq!(
+            out.text,
+            "a\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\nb"
+        );
+    }
+
+    #[test]
+    fn table_replaces_the_selection() {
+        let out = table("ab", 0..2);
+        assert_eq!(out.text, "|  |  |  |\n| --- | --- | --- |\n|  |  |  |");
     }
 }

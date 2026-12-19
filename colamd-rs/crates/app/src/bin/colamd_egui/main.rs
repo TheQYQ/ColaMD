@@ -42,6 +42,9 @@ use tabs::{Tab, TreeEntry};
 /// The close glyph of a tab.
 const CLOSE: &str = "\u{00D7}";
 
+/// Spaces one indent step adds; two matches a Markdown list's `- ` marker.
+const INDENT: usize = 2;
+
 /// A text command from the Paragraph or Format menus.
 #[derive(Clone, Copy)]
 enum TextCommand {
@@ -53,6 +56,11 @@ enum TextCommand {
     Heading(Option<u8>),
     /// Turn the selection into a link.
     Link,
+    /// Indent or outdent the touched lines.
+    Indent,
+    Outdent,
+    /// Insert a table skeleton.
+    Table,
 }
 
 fn main() -> eframe::Result<()> {
@@ -337,6 +345,9 @@ impl Shell {
             }
             TextCommand::Heading(level) => commands::set_heading(&tab.text, selection, level),
             TextCommand::Link => commands::link(&tab.text, selection),
+            TextCommand::Indent => commands::indent(&tab.text, selection, INDENT),
+            TextCommand::Outdent => commands::outdent(&tab.text, selection, INDENT),
+            TextCommand::Table => commands::table(&tab.text, selection),
         };
         tab.text = outcome.text;
         tab.edited();
@@ -690,6 +701,8 @@ impl Shell {
             source,
             replace,
             palette,
+            indent,
+            outdent,
         ) = ctx.input_mut(|input| {
             (
                 input.consume_key(cmd | Modifiers::SHIFT, Key::S),
@@ -707,6 +720,8 @@ impl Shell {
                 input.consume_key(cmd, Key::Slash),
                 input.consume_key(cmd, Key::H),
                 input.consume_key(cmd | Modifiers::SHIFT, Key::P),
+                input.consume_key(cmd, Key::CloseBracket),
+                input.consume_key(cmd, Key::OpenBracket),
             )
         });
         if save_as {
@@ -753,6 +768,12 @@ impl Shell {
         }
         if palette {
             self.open_palette();
+        }
+        if indent {
+            self.apply_command(ctx, TextCommand::Indent);
+        }
+        if outdent {
+            self.apply_command(ctx, TextCommand::Outdent);
         }
         if ctx.input_mut(|input| input.consume_key(cmd, Key::Comma)) {
             self.settings = true;
@@ -1046,6 +1067,25 @@ impl Shell {
             .clicked()
         {
             self.apply_command(ui.ctx(), TextCommand::Wrap("```\n", "\n```"));
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_table, ""))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::Table);
+        }
+        ui.separator();
+        if ui
+            .add_enabled(active, menu_item(s.item_indent, "Ctrl+]"))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::Indent);
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_outdent, "Ctrl+["))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::Outdent);
         }
     }
 
