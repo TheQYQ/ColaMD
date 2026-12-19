@@ -67,6 +67,12 @@ enum TextCommand {
     Outdent,
     /// Insert a table skeleton.
     Table,
+    /// A row under the caret's row, or delete that row.
+    TableRow,
+    TableRowDelete,
+    /// A column after the caret's cell, or delete that column.
+    TableColumn,
+    TableColumnDelete,
 }
 
 fn main() -> eframe::Result<()> {
@@ -144,11 +150,15 @@ enum Command {
     LightTheme,
     DarkTheme,
     CloseTab,
+    TableRow,
+    TableColumn,
+    TableRowDelete,
+    TableColumnDelete,
 }
 
 impl Command {
     /// Every command, in palette order.
-    const ALL: [Command; 20] = [
+    const ALL: [Command; 24] = [
         Command::New,
         Command::Open,
         Command::OpenFolder,
@@ -169,6 +179,10 @@ impl Command {
         Command::LightTheme,
         Command::DarkTheme,
         Command::CloseTab,
+        Command::TableRow,
+        Command::TableColumn,
+        Command::TableRowDelete,
+        Command::TableColumnDelete,
     ];
 
     /// What the palette lists it as.
@@ -195,6 +209,10 @@ impl Command {
             Command::LightTheme => s.light,
             Command::DarkTheme => s.dark,
             Command::CloseTab => s.item_close_tab,
+            Command::TableRow => s.item_table_row,
+            Command::TableColumn => s.item_table_column,
+            Command::TableRowDelete => s.item_table_row_delete,
+            Command::TableColumnDelete => s.item_table_column_delete,
         }
     }
 }
@@ -380,16 +398,31 @@ impl Shell {
         let selection = char_selection(ctx, id);
         let outcome = match command {
             TextCommand::Wrap(prefix, suffix) => {
-                commands::toggle_wrap(&tab.text, selection, prefix, suffix)
+                Some(commands::toggle_wrap(&tab.text, selection, prefix, suffix))
             }
             TextCommand::LinePrefix(prefix) => {
-                commands::toggle_line_prefix(&tab.text, selection, prefix)
+                Some(commands::toggle_line_prefix(&tab.text, selection, prefix))
             }
-            TextCommand::Heading(level) => commands::set_heading(&tab.text, selection, level),
-            TextCommand::Link => commands::link(&tab.text, selection),
-            TextCommand::Indent => commands::indent(&tab.text, selection, INDENT),
-            TextCommand::Outdent => commands::outdent(&tab.text, selection, INDENT),
-            TextCommand::Table => commands::table(&tab.text, selection),
+            TextCommand::Heading(level) => Some(commands::set_heading(&tab.text, selection, level)),
+            TextCommand::Link => Some(commands::link(&tab.text, selection)),
+            TextCommand::Indent => Some(commands::indent(&tab.text, selection, INDENT)),
+            TextCommand::Outdent => Some(commands::outdent(&tab.text, selection, INDENT)),
+            TextCommand::Table => Some(commands::table(&tab.text, selection)),
+            TextCommand::TableRow => {
+                commands::table_edit(&tab.text, selection, commands::TableEdit::RowBelow)
+            }
+            TextCommand::TableRowDelete => {
+                commands::table_edit(&tab.text, selection, commands::TableEdit::DeleteRow)
+            }
+            TextCommand::TableColumn => {
+                commands::table_edit(&tab.text, selection, commands::TableEdit::ColumnAfter)
+            }
+            TextCommand::TableColumnDelete => {
+                commands::table_edit(&tab.text, selection, commands::TableEdit::DeleteColumn)
+            }
+        };
+        let Some(outcome) = outcome else {
+            return;
         };
         tab.text = outcome.text;
         tab.edited();
@@ -1241,6 +1274,16 @@ impl Shell {
             .clicked()
         {
             self.apply_command(ui.ctx(), TextCommand::Table);
+        }
+        for (label, command) in [
+            (s.item_table_row, TextCommand::TableRow),
+            (s.item_table_column, TextCommand::TableColumn),
+            (s.item_table_row_delete, TextCommand::TableRowDelete),
+            (s.item_table_column_delete, TextCommand::TableColumnDelete),
+        ] {
+            if ui.add_enabled(active, menu_item(label, "")).clicked() {
+                self.apply_command(ui.ctx(), command);
+            }
         }
         ui.separator();
         if ui
@@ -2136,6 +2179,10 @@ impl Shell {
                     self.close_tab(index);
                 }
             }
+            Command::TableRow => self.apply_command(ctx, TextCommand::TableRow),
+            Command::TableColumn => self.apply_command(ctx, TextCommand::TableColumn),
+            Command::TableRowDelete => self.apply_command(ctx, TextCommand::TableRowDelete),
+            Command::TableColumnDelete => self.apply_command(ctx, TextCommand::TableColumnDelete),
         }
     }
 }

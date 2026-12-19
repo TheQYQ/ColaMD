@@ -190,6 +190,187 @@ pub fn table(text: &str, selection: Range<usize>) -> Outcome {
     }
 }
 
+/// One edit to the GFM table under the caret.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TableEdit {
+    /// A new row under the caret's row.
+    RowBelow,
+    /// The caret's row, unless it is the header or its delimiter.
+    DeleteRow,
+    /// A new column after the caret's cell.
+    ColumnAfter,
+    /// The caret's column, unless it is the last one.
+    DeleteColumn,
+}
+
+/// Applies `edit` to the table around `selection`; `None` when there is no
+/// table there, or when the edit would break it.
+pub fn table_edit(text: &str, selection: Range<usize>, edit: TableEdit) -> Option<Outcome> {
+    let selection = clamped(text, selection);
+    let caret = byte_of(text, selection.start);
+    let lines = lines(text);
+    let current = line_at(&lines, caret);
+
+    // The rows around the caret: the lines that hold a pipe.
+    let row_at = |index: usize| {
+        let (start, end) = lines[index];
+        text[start..end].contains('|')
+    };
+    let mut first = current;
+    while first > 0 && row_at(first - 1) {
+        first -= 1;
+    }
+    let mut last = current;
+    while last + 1 < lines.len() && row_at(last + 1) {
+        last += 1;
+    }
+    // A table is a header row and its delimiter row, then the body.
+    if last == first || !is_delimiter(&text[lines[first + 1].0..lines[first + 1].1]) {
+        return None;
+    }
+
+    let row = current - first;
+    let line = &text[lines[current].0..lines[current].1];
+    let in_line = caret - lines[current].0;
+    let column = cells(line)
+        .iter()
+        .position(|range| range.start <= in_line && in_line <= range.end)
+        .unwrap_or(0);
+    let placed = |out: String, caret: usize| {
+        let at = char_of(&out, caret);
+        Outcome {
+            text: out,
+            selection: at..at,
+        }
+    };
+
+    match edit {
+        TableEdit::RowBelow => {
+            let columns = cells(line).len().max(1);
+            let new_row = format!("|{}", "  |".repeat(columns));
+            let (_, end) = lines[current];
+            let mut out = String::with_capacity(text.len() + new_row.len() + 1);
+            out.push_str(&text[..end]);
+            out.push('\n');
+            out.push_str(&new_row);
+            out.push_str(&text[end..]);
+            Some(placed(out, end + 2))
+        }
+        TableEdit::DeleteRow => {
+            // The header and its delimiter are the table's shape.
+            if row < 2 {
+                return None;
+            }
+            let (start, end) = lines[current];
+            let remove = start..if end < text.len() { end + 1 } else { end };
+            let mut out = String::with_capacity(text.len() - remove.len());
+            out.push_str(&text[..remove.start]);
+            out.push_str(&text[remove.end..]);
+            Some(placed(out, start))
+        }
+        TableEdit::ColumnAfter => {
+            let mut out = text.to_owned();
+            let mut shift = 0;
+            // Bottom up: an edit never moves the lines above it.
+            for index in (first..=last).rev() {
+                let (start, end) = lines[index];
+                let line = &text[start..end];
+                let Some(range) = cells(line).get(column).cloned() else {
+                    continue;
+                };
+                let at = if line.as_bytes().get(range.end) == Some(&b'|') {
+                    range.end + 1
+                } else {
+                    line.len()
+                };
+                // The delimiter row needs a cell that is still a delimiter.
+                let fill = if index == first + 1 { "---|" } else { "  |" };
+                out.replace_range(start + at..start + at, fill);
+                if index < current {
+                    shift += fill.len();
+                }
+            }
+            Some(placed(out, caret + shift))
+        }
+        TableEdit::DeleteColumn => {
+            if cells(&text[lines[first].0..lines[first].1]).len() < 2 {
+                return None;
+            }
+            let mut out = text.to_owned();
+            let mut caret_after = caret;
+            for index in (first..=last).rev() {
+                let (start, end) = lines[index];
+                let line = &text[start..end];
+                let Some(range) = cells(line).get(column).cloned() else {
+                    continue;
+                };
+                // The pipe before the cell goes with it, or the one after.
+                let remove = if range.start > 0 && line.as_bytes()[range.start - 1] == b'|' {
+                    range.start - 1..range.end
+                } else if line.as_bytes().get(range.end) == Some(&b'|') {
+                    range.start..range.end + 1
+                } else {
+                    range.clone()
+                };
+                out.replace_range(start + remove.start..start + remove.end, "");
+                if index == current {
+                    caret_after = if caret >= start + remove.end {
+                        caret - remove.len()
+                    } else {
+                        (start + remove.start).min(caret)
+                    };
+                } else if index < current {
+                    caret_after -= remove.len();
+                }
+            }
+            Some(placed(out, caret_after))
+        }
+    }
+}
+
+/// Whether a line is a GFM delimiter row: every cell is `:?-+:?`.
+fn is_delimiter(line: &str) -> bool {
+    let ranges = cells(line);
+    !ranges.is_empty()
+        && ranges.iter().all(|range| {
+            let cell = line[range.clone()].trim();
+            let body = cell.trim_start_matches(':').trim_end_matches(':');
+            !body.is_empty() && body.bytes().all(|byte| byte == b'-')
+        })
+}
+
+/// The byte positions of a row's unescaped `|`.
+fn pipes(line: &str) -> Vec<usize> {
+    let bytes = line.as_bytes();
+    let mut pipes = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => index += 1,
+            b'|' => pipes.push(index),
+            _ => {}
+        }
+        index += 1;
+    }
+    pipes
+}
+
+/// The byte ranges of a row's cells, between its pipes.
+fn cells(line: &str) -> Vec<Range<usize>> {
+    let mut cells = Vec::new();
+    let mut start = 0;
+    for pipe in pipes(line) {
+        if pipe > start {
+            cells.push(start..pipe);
+        }
+        start = pipe + 1;
+    }
+    if start < line.len() {
+        cells.push(start..line.len());
+    }
+    cells
+}
+
 /// Byte offset of a char offset; the text length for the end of the text.
 fn byte_of(text: &str, char: usize) -> usize {
     text.char_indices()
@@ -558,5 +739,56 @@ mod tests {
     fn table_replaces_the_selection() {
         let out = table("ab", 0..2);
         assert_eq!(out.text, "|  |  |  |\n| --- | --- | --- |\n|  |  |  |");
+    }
+
+    #[test]
+    fn table_edit_inserts_a_row_under_the_caret() {
+        let text = "intro\n\n| a | b |\n| --- | --- |\n| c | d |\n";
+        let caret = text.find('c').unwrap();
+        let out = table_edit(text, caret..caret, TableEdit::RowBelow).expect("in a table");
+        assert_eq!(
+            out.text,
+            "intro\n\n| a | b |\n| --- | --- |\n| c | d |\n|  |  |\n"
+        );
+        assert_eq!(out.selection, 42..42);
+    }
+
+    #[test]
+    fn table_edit_deletes_a_body_row_only() {
+        let text = "| a | b |\n| --- | --- |\n| c | d |\n";
+        let caret = text.find('c').unwrap();
+        let out = table_edit(text, caret..caret, TableEdit::DeleteRow).expect("in a table");
+        assert_eq!(out.text, "| a | b |\n| --- | --- |\n");
+        assert_eq!(out.selection, 24..24);
+        // The header and its delimiter are the table's shape.
+        assert!(table_edit(text, 2..2, TableEdit::DeleteRow).is_none());
+        assert!(table_edit(text, 12..12, TableEdit::DeleteRow).is_none());
+    }
+
+    #[test]
+    fn table_edit_inserts_a_column_after_the_caret_cell() {
+        let text = "| a | b |\n| --- | --- |\n| c | d |\n";
+        let caret = text.find('c').unwrap();
+        let out = table_edit(text, caret..caret, TableEdit::ColumnAfter).expect("in a table");
+        assert_eq!(out.text, "| a |  | b |\n| --- |---| --- |\n| c |  | d |\n");
+        assert_eq!(out.selection, 33..33);
+    }
+
+    #[test]
+    fn table_edit_deletes_the_caret_column() {
+        let text = "| a | b |\n| --- | --- |\n| c | d |\n";
+        let caret = text.find('c').unwrap();
+        let out = table_edit(text, caret..caret, TableEdit::DeleteColumn).expect("in a table");
+        assert_eq!(out.text, "| b |\n| --- |\n| d |\n");
+        assert_eq!(out.selection, 14..14);
+        // One column is not a table.
+        assert!(table_edit("| a |\n| --- |\n", 2..2, TableEdit::DeleteColumn).is_none());
+    }
+
+    #[test]
+    fn table_edit_needs_a_table() {
+        assert!(table_edit("hello", 0..0, TableEdit::RowBelow).is_none());
+        // Rows without a delimiter row are not a table.
+        assert!(table_edit("| a | b |\n| c | d |\n", 2..2, TableEdit::RowBelow).is_none());
     }
 }
