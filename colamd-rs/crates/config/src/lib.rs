@@ -46,6 +46,9 @@ pub struct Preferences {
     /// Last window size in points, restored on the next run.
     #[serde(default)]
     pub window_size: Option<(f32, f32)>,
+    /// Files that were open when the app last exited, reopened on startup.
+    #[serde(default)]
+    pub session: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -58,6 +61,7 @@ impl Default for Preferences {
             sidebar_visible: true,
             recent_files: Vec::new(),
             window_size: None,
+            session: Vec::new(),
         }
     }
 }
@@ -198,6 +202,7 @@ mod tests {
             sidebar_visible: false,
             recent_files: vec!["D:\\notes\\a.md".to_owned()],
             window_size: Some((800.0, 600.0)),
+            session: vec!["D:\\notes\\b.md".to_owned()],
         }
     }
 

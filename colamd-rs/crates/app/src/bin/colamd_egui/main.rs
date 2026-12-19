@@ -364,8 +364,23 @@ impl Shell {
             versions_open: false,
             window_size,
         };
-        shell.open_arguments();
+        // A path on the command line wins over the last session's documents.
+        if std::env::args_os().len() > 1 {
+            shell.open_arguments();
+        } else {
+            shell.open_session();
+        }
         shell
+    }
+
+    /// Reopens the documents of the last run, skipping ones that are gone.
+    fn open_session(&mut self) {
+        for path in self.prefs.session.clone() {
+            let path = PathBuf::from(path);
+            if path.is_file() {
+                self.open_file(path);
+            }
+        }
     }
 
     fn tokens(&self) -> Tokens {
@@ -2967,8 +2982,16 @@ impl eframe::App for Shell {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         let size = (self.window_size.x, self.window_size.y);
-        if self.prefs.window_size != Some(size) {
+        let session: Vec<String> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.path.as_ref())
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let changed = self.prefs.window_size != Some(size) || self.prefs.session != session;
+        if changed {
             self.prefs.window_size = Some(size);
+            self.prefs.session = session;
             self.persist();
         }
     }
