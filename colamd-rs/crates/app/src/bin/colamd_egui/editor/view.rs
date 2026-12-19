@@ -53,6 +53,8 @@ pub struct Page {
     pub source: bool,
     /// Fade every line but the caret's.
     pub focus: bool,
+    /// Keep the caret's line in the middle of the view.
+    pub typewriter: bool,
 }
 
 /// Draws the document on the page column: at most `content_max_width` wide,
@@ -213,6 +215,27 @@ fn text_view(
         .lock_focus(true)
         .layouter(&mut layouter)
         .show(ui);
+    // Typewriter mode: the caret's line stays in the middle of the view. Only
+    // when the caret moved, so the view can still be scrolled by hand.
+    let seen = egui::Id::new(("typewriter", id));
+    if page.typewriter {
+        let caret = TextEditState::load(ui.ctx(), id)
+            .and_then(|state| state.cursor.char_range())
+            .map(|range| range.primary.index);
+        let last: Option<usize> = ui.data(|data| data.get_temp(seen));
+        if let Some(at) = caret
+            && last != Some(at)
+        {
+            ui.data_mut(|data| data.insert_temp(seen, at));
+            let rect = view
+                .galley
+                .pos_from_ccursor(CCursor::new(at))
+                .translate(view.galley_pos.to_vec2());
+            ui.scroll_to_rect(rect, Some(Align::Center));
+        }
+    } else {
+        ui.data_mut(|data| data.remove::<usize>(seen));
+    }
     draw_pictures(
         ui,
         &view.galley,

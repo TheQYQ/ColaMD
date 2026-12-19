@@ -91,6 +91,7 @@ pub struct Strings {
     pub item_toggle_sidebar: &'static str,
     pub item_source_mode: &'static str,
     pub item_focus_mode: &'static str,
+    pub item_typewriter_mode: &'static str,
     /// View menu entry and palette title of the command palette.
     pub command_palette: &'static str,
     /// Placeholder of the palette's query field.
@@ -304,6 +305,7 @@ pub static EN: Strings = Strings {
     item_toggle_sidebar: "Toggle Sidebar",
     item_source_mode: "Source Mode",
     item_focus_mode: "Focus Mode",
+    item_typewriter_mode: "Typewriter Mode",
     command_palette: "Command Palette",
     palette_hint: "Type a command…",
     drop_hint: "Drop to open",
@@ -429,6 +431,7 @@ pub static ZH: Strings = Strings {
     item_toggle_sidebar: "切换侧边栏",
     item_source_mode: "源码模式",
     item_focus_mode: "专注模式",
+    item_typewriter_mode: "打字机模式",
     command_palette: "命令面板",
     palette_hint: "输入命令…",
     drop_hint: "松开以打开",

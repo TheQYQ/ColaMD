@@ -307,6 +307,8 @@ struct Shell {
     source: bool,
     /// Whether every line but the caret's fades.
     focus_mode: bool,
+    /// Whether the view keeps the caret's line centered.
+    typewriter: bool,
     /// Saved versions of files, on disk.
     history: VersionHistory,
     /// The active document's versions, newest first.
@@ -356,6 +358,7 @@ impl Shell {
             palette: Palette::default(),
             source: false,
             focus_mode: false,
+            typewriter: false,
             history: VersionHistory::new(&history_root()),
             versions: Vec::new(),
             versions_open: false,
@@ -1209,6 +1212,10 @@ impl Shell {
         if check_item(ui, &tokens, focus, s.item_focus_mode, "") {
             self.focus_mode = !focus;
         }
+        let typewriter = self.typewriter;
+        if check_item(ui, &tokens, typewriter, s.item_typewriter_mode, "") {
+            self.typewriter = !typewriter;
+        }
         if ui
             .add(menu_item(s.command_palette, "Ctrl+Shift+P"))
             .clicked()
@@ -1593,6 +1600,7 @@ impl Shell {
                 found,
                 source: self.source,
                 focus: self.focus_mode,
+                typewriter: self.typewriter,
             };
             editor::show(ui, tab, tokens, font_size, &page, &mut self.images);
             self.find_bar(ui, tokens);
