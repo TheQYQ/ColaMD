@@ -1,0 +1,4235 @@
+//! ColaMD's egui shell.
+//!
+//! It is built module by module next to the iced binary in `src/main.rs`,
+//! which remains the default `colamd` until this one reaches feature parity.
+//!
+//! The layout follows a paper desk: a menu bar, an independent strip of open
+//! documents, a sidebar with its own tabs and a centered sheet floating over
+//! the desk, above a quiet footer.
+
+mod commands;
+mod editor;
+mod fonts;
+// The string table is shared with the iced binary; this shell grows into it
+// module by module, so most entries are unread here until then.
+#[path = "../../i18n.rs"]
+#[allow(dead_code)]
+mod i18n;
+mod style;
+mod tabs;
+
+use std::{
+    cmp::Ordering,
+    collections::BTreeSet,
+    io,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use colamd_document::{
+    history::{HistoryEntry, VersionHistory},
+    outline::Heading,
+};
+use colamd_theme::Tokens;
+use eframe::egui::text::{CCursor, CCursorRange};
+use eframe::egui::text::{LayoutJob, TextWrapping};
+use eframe::egui::widgets::text_edit::TextEditState;
+use eframe::egui::{
+    self, Align, Align2, Color32, FontFamily, FontId, Key, Layout, Modifiers, Painter, Pos2, Rect,
+    Response, RichText, Rounding, ScrollArea, Sense, Stroke, TextFormat, TextStyle, Theme, Ui,
+    UiBuilder, ViewportCommand, Widget,
+};
+use i18n::{Lang, strings};
+use tabs::{Tab, TreeEntry};
+
+/// Hits the folder-wide search stops at.
+const SEARCH_HITS: usize = 200;
+
+/// Spaces one indent step adds; two matches a Markdown list's `- ` marker.
+const INDENT: usize = 2;
+
+/// A text command from the Paragraph or Format menus.
+#[derive(Clone, Copy)]
+enum TextCommand {
+    /// Wrap the selection in these markers, or unwrap it (toggle).
+    Wrap(&'static str, &'static str),
+    /// Toggle a line prefix on the lines the selection touches.
+    LinePrefix(&'static str),
+    /// Set the heading level; `None` returns to a plain paragraph.
+    Heading(Option<u8>),
+    /// Turn the selection into a link.
+    Link,
+    /// Indent or outdent the touched lines.
+    Indent,
+    Outdent,
+    /// Insert a table skeleton.
+    Table,
+    /// A row under the caret's row, or delete that row.
+    TableRow,
+    TableRowDelete,
+    /// A column after the caret's cell, or delete that column.
+    TableColumn,
+    TableColumnDelete,
+    /// Align the caret's table column.
+    AlignColumn(commands::ColumnAlign),
+    /// Tab (or Shift+Tab) to the next (or previous) table cell.
+    TableCell(bool),
+}
+
+fn main() -> eframe::Result<()> {
+    let prefs = colamd_config::load();
+    let (width, height) = prefs.window_size.unwrap_or((1040.0, 807.0));
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([width, height])
+            .with_min_inner_size([640.0, 400.0])
+            .with_icon(window_icon()),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "ColaMD",
+        options,
+        Box::new(move |cc| {
+            fonts::install(&cc.egui_ctx);
+            style::install(&cc.egui_ctx);
+            Ok(Box::new(Shell::new(prefs)) as Box<dyn eframe::App>)
+        }),
+    )
+}
+
+fn window_icon() -> Arc<egui::IconData> {
+    eframe::icon_data::from_png_bytes(include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/icons/icon.png"
+    )))
+    .expect("assets/icons/icon.png is embedded, so it decodes")
+    .into()
+}
+
+/// Which list the sidebar shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SidebarTab {
+    Files,
+    Outline,
+}
+
+/// What waits behind the unsaved-changes prompt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    Close(usize),
+    Quit,
+}
+
+/// A button of the unsaved-changes prompt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    Save,
+    Discard,
+    Cancel,
+}
+
+/// One entry of the command palette; the menus offer the same actions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Command {
+    New,
+    Open,
+    OpenFolder,
+    Save,
+    SaveAs,
+    ExportHtml,
+    Find,
+    Replace,
+    SearchFolder,
+    SourceMode,
+    ToggleSidebar,
+    Settings,
+    About,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    Fullscreen,
+    LightTheme,
+    DarkTheme,
+    CloseTab,
+    TableRow,
+    TableColumn,
+    TableRowDelete,
+    TableColumnDelete,
+    LineEnding,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+}
+
+impl Command {
+    /// Every command, in palette order.
+    const ALL: [Command; 28] = [
+        Command::New,
+        Command::Open,
+        Command::OpenFolder,
+        Command::Save,
+        Command::SaveAs,
+        Command::ExportHtml,
+        Command::Find,
+        Command::Replace,
+        Command::SearchFolder,
+        Command::SourceMode,
+        Command::ToggleSidebar,
+        Command::Settings,
+        Command::About,
+        Command::ZoomIn,
+        Command::ZoomOut,
+        Command::ZoomReset,
+        Command::Fullscreen,
+        Command::LightTheme,
+        Command::DarkTheme,
+        Command::CloseTab,
+        Command::TableRow,
+        Command::TableColumn,
+        Command::TableRowDelete,
+        Command::TableColumnDelete,
+        Command::LineEnding,
+        Command::AlignLeft,
+        Command::AlignCenter,
+        Command::AlignRight,
+    ];
+
+    /// What the palette lists it as.
+    fn label(self, lang: Lang) -> &'static str {
+        let s = strings(lang);
+        match self {
+            Command::New => s.item_new_file,
+            Command::Open => s.item_open,
+            Command::OpenFolder => s.item_open_folder,
+            Command::Save => s.item_save,
+            Command::SaveAs => s.item_save_as,
+            Command::ExportHtml => s.item_export_html,
+            Command::Find => s.item_find,
+            Command::Replace => s.item_replace,
+            Command::SearchFolder => s.item_search_folder,
+            Command::SourceMode => s.item_source_mode,
+            Command::ToggleSidebar => s.item_toggle_sidebar,
+            Command::Settings => s.settings,
+            Command::About => s.item_about,
+            Command::ZoomIn => s.item_zoom_in,
+            Command::ZoomOut => s.item_zoom_out,
+            Command::ZoomReset => s.item_zoom_reset,
+            Command::Fullscreen => s.item_fullscreen,
+            Command::LightTheme => s.light,
+            Command::DarkTheme => s.dark,
+            Command::CloseTab => s.item_close_tab,
+            Command::TableRow => s.item_table_row,
+            Command::TableColumn => s.item_table_column,
+            Command::TableRowDelete => s.item_table_row_delete,
+            Command::TableColumnDelete => s.item_table_column_delete,
+            Command::LineEnding => s.item_line_ending,
+            Command::AlignLeft => s.item_align_left,
+            Command::AlignCenter => s.item_align_center,
+            Command::AlignRight => s.item_align_right,
+        }
+    }
+}
+
+/// The find bar and what it found.
+#[derive(Default)]
+struct Find {
+    open: bool,
+    query: String,
+    /// The replacement text, edited in the second row.
+    replace: String,
+    /// Whether the replacement row is shown.
+    replacing: bool,
+    /// Index of the match shown as current.
+    current: usize,
+    /// Asks for the keyboard focus after opening.
+    focus: bool,
+}
+
+/// The command palette: every command, filtered by what was typed.
+#[derive(Default)]
+struct Palette {
+    open: bool,
+    query: String,
+    /// Index into the filtered list.
+    selected: usize,
+    /// Asks for the keyboard focus after opening.
+    focus: bool,
+}
+
+/// Search across every text file of the open folder.
+#[derive(Default)]
+struct FolderSearch {
+    open: bool,
+    query: String,
+    /// Path, 0-based line and the line's text for each hit.
+    hits: Vec<(PathBuf, usize, String)>,
+    /// Asks for the keyboard focus after opening.
+    focus: bool,
+}
+
+/// A document tab's parts: the whole tab and its close button.
+struct Chip {
+    response: Response,
+    close: Option<Response>,
+}
+
+struct Shell {
+    lang: Lang,
+    dark: bool,
+    prefs: colamd_config::Preferences,
+    tabs: Vec<Tab>,
+    active: Option<usize>,
+    next_id: u64,
+    /// The folder the sidebar lists.
+    folder: Option<PathBuf>,
+    expanded: BTreeSet<PathBuf>,
+    /// [`tabs::list_tree`] of `folder`, rebuilt when either one changes.
+    tree: Vec<TreeEntry>,
+    sidebar_visible: bool,
+    sidebar_tab: SidebarTab,
+    /// Width of the sidebar as last drawn.
+    sidebar_width: f32,
+    /// Editor font size; zoom changes it.
+    font_size: f32,
+    /// Asks for the keyboard focus to move to the editor.
+    focus: bool,
+    /// Where the editor moves the caret to.
+    jump: Option<editor::Jump>,
+    prompt: Option<Pending>,
+    /// A failed file operation: the path and the error.
+    error: Option<(PathBuf, String)>,
+    /// A file changed on disk while its tab had unsaved edits.
+    conflict: Option<PathBuf>,
+    about: bool,
+    /// Whether the shortcut sheet is open.
+    shortcuts_help: bool,
+    /// Whether the settings dialog is open.
+    settings: bool,
+    /// Id of the tab named in the window title.
+    titled: Option<u64>,
+    /// Decoded images, kept for the life of the app.
+    images: editor::images::Images,
+    /// The find bar.
+    find: Find,
+    /// The folder-wide search window.
+    search: FolderSearch,
+    /// The command palette.
+    palette: Palette,
+    /// Whether the page shows the Markdown source instead of the styled text.
+    source: bool,
+    /// Whether every line but the caret's fades.
+    focus_mode: bool,
+    /// Whether the view keeps the caret's line centered.
+    typewriter: bool,
+    /// Saved versions of files, on disk.
+    history: VersionHistory,
+    /// The active document's versions, newest first.
+    versions: Vec<HistoryEntry>,
+    /// Whether the version history window is open.
+    versions_open: bool,
+    /// Unsaved buffers found in the recovery folder at startup.
+    recovered: Vec<tabs::Recovered>,
+    /// When the unsaved buffers were last written to the recovery folder.
+    backup_at: std::time::Instant,
+    /// Last window size, saved on exit.
+    window_size: egui::Vec2,
+}
+
+impl Shell {
+    fn new(prefs: colamd_config::Preferences) -> Self {
+        let light = Tokens::light();
+        let window_size = prefs
+            .window_size
+            .map_or(egui::vec2(1040.0, 807.0), |(w, h)| egui::vec2(w, h));
+        let mut shell = Self {
+            lang: if prefs.lang == "zh" {
+                Lang::Zh
+            } else {
+                Lang::En
+            },
+            dark: prefs.theme == "Dark",
+            sidebar_visible: prefs.sidebar_visible,
+            prefs,
+            tabs: Vec::new(),
+            active: None,
+            next_id: 0,
+            folder: None,
+            expanded: BTreeSet::new(),
+            tree: Vec::new(),
+            sidebar_tab: SidebarTab::Files,
+            sidebar_width: light.layout.sidebar_width,
+            font_size: light.typography.body,
+            focus: false,
+            jump: None,
+            prompt: None,
+            error: None,
+            conflict: None,
+            about: false,
+            shortcuts_help: false,
+            settings: false,
+            titled: None,
+            images: editor::images::Images::default(),
+            find: Find::default(),
+            search: FolderSearch::default(),
+            palette: Palette::default(),
+            source: false,
+            focus_mode: false,
+            typewriter: false,
+            history: VersionHistory::new(&history_root()),
+            versions: Vec::new(),
+            versions_open: false,
+            recovered: tabs::recover(&recovery_root()),
+            backup_at: std::time::Instant::now(),
+            window_size,
+        };
+        // A path on the command line wins over the last session's documents.
+        if std::env::args_os().len() > 1 {
+            shell.open_arguments();
+        } else {
+            shell.open_session();
+        }
+        shell
+    }
+
+    /// Reopens the documents of the last run, skipping ones that are gone.
+    fn open_session(&mut self) {
+        for path in self.prefs.session.clone() {
+            let path = PathBuf::from(path);
+            if path.is_file() {
+                self.open_file(path);
+            }
+        }
+    }
+
+    fn tokens(&self) -> Tokens {
+        if self.dark {
+            Tokens::dark()
+        } else {
+            Tokens::light()
+        }
+    }
+
+    fn untitled(&self) -> &'static str {
+        strings(self.lang).untitled
+    }
+
+    fn active_tab(&self) -> Option<&Tab> {
+        self.active.and_then(|index| self.tabs.get(index))
+    }
+
+    fn persist(&self) {
+        colamd_config::save(&self.prefs);
+    }
+
+    // ── Text commands ────────────────────────────────────────────────
+
+    fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        let index = self.active?;
+        self.tabs.get_mut(index)
+    }
+
+    /// Applies a Paragraph or Format command to the active editor's
+    /// selection and leaves the caret on the command's result.
+    fn apply_command(&mut self, ctx: &egui::Context, command: TextCommand) {
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        let id = editor::edit_id(tab.id);
+        let selection = char_selection(ctx, id);
+        let outcome = match command {
+            TextCommand::Wrap(prefix, suffix) => {
+                Some(commands::toggle_wrap(&tab.text, selection, prefix, suffix))
+            }
+            TextCommand::LinePrefix(prefix) => {
+                Some(commands::toggle_line_prefix(&tab.text, selection, prefix))
+            }
+            TextCommand::Heading(level) => Some(commands::set_heading(&tab.text, selection, level)),
+            TextCommand::Link => Some(commands::link(&tab.text, selection)),
+            TextCommand::Indent => Some(commands::indent(&tab.text, selection, INDENT)),
+            TextCommand::Outdent => Some(commands::outdent(&tab.text, selection, INDENT)),
+            TextCommand::Table => Some(commands::table(&tab.text, selection)),
+            TextCommand::TableRow => {
+                commands::table_edit(&tab.text, selection, commands::TableEdit::RowBelow)
+            }
+            TextCommand::TableRowDelete => {
+                commands::table_edit(&tab.text, selection, commands::TableEdit::DeleteRow)
+            }
+            TextCommand::TableColumn => {
+                commands::table_edit(&tab.text, selection, commands::TableEdit::ColumnAfter)
+            }
+            TextCommand::TableColumnDelete => {
+                commands::table_edit(&tab.text, selection, commands::TableEdit::DeleteColumn)
+            }
+            TextCommand::AlignColumn(align) => commands::align_column(&tab.text, selection, align),
+            TextCommand::TableCell(backward) => {
+                commands::table_next_cell(&tab.text, selection, backward)
+            }
+        };
+        let Some(outcome) = outcome else {
+            return;
+        };
+        tab.text = outcome.text;
+        tab.edited();
+        store_selection(ctx, id, outcome.selection);
+        // The edit came from outside the TextEdit; tell its undo history.
+        editor::feed_undo(ctx, id, &tab.text);
+    }
+
+    /// Copies the active editor's selection to the clipboard; with `cut`,
+    /// also deletes it.
+    fn copy_selection(&mut self, ctx: &egui::Context, cut: bool) {
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        let id = editor::edit_id(tab.id);
+        let selection = char_selection(ctx, id);
+        if selection.is_empty() {
+            return;
+        }
+        let bytes = byte_range(&tab.text, selection.clone());
+        ctx.copy_text(tab.text[bytes.clone()].to_owned());
+        if cut {
+            tab.text.replace_range(bytes, "");
+            tab.edited();
+            store_selection(ctx, id, selection.start..selection.start);
+        }
+    }
+
+    fn select_all(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        let chars = tab.text.chars().count();
+        store_selection(ctx, editor::edit_id(tab.id), 0..chars);
+    }
+
+    // ── Documents ─────────────────────────────────────────────────────
+
+    /// `colamd_egui [folder] [file…]` lists the folder in the sidebar and
+    /// opens the files.
+    fn open_arguments(&mut self) {
+        for arg in std::env::args_os().skip(1) {
+            let path = PathBuf::from(arg);
+            if path.is_dir() {
+                self.list_folder(path);
+            } else {
+                self.open_file(path);
+            }
+        }
+    }
+
+    fn pick_file(&mut self) {
+        let dialog = rfd::FileDialog::new().add_filter("Markdown", &["md", "markdown", "txt"]);
+        if let Some(path) = dialog.pick_file() {
+            self.open_file(path);
+        }
+    }
+
+    fn pick_folder(&mut self) {
+        if let Some(path) = rfd::FileDialog::new().pick_folder() {
+            self.list_folder(path);
+        }
+    }
+
+    /// Makes `path` the folder the sidebar lists, and shows the sidebar.
+    fn list_folder(&mut self, path: PathBuf) {
+        let path = tabs::plain(&path);
+        if self.folder.as_ref() != Some(&path) {
+            self.expanded.clear();
+        }
+        self.folder = Some(path);
+        self.refresh_tree();
+        self.sidebar_tab = SidebarTab::Files;
+        self.set_sidebar(true);
+    }
+
+    fn refresh_tree(&mut self) {
+        let Some(root) = &self.folder else {
+            return;
+        };
+        self.tree = tabs::list_tree(root, &self.expanded);
+    }
+
+    /// Opens `path` in a new tab, or brings the tab that has it to the front.
+    fn open_file(&mut self, path: PathBuf) {
+        let path = tabs::plain(&path);
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.path.as_ref() == Some(&path))
+        {
+            self.activate(index);
+            return;
+        }
+        let tab = match Tab::open(self.next_id, path.clone()) {
+            Ok(tab) => tab,
+            Err(error) => {
+                let message = if error.kind() == io::ErrorKind::InvalidData {
+                    strings(self.lang).not_text.to_owned()
+                } else {
+                    error.to_string()
+                };
+                self.error = Some((path, message));
+                return;
+            }
+        };
+        self.next_id += 1;
+        self.tabs.push(tab);
+        self.activate(self.tabs.len() - 1);
+        self.remember(path);
+    }
+
+    /// Keeps `path` first among the recent files, of which ten are kept.
+    fn remember(&mut self, path: PathBuf) {
+        let text = path.to_string_lossy().into_owned();
+        let recent = &mut self.prefs.recent_files;
+        recent.retain(|entry| !entry.eq_ignore_ascii_case(&text));
+        recent.insert(0, text);
+        recent.truncate(10);
+        self.persist();
+    }
+
+    /// Takes in files that changed on disk: a tab without edits reloads, a
+    /// tab with edits asks first.
+    fn check_external_change(&mut self, ctx: &egui::Context) {
+        for index in 0..self.tabs.len() {
+            if !self.tabs[index].externally_modified() {
+                continue;
+            }
+            if self.tabs[index].is_dirty() {
+                self.conflict = self.tabs[index].path.clone();
+            } else {
+                self.reload(index, ctx);
+            }
+            return;
+        }
+    }
+
+    /// Reads a tab's file again, replacing its text.
+    fn reload(&mut self, index: usize, ctx: &egui::Context) {
+        let Some(path) = self.tabs[index].path.clone() else {
+            return;
+        };
+        let id = self.tabs[index].id;
+        match Tab::open(id, path.clone()) {
+            Ok(tab) => {
+                self.tabs[index] = tab;
+                // The old cursor pointed into text that no longer exists.
+                TextEditState::default().store(ctx, editor::edit_id(id));
+            }
+            Err(error) => self.error = Some((path, error.to_string())),
+        }
+    }
+
+    fn activate(&mut self, index: usize) {
+        self.active = Some(index);
+        self.focus = true;
+    }
+
+    fn new_file(&mut self) {
+        self.tabs.push(Tab::new(self.next_id));
+        self.next_id += 1;
+        self.activate(self.tabs.len() - 1);
+    }
+
+    /// Closes a tab; one with unsaved changes asks first.
+    fn close_tab(&mut self, index: usize) {
+        if self.tabs.get(index).is_some_and(Tab::is_dirty) {
+            self.prompt = Some(Pending::Close(index));
+            return;
+        }
+        self.remove_tab(index);
+    }
+
+    fn remove_tab(&mut self, index: usize) {
+        self.tabs.remove(index);
+        self.active = self.active.and_then(|active| match active.cmp(&index) {
+            Ordering::Greater => Some(active - 1),
+            Ordering::Equal if self.tabs.is_empty() => None,
+            Ordering::Equal => Some(index.min(self.tabs.len() - 1)),
+            Ordering::Less => Some(active),
+        });
+        self.focus = self.active.is_some();
+    }
+
+    /// Saves the active tab, asking where to put one that was never saved.
+    fn save(&mut self) {
+        let Some(index) = self.active else {
+            return;
+        };
+        let path = self.tabs.get(index).and_then(|tab| tab.path.clone());
+        match path {
+            Some(path) => self.save_to(index, path),
+            None => self.save_as(index),
+        }
+    }
+
+    fn save_to(&mut self, index: usize, path: PathBuf) {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        if let Err(error) = tab.save(path.clone()) {
+            self.error = Some((path, error.to_string()));
+            return;
+        }
+        // Every save leaves a version behind, so the history can go back.
+        let _ = self.history.record(&path, &tab.text, None);
+        self.remember(path);
+        // A new file may have appeared in the listed folder.
+        self.refresh_tree();
+    }
+
+    fn save_as_active(&mut self) {
+        if let Some(index) = self.active {
+            self.save_as(index);
+        }
+    }
+
+    fn save_as(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let mut dialog = rfd::FileDialog::new().add_filter("Markdown", &["md"]);
+        dialog = match &tab.path {
+            Some(path) => dialog
+                .set_directory(path.parent().unwrap_or(path))
+                .set_file_name(tab.name(self.untitled())),
+            None => dialog.set_file_name("untitled.md"),
+        };
+        let Some(path) = dialog.save_file() else {
+            return;
+        };
+        self.titled = None;
+        self.save_to(index, path);
+    }
+
+    fn export_html(&mut self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let title = tab.name(self.untitled()).to_owned();
+        let html = colamd_markdown::export::to_html_document(&tab.text, &title);
+        let dialog = rfd::FileDialog::new()
+            .add_filter("HTML", &["html"])
+            .set_file_name(format!("{title}.html"));
+        let Some(path) = dialog.save_file() else {
+            return;
+        };
+        if let Err(error) = colamd_fs::atomic_write(&path, html.as_bytes()) {
+            self.error = Some((path, error.to_string()));
+        }
+    }
+
+    // ── Unsaved changes ───────────────────────────────────────────────
+
+    /// The dirty tab the prompt asks about, if any is left.
+    fn prompted(&self) -> Option<usize> {
+        match self.prompt? {
+            Pending::Close(index) => self
+                .tabs
+                .get(index)
+                .filter(|tab| tab.is_dirty())
+                .map(|_| index),
+            Pending::Quit => self.tabs.iter().position(Tab::is_dirty),
+        }
+    }
+
+    /// Carries out what the prompt was waiting for.
+    fn resolve_prompt(&mut self, ctx: &egui::Context) {
+        match self.prompt.take() {
+            Some(Pending::Close(index)) => self.remove_tab(index),
+            Some(Pending::Quit) => ctx.send_viewport_cmd(ViewportCommand::Close),
+            None => {}
+        }
+    }
+
+    /// A close request only goes through when no tab has unsaved changes;
+    /// otherwise it is canceled and the prompt takes over.
+    fn close_request(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|input| input.viewport().close_requested()) {
+            return;
+        }
+        if self.tabs.iter().any(Tab::is_dirty) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            if self.prompt.is_none() {
+                self.prompt = Some(Pending::Quit);
+            }
+        }
+    }
+
+    fn save_prompted(&mut self, ctx: &egui::Context, index: usize) {
+        match self.tabs.get(index).and_then(|tab| tab.path.clone()) {
+            Some(path) => self.save_to(index, path),
+            None => self.save_as(index),
+        }
+        if self.prompted().is_none() {
+            self.resolve_prompt(ctx);
+        }
+    }
+
+    // ── Preferences ───────────────────────────────────────────────────
+
+    fn set_sidebar(&mut self, visible: bool) {
+        self.sidebar_visible = visible;
+        self.prefs.sidebar_visible = visible;
+        self.persist();
+    }
+
+    /// Toggles the sidebar's outline, showing the sidebar if needed.
+    fn toggle_outline(&mut self) {
+        let shown = self.sidebar_visible && self.sidebar_tab == SidebarTab::Outline;
+        self.sidebar_tab = SidebarTab::Outline;
+        self.set_sidebar(!shown);
+    }
+
+    fn set_dark(&mut self, dark: bool) {
+        self.dark = dark;
+        self.prefs.theme = if dark { "Dark" } else { "Light" }.to_owned();
+        self.persist();
+    }
+
+    fn set_lang(&mut self, lang: Lang) {
+        self.lang = lang;
+        self.prefs.lang = if lang == Lang::Zh { "zh" } else { "en" }.to_owned();
+        self.persist();
+    }
+
+    fn zoom(&mut self, step: f32) {
+        // The bounds the iced shell has always used.
+        self.font_size = (self.font_size + step).clamp(8.0, 32.0);
+    }
+
+    fn reset_zoom(&mut self) {
+        self.font_size = self.tokens().typography.body;
+    }
+
+    // ── Input ─────────────────────────────────────────────────────────
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        let cmd = Modifiers::COMMAND;
+        // Most specific first: `consume_key` ignores extra Shift and Alt.
+        let (
+            save_as,
+            export,
+            open,
+            save,
+            new,
+            close,
+            sidebar,
+            fullscreen,
+            zoom_in,
+            zoom_out,
+            zoom_reset,
+            search,
+            find,
+            source,
+            replace,
+            palette,
+            indent,
+            outdent,
+            bold,
+            italic,
+            link,
+        ) = ctx.input_mut(|input| {
+            (
+                input.consume_key(cmd | Modifiers::SHIFT, Key::S),
+                input.consume_key(cmd | Modifiers::SHIFT, Key::E),
+                input.consume_key(cmd, Key::O),
+                input.consume_key(cmd, Key::S),
+                input.consume_key(cmd, Key::N),
+                input.consume_key(cmd, Key::W),
+                input.consume_key(cmd | Modifiers::SHIFT, Key::B),
+                input.consume_key(Modifiers::NONE, Key::F11),
+                input.consume_key(cmd, Key::Equals) || input.consume_key(cmd, Key::Plus),
+                input.consume_key(cmd, Key::Minus),
+                input.consume_key(cmd, Key::Num0),
+                input.consume_key(cmd | Modifiers::SHIFT, Key::F),
+                input.consume_key(cmd, Key::F),
+                input.consume_key(cmd, Key::Slash),
+                input.consume_key(cmd, Key::H),
+                input.consume_key(cmd | Modifiers::SHIFT, Key::P),
+                input.consume_key(cmd, Key::CloseBracket),
+                input.consume_key(cmd, Key::OpenBracket),
+                input.consume_key(cmd, Key::B),
+                input.consume_key(cmd, Key::I),
+                input.consume_key(cmd, Key::K),
+            )
+        });
+        if save_as {
+            self.save_as_active();
+        }
+        if export {
+            self.export_html();
+        }
+        if open {
+            self.pick_file();
+        }
+        if save {
+            self.save();
+        }
+        if new {
+            self.new_file();
+        }
+        if close && let Some(index) = self.active {
+            self.close_tab(index);
+        }
+        if sidebar {
+            self.set_sidebar(!self.sidebar_visible);
+        }
+        if fullscreen {
+            toggle_fullscreen(ctx);
+        }
+        if zoom_in {
+            self.zoom(1.0);
+        }
+        if zoom_out {
+            self.zoom(-1.0);
+        }
+        if zoom_reset {
+            self.reset_zoom();
+        }
+        if find {
+            self.open_find();
+        }
+        if search {
+            self.open_search();
+        }
+        if source {
+            self.source = !self.source;
+        }
+        if replace {
+            self.open_replace();
+        }
+        if palette {
+            self.open_palette();
+        }
+        if indent {
+            self.apply_command(ctx, TextCommand::Indent);
+        }
+        if outdent {
+            self.apply_command(ctx, TextCommand::Outdent);
+        }
+        if bold {
+            self.apply_command(ctx, TextCommand::Wrap("**", "**"));
+        }
+        if italic {
+            self.apply_command(ctx, TextCommand::Wrap("*", "*"));
+        }
+        if link {
+            self.apply_command(ctx, TextCommand::Link);
+        }
+        self.handle_tab(ctx);
+        if ctx.input_mut(|input| input.consume_key(cmd, Key::Comma)) {
+            self.settings = true;
+        }
+    }
+
+    /// Tab indents with spaces, or walks a table's cells; Shift+Tab undoes
+    /// both. Only while the editor has the focus, so fields and menus keep
+    /// their own meaning for the key.
+    fn handle_tab(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let id = editor::edit_id(tab.id);
+        if !ctx.memory(|memory| memory.has_focus(id)) {
+            return;
+        }
+        let selection = char_selection(ctx, id);
+        let table = commands::in_table(&tab.text, selection);
+        let backward = ctx.input_mut(|input| input.consume_key(Modifiers::SHIFT, Key::Tab));
+        let forward =
+            !backward && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Tab));
+        if !(backward || forward) {
+            return;
+        }
+        self.apply_command(
+            ctx,
+            match (table, backward) {
+                (true, backward) => TextCommand::TableCell(backward),
+                (false, true) => TextCommand::Outdent,
+                (false, false) => TextCommand::Indent,
+            },
+        );
+    }
+
+    fn open_palette(&mut self) {
+        self.palette.open = true;
+        self.palette.focus = true;
+        self.palette.query.clear();
+        self.palette.selected = 0;
+    }
+
+    /// Opens what was dropped on the window, with a hint while it hovers.
+    fn dropped_files(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        let dropped = ctx.input(|input| input.raw.dropped_files.clone());
+        for file in dropped {
+            let Some(path) = file.path else {
+                continue;
+            };
+            if path.is_dir() {
+                self.list_folder(path);
+            } else {
+                self.open_file(path);
+            }
+        }
+        if ctx.input(|input| input.raw.hovered_files.is_empty()) {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        let painter = ctx.debug_painter();
+        let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+        let stroke = Stroke::new(control.border_width * 2.0, style::color(colors.accent));
+        painter.rect_stroke(
+            screen.shrink(control.space_lg),
+            control.radius_large,
+            stroke,
+        );
+        let galley = painter.layout_no_wrap(
+            strings(self.lang).drop_hint.to_owned(),
+            FontId::proportional(typography.h3),
+            style::color(colors.text),
+        );
+        let rect = Rect::from_center_size(
+            screen.center(),
+            galley.size() + egui::vec2(control.space_xl, control.space_lg),
+        );
+        painter.rect_filled(rect, control.radius_large, style::color(colors.overlay));
+        painter.rect_stroke(
+            rect,
+            control.radius_large,
+            Stroke::new(control.border_width, style::color(colors.border)),
+        );
+        painter.galley(
+            rect.center() - galley.size() / 2.0,
+            galley,
+            style::color(colors.text),
+        );
+    }
+
+    fn open_find(&mut self) {
+        if self.active.is_some() {
+            self.find.open = true;
+            self.find.focus = true;
+        }
+    }
+
+    fn open_replace(&mut self) {
+        self.open_find();
+        self.find.replacing = true;
+    }
+
+    /// Opens the folder-wide search window.
+    fn open_search(&mut self) {
+        self.search.open = true;
+        self.search.focus = true;
+    }
+
+    /// Fills the search window with every hit of the query in the folder.
+    fn run_search(&mut self) {
+        self.search.hits.clear();
+        let Some(folder) = self.folder.clone() else {
+            return;
+        };
+        let query = self.search.query.to_lowercase();
+        if query.is_empty() {
+            return;
+        }
+        for path in files_under(&folder) {
+            let text_file = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| matches!(extension, "md" | "markdown" | "txt"));
+            if !text_file {
+                continue;
+            }
+            let Ok(file) = colamd_fs::read_text_file(&path) else {
+                continue;
+            };
+            for (number, line) in file.text.lines().enumerate() {
+                if line.to_lowercase().contains(&query) {
+                    self.search
+                        .hits
+                        .push((path.clone(), number, line.trim().to_owned()));
+                    if self.search.hits.len() >= SEARCH_HITS {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The folder-wide search window: query, then the hits.
+    fn folder_search(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        if !self.search.open {
+            return;
+        }
+        let s = strings(self.lang);
+        let (mut run, mut opened, mut close) = (false, None, false);
+        let shown = overlay_dialog(
+            ctx,
+            tokens,
+            "folder search",
+            s.item_search_folder,
+            s.close,
+            tokens.layout.sidebar_width * 2.2,
+            |ui| {
+                let (control, colors, typography) =
+                    (&tokens.control, &tokens.colors, &tokens.typography);
+                ui.horizontal(|ui| {
+                    let gap = ui.spacing().item_spacing.x;
+                    let button_text_width = ui
+                        .painter()
+                        .layout_no_wrap(
+                            s.item_find.to_owned(),
+                            FontId::new(typography.ui, FontFamily::Proportional),
+                            style::color(colors.on_accent),
+                        )
+                        .size()
+                        .x;
+                    let button_width =
+                        (button_text_width + 2.0 * control.space_md).max(control.space_xl * 2.5);
+                    let field_width =
+                        (ui.available_width() - button_width - gap - 2.0 * control.space_md)
+                            .max(control.hit_min * 3.0);
+                    let field = text_input(
+                        ui,
+                        tokens,
+                        &mut self.search.query,
+                        TextInputOptions {
+                            id: "folder search query",
+                            hint: s.search_placeholder,
+                            width: field_width,
+                            font_size: typography.ui,
+                            leading: Some(search_icon),
+                        },
+                    );
+                    if self.search.focus {
+                        field.request_focus();
+                        self.search.focus = false;
+                    }
+                    if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                        run = true;
+                        field.request_focus();
+                    }
+                    if style::primary_button(
+                        ui,
+                        tokens,
+                        s.item_find,
+                        egui::vec2(button_width, control.button_height),
+                    )
+                    .clicked()
+                    {
+                        run = true;
+                    }
+                });
+                ui.add_space(control.space_sm);
+                if self.search.query.trim().is_empty() {
+                    ui.add_space(control.space_xl);
+                    ui.vertical_centered(|ui| {
+                        dialog_copy(ui, tokens, s.folder_search_prompt);
+                    });
+                    ui.add_space(control.space_xl);
+                } else if self.search.hits.is_empty() {
+                    ui.add_space(control.space_xl);
+                    ui.vertical_centered(|ui| {
+                        dialog_copy(ui, tokens, s.no_results);
+                    });
+                    ui.add_space(control.space_xl);
+                } else {
+                    ui.label(
+                        RichText::new(s.match_count(self.search.hits.len()))
+                            .font(FontId::proportional(typography.caption))
+                            .color(style::color(colors.text_tertiary)),
+                    );
+                    egui::ScrollArea::vertical()
+                        .id_salt("folder search results")
+                        .max_height(tokens.layout.sidebar_width * 1.65)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = control.space_xs;
+                            for (path, line, text) in &self.search.hits {
+                                let name = path.file_name().map_or_else(
+                                    || String::from("?"),
+                                    |name| name.to_string_lossy().into_owned(),
+                                );
+                                if search_result_row(ui, tokens, &name, *line, text).clicked() {
+                                    opened = Some((path.clone(), *line));
+                                }
+                            }
+                        });
+                }
+                dialog_footer(ui, tokens, |ui| {
+                    if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                        close = true;
+                    }
+                });
+            },
+        );
+        if shown.is_some_and(|(_, closed)| closed)
+            || ctx.input(|input| input.key_pressed(Key::Escape))
+        {
+            close = true;
+        }
+        if close {
+            self.search.open = false;
+        }
+        if run {
+            self.run_search();
+        }
+        if let Some((path, line)) = opened {
+            self.search.open = false;
+            self.open_file(path);
+            self.jump = Some(editor::Jump::Line(line));
+        }
+    }
+
+    fn close_find(&mut self, ctx: &egui::Context) {
+        self.find.open = false;
+        self.find.focus = false;
+        if let Some(tab) = self.active_tab() {
+            ctx.memory_mut(|memory| memory.request_focus(editor::edit_id(tab.id)));
+        }
+    }
+
+    /// The window follows the appearance too: SetTheme is what turns the
+    /// system title bar dark on platforms that support it.
+    fn sync_theme(&mut self, ctx: &egui::Context) {
+        let theme = if self.dark { Theme::Dark } else { Theme::Light };
+        if ctx.theme() != theme {
+            ctx.set_theme(theme);
+            ctx.send_viewport_cmd(ViewportCommand::SetTheme(if self.dark {
+                egui::SystemTheme::Dark
+            } else {
+                egui::SystemTheme::Light
+            }));
+        }
+    }
+
+    /// Names the active document in the window title, when it changes.
+    fn sync_title(&mut self, ctx: &egui::Context) {
+        let id = self.active_tab().map(|tab| tab.id);
+        if id == self.titled {
+            return;
+        }
+        self.titled = id;
+        let title = match self.active_tab() {
+            Some(tab) => format!("{} - ColaMD", tab.name(self.untitled())),
+            None => "ColaMD".to_owned(),
+        };
+        ctx.send_viewport_cmd(ViewportCommand::Title(title));
+    }
+
+    // ── Menus ─────────────────────────────────────────────────────────
+
+    fn menu_bar(&mut self, ui: &mut Ui) {
+        let s = strings(self.lang);
+        ui.menu_button(s.menu_file, |ui| self.file_menu(ui));
+        ui.menu_button(s.menu_edit, |ui| self.edit_menu(ui));
+        ui.menu_button(s.menu_paragraph, |ui| self.paragraph_menu(ui));
+        ui.menu_button(s.menu_format, |ui| self.format_menu(ui));
+        ui.menu_button(s.menu_view, |ui| self.view_menu(ui));
+        ui.menu_button(s.theme, |ui| self.theme_menu(ui));
+        ui.menu_button(s.menu_help, |ui| self.help_menu(ui));
+    }
+
+    fn file_menu(&mut self, ui: &mut Ui) {
+        let s = strings(self.lang);
+        let muted = style::color(self.tokens().colors.text_tertiary);
+        let (active, tabs) = (self.active.is_some(), !self.tabs.is_empty());
+        if ui.add(menu_item(s.item_new_file, "Ctrl+N")).clicked() {
+            self.new_file();
+        }
+        if ui.add(menu_item(s.item_open, "Ctrl+O")).clicked() {
+            self.pick_file();
+        }
+        if ui.add(menu_item(s.item_open_folder, "")).clicked() {
+            self.pick_folder();
+        }
+        ui.separator();
+        if ui
+            .add_enabled(active, menu_item(s.item_save, "Ctrl+S"))
+            .clicked()
+        {
+            self.save();
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_save_as, "Ctrl+Shift+S"))
+            .clicked()
+        {
+            self.save_as_active();
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_export_html, "Ctrl+Shift+E"))
+            .clicked()
+        {
+            self.export_html();
+        }
+        if ui
+            .add_enabled(active, menu_item(s.version_history, ""))
+            .clicked()
+        {
+            self.open_versions();
+        }
+        if ui
+            .add_enabled(tabs, menu_item(s.item_close_tab, "Ctrl+W"))
+            .clicked()
+            && let Some(index) = self.active
+        {
+            self.close_tab(index);
+        }
+        ui.separator();
+        if ui.add(menu_item(s.settings, "Ctrl+,")).clicked() {
+            self.settings = true;
+        }
+        if !self.prefs.recent_files.is_empty() {
+            ui.separator();
+            ui.add(egui::Label::new(
+                RichText::new(s.recent_files)
+                    .text_style(TextStyle::Small)
+                    .color(muted),
+            ));
+            let recent = self.prefs.recent_files.clone();
+            for entry in recent.iter().take(6) {
+                let name = Path::new(entry)
+                    .file_name()
+                    .map(|name| name.to_string_lossy())
+                    .unwrap_or_default();
+                if ui.add(menu_item(&name, "")).clicked() {
+                    self.open_file(PathBuf::from(entry));
+                }
+            }
+            if ui.add(menu_item(s.clear_recent, "")).clicked() {
+                self.prefs.recent_files.clear();
+                self.persist();
+            }
+        }
+    }
+
+    fn view_menu(&mut self, ui: &mut Ui) {
+        let s = strings(self.lang);
+        let tokens = self.tokens();
+        // A gutter for the check marks, so a toggle and a plain entry keep
+        // their labels in one column (egui's checkbox pushes toggles right).
+        ui.spacing_mut().button_padding.x += tokens.control.space_lg;
+        if ui.add(menu_item(s.item_zoom_in, "Ctrl+=")).clicked() {
+            self.zoom(1.0);
+        }
+        if ui.add(menu_item(s.item_zoom_out, "Ctrl+-")).clicked() {
+            self.zoom(-1.0);
+        }
+        if ui.add(menu_item(s.item_zoom_reset, "Ctrl+0")).clicked() {
+            self.reset_zoom();
+        }
+        if ui.add(menu_item(s.item_fullscreen, "F11")).clicked() {
+            toggle_fullscreen(ui.ctx());
+        }
+        ui.separator();
+        if check_item(
+            ui,
+            &tokens,
+            self.sidebar_visible,
+            s.item_toggle_sidebar,
+            "Ctrl+Shift+B",
+        ) {
+            self.set_sidebar(!self.sidebar_visible);
+        }
+        let outline = self.sidebar_visible && self.sidebar_tab == SidebarTab::Outline;
+        if check_item(ui, &tokens, outline, s.outline, "") {
+            self.toggle_outline();
+        }
+        let source = self.source;
+        if check_item(ui, &tokens, source, s.item_source_mode, "Ctrl+/") {
+            self.source = !source;
+        }
+        let focus = self.focus_mode;
+        if check_item(ui, &tokens, focus, s.item_focus_mode, "") {
+            self.focus_mode = !focus;
+        }
+        let typewriter = self.typewriter;
+        if check_item(ui, &tokens, typewriter, s.item_typewriter_mode, "") {
+            self.typewriter = !typewriter;
+        }
+        if ui
+            .add(menu_item(s.command_palette, "Ctrl+Shift+P"))
+            .clicked()
+        {
+            self.open_palette();
+        }
+    }
+
+    fn edit_menu(&mut self, ui: &mut Ui) {
+        let s = strings(self.lang);
+        let active = self.active.is_some();
+        if ui
+            .add_enabled(active, menu_item(s.item_copy, "Ctrl+C"))
+            .clicked()
+        {
+            self.copy_selection(ui.ctx(), false);
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_cut, "Ctrl+X"))
+            .clicked()
+        {
+            self.copy_selection(ui.ctx(), true);
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_select_all, "Ctrl+A"))
+            .clicked()
+        {
+            self.select_all(ui.ctx());
+        }
+        ui.separator();
+        if ui
+            .add_enabled(active, menu_item(s.item_find, "Ctrl+F"))
+            .clicked()
+        {
+            self.open_find();
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_replace, "Ctrl+H"))
+            .clicked()
+        {
+            self.open_replace();
+        }
+        if ui
+            .add_enabled(
+                self.folder.is_some(),
+                menu_item(s.item_search_folder, "Ctrl+Shift+F"),
+            )
+            .clicked()
+        {
+            self.open_search();
+        }
+    }
+
+    fn paragraph_menu(&mut self, ui: &mut Ui) {
+        let s = strings(self.lang);
+        let active = self.active.is_some();
+        for level in 1..=6u8 {
+            let label = format!("{} {level}", s.item_heading);
+            if ui.add_enabled(active, menu_item(&label, "")).clicked() {
+                self.apply_command(ui.ctx(), TextCommand::Heading(Some(level)));
+            }
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_paragraph, ""))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::Heading(None));
+        }
+        ui.separator();
+        let prefixes = [
+            (s.item_bullet_list, "- "),
+            (s.item_ordered_list, "1. "),
+            (s.item_block_quote, "> "),
+        ];
+        for (label, prefix) in prefixes {
+            if ui.add_enabled(active, menu_item(label, "")).clicked() {
+                self.apply_command(ui.ctx(), TextCommand::LinePrefix(prefix));
+            }
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_code_block, ""))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::Wrap("```\n", "\n```"));
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_table, ""))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::Table);
+        }
+        for (label, command) in [
+            (s.item_table_row, TextCommand::TableRow),
+            (s.item_table_column, TextCommand::TableColumn),
+            (s.item_table_row_delete, TextCommand::TableRowDelete),
+            (s.item_table_column_delete, TextCommand::TableColumnDelete),
+        ] {
+            if ui.add_enabled(active, menu_item(label, "")).clicked() {
+                self.apply_command(ui.ctx(), command);
+            }
+        }
+        for (label, align) in [
+            (s.item_align_left, commands::ColumnAlign::Left),
+            (s.item_align_center, commands::ColumnAlign::Center),
+            (s.item_align_right, commands::ColumnAlign::Right),
+        ] {
+            if ui.add_enabled(active, menu_item(label, "")).clicked() {
+                self.apply_command(ui.ctx(), TextCommand::AlignColumn(align));
+            }
+        }
+        ui.separator();
+        if ui
+            .add_enabled(active, menu_item(s.item_indent, "Ctrl+]"))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::Indent);
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_outdent, "Ctrl+["))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::Outdent);
+        }
+    }
+
+    fn format_menu(&mut self, ui: &mut Ui) {
+        let s = strings(self.lang);
+        let active = self.active.is_some();
+        let items = [
+            (s.item_bold, "Ctrl+B", TextCommand::Wrap("**", "**")),
+            (s.item_italic, "Ctrl+I", TextCommand::Wrap("*", "*")),
+            (s.item_strikethrough, "", TextCommand::Wrap("~~", "~~")),
+            (s.item_inline_code, "", TextCommand::Wrap("`", "`")),
+            (s.item_link, "Ctrl+K", TextCommand::Link),
+        ];
+        for (label, shortcut, command) in items {
+            if ui.add_enabled(active, menu_item(label, shortcut)).clicked() {
+                self.apply_command(ui.ctx(), command);
+            }
+        }
+        ui.separator();
+        if ui
+            .add_enabled(active, menu_item(s.item_line_ending, ""))
+            .clicked()
+            && let Some(tab) = self.active_tab_mut()
+        {
+            tab.toggle_line_ending();
+        }
+    }
+
+    fn theme_menu(&mut self, ui: &mut Ui) {
+        let s = strings(self.lang);
+        let tokens = self.tokens();
+        ui.spacing_mut().button_padding.x += tokens.control.space_lg;
+        if check_item(ui, &tokens, !self.dark, s.light, "") {
+            self.set_dark(false);
+        }
+        if check_item(ui, &tokens, self.dark, s.dark, "") {
+            self.set_dark(true);
+        }
+    }
+
+    fn help_menu(&mut self, ui: &mut Ui) {
+        let s = strings(self.lang);
+        if ui.add(menu_item(s.item_shortcuts, "")).clicked() {
+            self.shortcuts_help = true;
+        }
+        if ui.add(menu_item(s.item_about, "")).clicked() {
+            self.about = true;
+        }
+    }
+
+    // ── Row under the menu bar ────────────────────────────────────────
+
+    /// The row under the menu bar: open documents, with new-tab pinned right.
+    fn tab_row(&mut self, ui: &mut Ui, tokens: &Tokens) {
+        let s = strings(self.lang);
+        let control = &tokens.control;
+        let row = ui.max_rect();
+
+        // The "+" is pinned to the right edge; only the tabs scroll.
+        let plus = control.hit_min;
+        let mut strip = ui.new_child(
+            UiBuilder::new()
+                .id_salt("documents")
+                .max_rect(Rect::from_min_max(
+                    egui::pos2(row.left() + control.space_md, row.top()),
+                    egui::pos2(
+                        row.right() - control.space_sm - plus - control.space_xs,
+                        row.bottom(),
+                    ),
+                ))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        strip.spacing_mut().item_spacing.x = control.space_xs;
+        let (active, tabs) = (self.active, self.tabs.as_slice());
+        let (mut activated, mut closing): (Option<usize>, Option<usize>) = (None, None);
+        ScrollArea::horizontal()
+            .auto_shrink([false; 2])
+            .show(&mut strip, |ui| {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    for (index, tab) in tabs.iter().enumerate() {
+                        let tab_chip = document_tab(
+                            ui,
+                            tab.name(s.untitled),
+                            Some(index) == active,
+                            tab.is_dirty(),
+                            tokens,
+                        );
+                        if tab_chip.close.is_some_and(|close| close.clicked()) {
+                            closing = Some(index);
+                        } else if tab_chip.response.middle_clicked() {
+                            // Middle click closes a tab, like every tabbed app.
+                            closing = Some(index);
+                        } else if tab_chip.response.clicked() {
+                            activated = Some(index);
+                        }
+                        // The active tab stays in view however many are open.
+                        if Some(index) == active
+                            && !ui.clip_rect().contains_rect(tab_chip.response.rect)
+                        {
+                            tab_chip.response.scroll_to_me(Some(Align::Center));
+                        }
+                    }
+                });
+            });
+        let mut corner = ui.new_child(
+            UiBuilder::new()
+                .id_salt("new tab")
+                .max_rect(Rect::from_min_max(
+                    egui::pos2(row.right() - control.space_sm - plus, row.top()),
+                    egui::pos2(row.right() - control.space_sm, row.bottom()),
+                ))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let new = icon_button(&mut corner, tokens, plus_icon)
+            .on_hover_text(s.item_new_file)
+            .clicked();
+        if let Some(index) = closing {
+            self.close_tab(index);
+        }
+        if let Some(index) = activated {
+            self.activate(index);
+        }
+        if new {
+            self.new_file();
+        }
+    }
+
+    // ── Sidebar ───────────────────────────────────────────────────────
+
+    /// The sidebar's own view switches, kept under the document strip.
+    fn sidebar_tabs(&mut self, ui: &mut Ui, tokens: &Tokens) {
+        let s = strings(self.lang);
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), tokens.layout.tab_height),
+            Sense::hover(),
+        );
+        let mut tabs = ui.new_child(
+            UiBuilder::new()
+                .id_salt("sidebar tabs")
+                .max_rect(rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let mut switch = None;
+        for (tab, label) in [
+            (SidebarTab::Files, s.menu_file),
+            (SidebarTab::Outline, s.outline),
+        ] {
+            if sidebar_tab(&mut tabs, label, self.sidebar_tab == tab, tokens).clicked() {
+                switch = Some(tab);
+            }
+        }
+        if let Some(tab) = switch {
+            self.sidebar_tab = tab;
+        }
+    }
+
+    fn sidebar(&mut self, ui: &mut Ui, tokens: &Tokens) {
+        self.sidebar_tabs(ui, tokens);
+        ui.add_space(tokens.control.space_sm);
+        match self.sidebar_tab {
+            SidebarTab::Files => self.file_tree(ui, tokens),
+            SidebarTab::Outline => self.outline(ui, tokens),
+        }
+        // Keep the panel as wide as it was given, however short the list is.
+        ui.expand_to_include_rect(ui.max_rect());
+    }
+
+    fn file_tree(&mut self, ui: &mut Ui, tokens: &Tokens) {
+        if self.folder.is_none() {
+            hint(ui, tokens, strings(self.lang).no_folder_open);
+            return;
+        }
+        let open = self.active_tab().and_then(|tab| tab.path.as_deref());
+        let mut clicked = None;
+        ScrollArea::vertical()
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for (index, entry) in self.tree.iter().enumerate() {
+                    let selected = open == Some(entry.path.as_path());
+                    if tree_row(ui, entry, selected, tokens).clicked() {
+                        clicked = Some(index);
+                    }
+                }
+            });
+        // Clicking a folder folds or unfolds it, clicking a document opens it.
+        if let Some(index) = clicked
+            && let Some(entry) = self.tree.get(index)
+        {
+            let (path, dir) = (entry.path.clone(), entry.dir);
+            if dir {
+                if !self.expanded.remove(&path) {
+                    self.expanded.insert(path);
+                }
+                self.refresh_tree();
+            } else {
+                self.open_file(path);
+            }
+        }
+    }
+
+    fn outline(&mut self, ui: &mut Ui, tokens: &Tokens) {
+        let Some(headings) = self.active_tab().map(|tab| tab.outline.as_slice()) else {
+            return;
+        };
+        if headings.is_empty() {
+            hint(ui, tokens, strings(self.lang).outline_empty);
+            return;
+        }
+        // The section the caret is in: its heading is the last one above it.
+        let line = self.active_tab().map_or(0, |tab| {
+            TextEditState::load(ui.ctx(), editor::edit_id(tab.id))
+                .and_then(|state| state.cursor.char_range())
+                .map_or(0, |range| {
+                    tab.text
+                        .chars()
+                        .take(range.primary.index)
+                        .filter(|char| *char == '\n')
+                        .count()
+                })
+        });
+        let current = headings
+            .iter()
+            .rfind(|heading| heading.line <= line)
+            .map(|heading| heading.line);
+        let mut jump: Option<editor::Jump> = None;
+        ScrollArea::vertical()
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for heading in headings {
+                    let active = Some(heading.line) == current;
+                    if outline_row(ui, heading, tokens, active).clicked() {
+                        jump = Some(editor::Jump::Line(heading.line));
+                    }
+                }
+            });
+        self.jump = jump;
+    }
+
+    // ── Page and footer ───────────────────────────────────────────────
+
+    fn content(&mut self, ui: &mut Ui, tokens: &Tokens) {
+        let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
+        // A single sheet of paper floats over the desk. Its width is readable,
+        // never a full-width pane, and its height fills the shelf below the docs.
+        let area = ui.max_rect();
+        let margin_y = control.space_md;
+        let sheet_width = (area.width() - 2.0 * control.space_lg)
+            .max(1.0)
+            .min(layout.content_max_width);
+        let sheet = Rect::from_min_size(
+            egui::pos2(area.center().x - sheet_width / 2.0, area.top() + margin_y),
+            egui::vec2(sheet_width, (area.height() - 2.0 * margin_y).max(1.0)),
+        );
+        let frame = egui::Frame::none()
+            .fill(style::color(colors.bg))
+            .stroke(Stroke::new(
+                control.border_width,
+                style::color(colors.border),
+            ))
+            .rounding(Rounding::same(control.radius_large))
+            .shadow(style::shadow(tokens));
+        ui.painter().add(frame.paint(sheet));
+        let mut sheet_ui = ui.new_child(
+            UiBuilder::new()
+                .id_salt("page sheet")
+                .max_rect(sheet)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        sheet_ui.set_clip_rect(sheet);
+
+        let (jump, font_size) = (self.jump.take(), self.font_size);
+        let found = if self.find.open {
+            self.active_tab().map(|tab| {
+                let matches = editor::find::all(&tab.text, &self.find.query);
+                let current =
+                    (!matches.is_empty()).then(|| self.find.current.min(matches.len() - 1));
+                editor::Found { matches, current }
+            })
+        } else {
+            None
+        };
+        let tab = self.active.and_then(|index| self.tabs.get_mut(index));
+        if let Some(tab) = tab {
+            // Find matches jump while the query field keeps the keyboard.
+            if jump.is_some() && !self.find.open {
+                sheet_ui
+                    .ctx()
+                    .memory_mut(|memory| memory.request_focus(editor::edit_id(tab.id)));
+            }
+            let page = editor::Page {
+                jump,
+                found,
+                source: self.source,
+                focus: self.focus_mode,
+                typewriter: self.typewriter,
+            };
+            editor::show(
+                &mut sheet_ui,
+                tab,
+                tokens,
+                font_size,
+                &page,
+                &mut self.images,
+            );
+            self.find_bar(&mut sheet_ui, tokens);
+            return;
+        }
+        self.empty_state(&mut sheet_ui, tokens);
+    }
+
+    /// The floating find bar at the top right of the page.
+    fn find_bar(&mut self, ui: &mut Ui, tokens: &Tokens) {
+        if !self.find.open {
+            return;
+        }
+        let s = strings(self.lang);
+        let matches = self
+            .active_tab()
+            .map(|tab| editor::find::all(&tab.text, &self.find.query))
+            .unwrap_or_default();
+        let (count, current, replacing) = (matches.len(), self.find.current, self.find.replacing);
+        let focus = std::mem::take(&mut self.find.focus);
+        let query = &mut self.find.query;
+        let replacement = &mut self.find.replace;
+        let (mut next, mut prev, mut close, mut changed) = (false, false, false, false);
+        let (mut once, mut every) = (false, false);
+        let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+        let muted = style::color(colors.text_tertiary);
+        let shown = if count == 0 {
+            0
+        } else {
+            current.min(count - 1) + 1
+        };
+        let counter = format!("{shown}/{count}");
+        let counter_width = ui
+            .painter()
+            .layout_no_wrap(
+                counter.clone(),
+                FontId::new(typography.caption, FontFamily::Monospace),
+                muted,
+            )
+            .size()
+            .x;
+        let page = ui.max_rect();
+        let bar_width = (tokens.layout.sidebar_width * 1.65)
+            .min((page.width() - 2.0 * control.space_md).max(control.hit_min * 4.0));
+        let field_width = (bar_width
+            - 3.0 * control.hit_min
+            - counter_width
+            - 8.0 * control.space_xs
+            - control.border_width)
+            .max(control.hit_min * 4.0);
+        // Inside the paper's top-right corner.
+        let top = page.top() - ui.ctx().screen_rect().top() + control.space_sm;
+        let right = ui.ctx().screen_rect().right() - page.right() + control.space_md;
+        egui::Area::new(egui::Id::new("find bar"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::RIGHT_TOP, egui::vec2(-right, top))
+            .show(ui.ctx(), |ui| {
+                style::overlay_frame(tokens, control.space_md).show(ui, |ui| {
+                    ui.set_width(bar_width);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.x = control.space_xs;
+                        ui.horizontal(|ui| {
+                            let field = text_input(
+                                ui,
+                                tokens,
+                                query,
+                                TextInputOptions {
+                                    id: "find query",
+                                    hint: s.find_hint,
+                                    width: field_width,
+                                    font_size: typography.ui,
+                                    leading: Some(search_icon),
+                                },
+                            );
+                            if focus {
+                                field.request_focus();
+                            }
+                            changed = field.changed();
+                            if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter))
+                            {
+                                if ui.input(|input| input.modifiers.shift) {
+                                    prev = true;
+                                } else {
+                                    next = true;
+                                }
+                                field.request_focus();
+                            }
+                            let counter_color = if count == 0 && !query.is_empty() {
+                                colors.error_text
+                            } else {
+                                colors.text_tertiary
+                            };
+                            ui.add_space(control.space_xs);
+                            ui.label(
+                                RichText::new(counter)
+                                    .font(FontId::new(typography.caption, FontFamily::Monospace))
+                                    .color(style::color(counter_color)),
+                            );
+                            vertical_rule(ui, tokens);
+                            if icon_button(ui, tokens, find_prev_icon).clicked() {
+                                prev = true;
+                            }
+                            if icon_button(ui, tokens, find_next_icon).clicked() {
+                                next = true;
+                            }
+                            if icon_button(ui, tokens, close_icon).clicked() {
+                                close = true;
+                            }
+                        });
+                        if replacing {
+                            ui.add_space(control.space_sm);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = control.space_sm;
+                                text_input(
+                                    ui,
+                                    tokens,
+                                    replacement,
+                                    TextInputOptions {
+                                        id: "replace text",
+                                        hint: s.replace_hint,
+                                        width: field_width,
+                                        font_size: typography.ui,
+                                        leading: None,
+                                    },
+                                );
+                                let has = count > 0;
+                                if ui
+                                    .add_enabled(
+                                        has,
+                                        egui::Button::new(s.replace)
+                                            .frame(false)
+                                            .min_size(egui::vec2(0.0, control.button_height)),
+                                    )
+                                    .clicked()
+                                {
+                                    once = true;
+                                }
+                                if has {
+                                    if style::primary_button(
+                                        ui,
+                                        tokens,
+                                        s.replace_all,
+                                        egui::vec2(0.0, control.button_height),
+                                    )
+                                    .clicked()
+                                    {
+                                        every = true;
+                                    }
+                                } else {
+                                    ui.add_enabled(
+                                        false,
+                                        egui::Button::new(s.replace_all)
+                                            .min_size(egui::vec2(0.0, control.button_height)),
+                                    );
+                                }
+                            });
+                        }
+                    });
+                });
+            });
+        if close || ui.input(|input| input.key_pressed(Key::Escape)) {
+            self.close_find(ui.ctx());
+            return;
+        }
+        if once || every {
+            self.replace_matches(ui.ctx(), every);
+            return;
+        }
+        if !(changed || next || prev) {
+            return;
+        }
+        // The bar edits the query this frame, so the matches made above can
+        // be one keystroke old: search again before moving the caret.
+        if changed {
+            self.find.current = 0;
+        }
+        let count = self.matches().len();
+        if next && count > 0 {
+            self.find.current = (self.find.current + 1) % count;
+        }
+        if prev && count > 0 {
+            self.find.current = (self.find.current + count - 1) % count;
+        }
+        self.jump_to_match();
+    }
+
+    /// The find bar's matches in the active tab.
+    fn matches(&self) -> Vec<Range<usize>> {
+        self.active_tab()
+            .map(|tab| editor::find::all(&tab.text, &self.find.query))
+            .unwrap_or_default()
+    }
+
+    /// Selects the current match and scrolls it into view.
+    fn jump_to_match(&mut self) {
+        let matches = self.matches();
+        if matches.is_empty() {
+            return;
+        }
+        self.find.current = self.find.current.min(matches.len() - 1);
+        self.jump = Some(editor::Jump::Range(matches[self.find.current].clone()));
+    }
+
+    /// Replaces the current match, or every match when `every` is set, and
+    /// stays on the same index so the next match follows a single replace.
+    fn replace_matches(&mut self, ctx: &egui::Context, every: bool) {
+        if let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) {
+            let matches = editor::find::all(&tab.text, &self.find.query);
+            let ranges: Vec<Range<usize>> = if every {
+                matches
+            } else {
+                match matches.get(self.find.current) {
+                    Some(range) => vec![range.clone()],
+                    None => return,
+                }
+            };
+            if editor::find::replace(&mut tab.text, &ranges, &self.find.replace) == 0 {
+                return;
+            }
+            tab.edited();
+            editor::feed_undo(ctx, editor::edit_id(tab.id), &tab.text);
+        }
+        if every {
+            self.find.current = 0;
+        }
+        self.jump_to_match();
+    }
+
+    /// The page shown while no document is open.
+    fn empty_state(&mut self, ui: &mut Ui, tokens: &Tokens) {
+        let s = strings(self.lang);
+        let (layout, typography, colors) = (&tokens.layout, &tokens.typography, &tokens.colors);
+        // The same column and breathing room the editor uses, so switching
+        // between an open tab and this empty page does not move the text.
+        let available = ui.available_size();
+        let column = available.x.min(layout.content_max_width);
+        let padding = editor::page_padding(available, tokens);
+        let left = ui.min_rect().left() + (available.x - column) / 2.0 + padding.left;
+        let width = column - padding.left - padding.right;
+        // Title, caption and the buttons, stacked in the vertical middle.
+        let gap = tokens.control.space_lg;
+        let height = typography.h1 * typography.line_height_heading
+            + gap
+            + typography.ui * typography.line_height_ui
+            + gap
+            + tokens.control.button_height * 2.0
+            + tokens.control.space_sm;
+        let band = Rect::from_min_size(
+            egui::pos2(left, ui.min_rect().top() + (available.y - height) / 2.0),
+            egui::vec2(width, height),
+        );
+        let mut page = ui.new_child(
+            UiBuilder::new()
+                .id_salt("empty state")
+                .max_rect(band)
+                .layout(Layout::top_down(Align::Center)),
+        );
+        page.add(egui::Label::new(RichText::new(s.about_title).font(
+            FontId::new(typography.h1, FontFamily::Name(fonts::BOLD.into())),
+        )));
+        page.add_space(gap);
+        page.add(egui::Label::new(
+            RichText::new(s.empty_state_title).color(style::color(colors.text_secondary)),
+        ));
+        page.add_space(gap);
+        // Stacked, not side by side: a horizontal layout fills the page's
+        // width and would sit on the left instead of under the title. Both
+        // buttons are as wide as the wider label, so they line up.
+        let font = FontId::new(typography.ui, FontFamily::Proportional);
+        let widest = [s.new_file, s.open_file]
+            .into_iter()
+            .map(|label| {
+                page.fonts(|fonts| {
+                    fonts
+                        .layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER)
+                        .size()
+                        .x
+                })
+            })
+            .fold(0.0_f32, f32::max);
+        let size = egui::vec2(widest + 2.0 * tokens.control.space_md, 0.0);
+        let new = style::primary_button(&mut page, tokens, s.new_file, size).clicked();
+        page.add_space(tokens.control.space_sm);
+        let open = page
+            .add(egui::Button::new(s.open_file).min_size(size))
+            .clicked();
+        if new {
+            self.new_file();
+        }
+        if open {
+            self.pick_file();
+        }
+    }
+
+    fn footer(&mut self, ui: &mut Ui, tokens: &Tokens) {
+        let s = strings(self.lang);
+        let (rect, control) = (ui.max_rect(), &tokens.control);
+        let mut counts = ui.new_child(
+            UiBuilder::new()
+                .id_salt("counts")
+                .max_rect(Rect::from_min_max(
+                    egui::pos2(rect.left() + control.space_lg, rect.top()),
+                    egui::pos2(rect.center().x, rect.bottom()),
+                ))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        counts.spacing_mut().item_spacing.x = control.space_lg;
+        if let Some(tab) = self.active_tab() {
+            let muted = style::color(tokens.colors.text_tertiary);
+            let count = |text: &str| {
+                egui::Label::new(
+                    RichText::new(text)
+                        .text_style(TextStyle::Small)
+                        .color(muted),
+                )
+            };
+            counts.add(count(&s.lines(tab.lines)));
+            counts.add(count(&s.words(tab.words)));
+            counts.add(count(tab.encoding_name()));
+            counts.add(count(tab.line_ending_name()));
+            // Hovering the counts gives the rest of the numbers.
+            let chars = tab.text.chars().count();
+            let tight = tab.text.chars().filter(|c| !c.is_whitespace()).count();
+            let details = [
+                s.lines(tab.lines),
+                s.words(tab.words),
+                s.characters(chars),
+                s.characters_no_spaces(tight),
+            ]
+            .join("\n");
+            let response = counts.interact(
+                counts.min_rect(),
+                egui::Id::new("counts details"),
+                Sense::hover(),
+            );
+            response.on_hover_text(details);
+        }
+        let mut corner = ui.new_child(
+            UiBuilder::new()
+                .id_salt("footer corner")
+                .max_rect(Rect::from_min_max(
+                    egui::pos2(rect.center().x, rect.top()),
+                    egui::pos2(rect.right() - control.space_xs, rect.bottom()),
+                ))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        let toggle =
+            icon_button(&mut corner, tokens, sidebar_icon).on_hover_text(s.item_toggle_sidebar);
+        if toggle.clicked() {
+            self.set_sidebar(!self.sidebar_visible);
+        }
+    }
+
+    // ── Dialogs ───────────────────────────────────────────────────────
+
+    /// The active document's saved versions, with a way back.
+    fn versions(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        if !self.versions_open {
+            return;
+        }
+        let s = strings(self.lang);
+        let mut restore = None;
+        let mut close = false;
+        let shown = overlay_dialog(
+            ctx,
+            tokens,
+            "version history",
+            s.version_history,
+            s.close,
+            tokens.layout.sidebar_width * 1.8,
+            |ui| {
+                if self.versions.is_empty() {
+                    ui.add_space(tokens.control.space_lg);
+                    ui.vertical_centered(|ui| {
+                        dialog_copy(ui, tokens, s.no_history);
+                    });
+                    ui.add_space(tokens.control.space_lg);
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("version list")
+                        .max_height(tokens.layout.sidebar_width * 1.7)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
+                            for entry in &self.versions {
+                                let when = time_ago(entry.timestamp, self.lang);
+                                if version_row(ui, tokens, &when, &size(entry.bytes), s.restore) {
+                                    restore = Some(entry.id.clone());
+                                }
+                            }
+                        });
+                }
+                dialog_footer(ui, tokens, |ui| {
+                    if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                        close = true;
+                    }
+                });
+            },
+        );
+        let header_closed = shown.is_some_and(|(_, closed)| closed);
+        if close || header_closed || ctx.input(|input| input.key_pressed(Key::Escape)) {
+            self.versions_open = false;
+        }
+        if let Some(id) = restore {
+            self.restore_version(&id, ctx);
+        }
+    }
+
+    /// Loads the active document's versions and opens the window on them.
+    fn open_versions(&mut self) {
+        self.versions = self
+            .active
+            .and_then(|index| self.tabs.get(index))
+            .and_then(|tab| tab.path.clone())
+            .map(|path| self.history.list(&path))
+            .unwrap_or_default();
+        self.versions_open = true;
+    }
+
+    /// Puts a saved version back into the active tab, keeping the text it
+    /// replaces as a version of its own.
+    fn restore_version(&mut self, id: &str, ctx: &egui::Context) {
+        let Some(index) = self.active else {
+            return;
+        };
+        let Some(path) = self.tabs[index].path.clone() else {
+            return;
+        };
+        let Ok(text) = self.history.read(&path, id) else {
+            return;
+        };
+        let _ = self.history.record(&path, &self.tabs[index].text, None);
+        let tab = &mut self.tabs[index];
+        tab.text = text;
+        tab.edited();
+        tab.refresh();
+        // The old cursor points into text that no longer exists.
+        TextEditState::default().store(ctx, editor::edit_id(tab.id));
+        self.versions = self.history.list(&path);
+        self.focus = true;
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        let s = strings(self.lang);
+        let any_modal = self.prompted().is_some()
+            || self.error.is_some()
+            || self.conflict.is_some()
+            || self.about
+            || self.shortcuts_help
+            || self.settings
+            || self.versions_open
+            || self.search.open
+            || !self.recovered.is_empty();
+        if any_modal {
+            modal_backdrop(ctx, tokens, "dialog backdrop");
+        }
+        let escape = ctx.input(|input| input.key_pressed(Key::Escape));
+
+        if let Some(index) = self.prompted() {
+            // Escape answers "cancel".
+            let mut decision = ctx
+                .input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+                .then_some(Decision::Cancel);
+            let name = self.tabs[index].name(s.untitled).to_owned();
+            let shown = overlay_dialog(
+                ctx,
+                tokens,
+                "unsaved changes",
+                s.unsaved_title,
+                s.close,
+                tokens.layout.sidebar_width * 1.6,
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(name.as_str())
+                                .font(FontId::new(
+                                    tokens.typography.body,
+                                    FontFamily::Name(fonts::BOLD.into()),
+                                ))
+                                .color(style::color(tokens.colors.text)),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(name.clone());
+                    ui.add_space(tokens.control.space_xs);
+                    dialog_copy(ui, tokens, s.unsaved_body);
+                    dialog_footer(ui, tokens, |ui| {
+                        if style::primary_button(ui, tokens, s.save, egui::Vec2::ZERO).clicked() {
+                            decision = Some(Decision::Save);
+                        }
+                        if ui.button(s.dont_save).clicked() {
+                            decision = Some(Decision::Discard);
+                        }
+                        if ui.button(s.cancel).clicked() {
+                            decision = Some(Decision::Cancel);
+                        }
+                    });
+                },
+            );
+            if shown.is_some_and(|(_, closed)| closed) {
+                decision = Some(Decision::Cancel);
+            }
+            match decision {
+                Some(Decision::Cancel) => self.prompt = None,
+                Some(Decision::Discard) => {
+                    self.tabs[index].discard();
+                    self.resolve_prompt(ctx);
+                }
+                Some(Decision::Save) => self.save_prompted(ctx, index),
+                None => {}
+            }
+        }
+
+        if let Some((path, error)) = &self.error {
+            let mut close = escape;
+            let path = path.to_string_lossy().into_owned();
+            let shown = overlay_dialog(
+                ctx,
+                tokens,
+                "error",
+                s.error_title,
+                s.close,
+                tokens.layout.sidebar_width * 1.6,
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(path.as_str())
+                                .monospace()
+                                .color(style::color(tokens.colors.text_secondary)),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(tokens.control.space_xs);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(error.as_str())
+                                .font(FontId::proportional(tokens.typography.ui))
+                                .color(style::color(tokens.colors.error_text)),
+                        )
+                        .wrap(),
+                    );
+                    dialog_footer(ui, tokens, |ui| {
+                        if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                            close = true;
+                        }
+                    });
+                },
+            );
+            if shown.is_some_and(|(_, closed)| closed) {
+                close = true;
+            }
+            if close {
+                self.error = None;
+            }
+        }
+
+        if let Some(path) = self.conflict.clone() {
+            let mut dismiss = escape;
+            let (mut reload, mut keep) = (false, false);
+            let shown = overlay_dialog(
+                ctx,
+                tokens,
+                "file conflict",
+                s.conflict_title,
+                s.close,
+                tokens.layout.sidebar_width * 1.7,
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(path.to_string_lossy().into_owned())
+                                .monospace()
+                                .color(style::color(tokens.colors.text_secondary)),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(tokens.control.space_xs);
+                    dialog_copy(ui, tokens, s.conflict_body);
+                    dialog_footer(ui, tokens, |ui| {
+                        if style::primary_button(ui, tokens, s.reload, egui::Vec2::ZERO).clicked() {
+                            reload = true;
+                        }
+                        if ui.button(s.keep_mine).clicked() {
+                            keep = true;
+                        }
+                    });
+                },
+            );
+            if shown.is_some_and(|(_, closed)| closed) {
+                dismiss = true;
+            }
+            if reload || keep || dismiss {
+                self.conflict = None;
+                if let Some(index) = self
+                    .tabs
+                    .iter()
+                    .position(|tab| tab.path.as_deref() == Some(path.as_path()))
+                {
+                    if reload {
+                        self.reload(index, ctx);
+                    } else {
+                        // Keep the edits; watch for the next change.
+                        self.tabs[index].rearm();
+                    }
+                }
+            }
+        }
+
+        if self.about {
+            let mut close = escape;
+            let shown = overlay_dialog(
+                ctx,
+                tokens,
+                "about",
+                s.item_about,
+                s.close,
+                tokens.layout.sidebar_width * 1.5,
+                |ui| {
+                    ui.add_space(tokens.control.space_xs);
+                    ui.vertical_centered(|ui| {
+                        let side = tokens.control.space_xl * 2.0;
+                        let (mark, _) =
+                            ui.allocate_exact_size(egui::vec2(side, side), Sense::hover());
+                        let painter = ui.painter();
+                        painter.rect_filled(
+                            mark,
+                            Rounding::same(tokens.control.radius_large),
+                            style::color(tokens.colors.accent_fill),
+                        );
+                        painter.text(
+                            mark.center(),
+                            Align2::CENTER_CENTER,
+                            "C",
+                            FontId::new(tokens.typography.h2, FontFamily::Name(fonts::BOLD.into())),
+                            style::color(tokens.colors.on_accent),
+                        );
+                        ui.add_space(tokens.control.space_md);
+                        ui.label(
+                            RichText::new(s.about_title)
+                                .font(FontId::new(
+                                    tokens.typography.h2,
+                                    FontFamily::Name(fonts::BOLD.into()),
+                                ))
+                                .color(style::color(tokens.colors.text)),
+                        );
+                        ui.add_space(tokens.control.space_xs);
+                        ui.label(
+                            RichText::new(s.about_subtitle)
+                                .font(FontId::proportional(tokens.typography.ui))
+                                .color(style::color(tokens.colors.text_secondary)),
+                        );
+                        ui.add_space(tokens.control.space_lg);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(s.about_tagline)
+                                    .font(FontId::proportional(tokens.typography.body))
+                                    .color(style::color(tokens.colors.text_secondary)),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(tokens.control.space_sm);
+                        ui.label(
+                            RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                                .font(FontId::monospace(tokens.typography.caption))
+                                .color(style::color(tokens.colors.text_tertiary)),
+                        );
+                    });
+                    dialog_footer(ui, tokens, |ui| {
+                        if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                            close = true;
+                        }
+                    });
+                },
+            );
+            if shown.is_some_and(|(_, closed)| closed) {
+                close = true;
+            }
+            if close {
+                self.about = false;
+            }
+        }
+
+        if self.shortcuts_help {
+            let mut close = escape;
+            let list_max_height = (ctx.screen_rect().height()
+                - tokens.control.space_xl * 5.0
+                - tokens.typography.h4 * 2.0
+                - tokens.control.button_height)
+                .max(tokens.control.space_xl * 6.0);
+            let shown = overlay_dialog(
+                ctx,
+                tokens,
+                "shortcuts",
+                s.item_shortcuts,
+                s.close,
+                tokens.layout.sidebar_width * 2.2,
+                |ui| {
+                    let left = [
+                        (s.menu_file, ""),
+                        (s.new_file, "Ctrl+N"),
+                        (s.open_file, "Ctrl+O"),
+                        (s.save, "Ctrl+S"),
+                        (s.item_save_as, "Ctrl+Shift+S"),
+                        (s.item_export_html, "Ctrl+Shift+E"),
+                        (s.item_close_tab, "Ctrl+W"),
+                        (s.settings, "Ctrl+,"),
+                        (s.menu_edit, ""),
+                        (s.item_find, "Ctrl+F"),
+                        (s.replace, "Ctrl+H"),
+                        (s.item_search_folder, "Ctrl+Shift+F"),
+                        (s.command_palette, "Ctrl+Shift+P"),
+                        (s.item_undo, "Ctrl+Z"),
+                        (s.item_redo, "Ctrl+Y"),
+                    ];
+                    let right = [
+                        (s.menu_paragraph, ""),
+                        (s.item_indent, "Ctrl+]"),
+                        (s.item_outdent, "Ctrl+["),
+                        (s.menu_format, ""),
+                        (s.item_bold, "Ctrl+B"),
+                        (s.item_italic, "Ctrl+I"),
+                        (s.item_link, "Ctrl+K"),
+                        (s.menu_view, ""),
+                        (s.item_toggle_sidebar, "Ctrl+Shift+B"),
+                        (s.item_source_mode, "Ctrl+/"),
+                        (s.item_zoom_in, "Ctrl+="),
+                        (s.item_zoom_out, "Ctrl+-"),
+                        (s.item_zoom_reset, "Ctrl+0"),
+                        (s.item_fullscreen, "F11"),
+                    ];
+                    egui::ScrollArea::vertical()
+                        .id_salt("shortcut list")
+                        .max_height(list_max_height)
+                        .show(ui, |ui| {
+                            ui.horizontal_top(|ui| {
+                                shortcut_grid(ui, tokens, "shortcuts", &left);
+                                ui.add_space(tokens.control.space_xl);
+                                shortcut_grid(ui, tokens, "shortcuts right", &right);
+                            });
+                        });
+                    dialog_footer(ui, tokens, |ui| {
+                        if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                            close = true;
+                        }
+                    });
+                },
+            );
+            if shown.is_some_and(|(_, closed)| closed) {
+                close = true;
+            }
+            if close {
+                self.shortcuts_help = false;
+            }
+        }
+
+        if self.settings {
+            let (mut lang, mut dark, mut sidebar) = (self.lang, self.dark, self.sidebar_visible);
+            let mut close = escape;
+            let shown = overlay_dialog(
+                ctx,
+                tokens,
+                "settings",
+                s.settings,
+                s.close,
+                tokens.layout.sidebar_width * 1.65,
+                |ui| {
+                    settings_label(ui, tokens, s.language);
+                    if let Some(index) = segmented(
+                        ui,
+                        tokens,
+                        &[Lang::Zh.native_name(), Lang::En.native_name()],
+                        usize::from(lang != Lang::Zh),
+                    ) {
+                        lang = if index == 0 { Lang::Zh } else { Lang::En };
+                    }
+                    ui.add_space(tokens.control.space_lg);
+                    settings_label(ui, tokens, s.theme);
+                    if let Some(index) =
+                        segmented(ui, tokens, &[s.light, s.dark], usize::from(dark))
+                    {
+                        dark = index == 1;
+                    }
+                    ui.add_space(tokens.control.space_lg);
+                    switch_row(ui, tokens, s.show_sidebar, &mut sidebar);
+                    dialog_footer(ui, tokens, |ui| {
+                        if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                            close = true;
+                        }
+                    });
+                },
+            );
+            if shown.is_some_and(|(_, closed)| closed) {
+                close = true;
+            }
+            if lang != self.lang {
+                self.set_lang(lang);
+            }
+            if dark != self.dark {
+                self.set_dark(dark);
+            }
+            if sidebar != self.sidebar_visible {
+                self.set_sidebar(sidebar);
+            }
+            if close {
+                self.settings = false;
+            }
+        }
+        self.versions(ctx, tokens);
+        self.folder_search(ctx, tokens);
+
+        if !self.recovered.is_empty() {
+            let (mut restore, mut discard) = (false, false);
+            overlay_dialog(
+                ctx,
+                tokens,
+                "recovery",
+                s.recovery_title,
+                "",
+                tokens.layout.sidebar_width * 2.0,
+                |ui| {
+                    dialog_copy(ui, tokens, s.recovery_body);
+                    ui.add_space(tokens.control.space_sm);
+                    egui::ScrollArea::vertical()
+                        .id_salt("recovered files")
+                        .max_height(tokens.layout.sidebar_width * 0.9)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
+                            for entry in &self.recovered {
+                                let name = entry.path.as_ref().map_or_else(
+                                    || entry.name.clone(),
+                                    |path| path.to_string_lossy().into_owned(),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(name)
+                                            .font(FontId::monospace(tokens.typography.caption))
+                                            .color(style::color(tokens.colors.text_secondary)),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                        });
+                    dialog_footer(ui, tokens, |ui| {
+                        if style::primary_button(ui, tokens, s.restore, egui::Vec2::ZERO).clicked()
+                        {
+                            restore = true;
+                        }
+                        if ui.button(s.discard).clicked() {
+                            discard = true;
+                        }
+                    });
+                },
+            );
+            if restore {
+                for entry in std::mem::take(&mut self.recovered) {
+                    self.restore(entry);
+                }
+                let _ = std::fs::remove_dir_all(recovery_root());
+            } else if discard {
+                self.recovered.clear();
+                let _ = std::fs::remove_dir_all(recovery_root());
+            }
+        }
+    }
+
+    /// Reopens a buffer from the recovery folder: in its file when that still
+    /// exists, as a new document otherwise.
+    fn restore(&mut self, entry: tabs::Recovered) {
+        if let Some(path) = entry.path.filter(|path| path.is_file()) {
+            self.open_file(path);
+            if let Some(tab) = self.active_tab_mut() {
+                tab.text = entry.text;
+                tab.edited();
+            }
+            return;
+        }
+        let mut tab = Tab::new(self.next_id);
+        self.next_id += 1;
+        tab.text = entry.text;
+        tab.edited();
+        self.tabs.push(tab);
+        self.activate(self.tabs.len() - 1);
+    }
+    // ── Command palette ───────────────────────────────────────────────
+
+    /// The command palette: a query field over the filtered commands.
+    fn palette(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        if !self.palette.open {
+            return;
+        }
+        let s = strings(self.lang);
+        let query = self.palette.query.to_lowercase();
+        let matches: Vec<Command> = Command::ALL
+            .into_iter()
+            .filter(|command| command.label(self.lang).to_lowercase().contains(&query))
+            .collect();
+        let last = matches.len().saturating_sub(1);
+        // The arrows move the selection before the list is drawn.
+        ctx.input_mut(|input| {
+            if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                self.palette.selected = (self.palette.selected + 1).min(last);
+            }
+            if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                self.palette.selected = self.palette.selected.saturating_sub(1);
+            }
+        });
+        self.palette.selected = self.palette.selected.min(last);
+        let mut run = None;
+        let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+        let screen = ctx.screen_rect();
+        let padding = control.space_lg;
+        let width = tokens.layout.palette_width.min(
+            (screen.width() - 2.0 * (control.space_lg + padding)).max(control.space_xl * 12.0),
+        );
+        let outside = modal_backdrop(ctx, tokens, "palette backdrop").clicked();
+        egui::Area::new(egui::Id::new("command palette"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_TOP, egui::vec2(0.0, typography.h1 * 1.8))
+            .show(ctx, |ui| {
+                style::overlay_frame(tokens, padding).show(ui, |ui| {
+                    ui.set_width(width);
+                    let field = text_input(
+                        ui,
+                        tokens,
+                        &mut self.palette.query,
+                        TextInputOptions {
+                            id: "palette query",
+                            hint: s.palette_hint,
+                            width: width - 2.0 * control.space_md,
+                            font_size: typography.h4,
+                            leading: Some(search_icon),
+                        },
+                    );
+                    if std::mem::take(&mut self.palette.focus) {
+                        field.request_focus();
+                    }
+                    if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                        run = matches.get(self.palette.selected).copied();
+                    }
+                    ui.add_space(control.space_sm);
+                    if matches.is_empty() {
+                        ui.add_space(control.space_xl);
+                        ui.vertical_centered(|ui| {
+                            dialog_copy(ui, tokens, s.palette_empty);
+                        });
+                        ui.add_space(control.space_xl);
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("palette matches")
+                            .max_height(control.button_height * 8.0 + control.space_xs * 16.0)
+                            .show(ui, |ui| {
+                                // Rows read as one list, not as spaced paragraphs.
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                for (index, command) in matches.iter().enumerate() {
+                                    let selected = index == self.palette.selected;
+                                    if palette_row(ui, tokens, command.label(self.lang), selected)
+                                        .clicked()
+                                    {
+                                        run = Some(*command);
+                                    }
+                                }
+                            });
+                    }
+                    ui.add_space(control.space_sm);
+                    let (rule, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), control.border_width),
+                        Sense::hover(),
+                    );
+                    ui.painter()
+                        .rect_filled(rule, Rounding::ZERO, style::color(colors.border));
+                    ui.add_space(control.space_sm);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = control.space_xs;
+                        kbd(ui, tokens, "↑↓");
+                        ui.label(
+                            RichText::new(s.palette_select)
+                                .font(FontId::proportional(typography.caption))
+                                .color(style::color(colors.text_tertiary)),
+                        );
+                        ui.add_space(control.space_sm);
+                        kbd(ui, tokens, "Enter");
+                        ui.label(
+                            RichText::new(s.palette_run)
+                                .font(FontId::proportional(typography.caption))
+                                .color(style::color(colors.text_tertiary)),
+                        );
+                        ui.add_space(control.space_sm);
+                        kbd(ui, tokens, "Esc");
+                        ui.label(
+                            RichText::new(s.close)
+                                .font(FontId::proportional(typography.caption))
+                                .color(style::color(colors.text_tertiary)),
+                        );
+                    });
+                });
+            });
+        if outside || ctx.input(|input| input.key_pressed(Key::Escape)) {
+            self.close_palette(ctx);
+            return;
+        }
+        if let Some(command) = run {
+            self.close_palette(ctx);
+            self.run_command(command, ctx);
+        }
+    }
+
+    /// Closes the palette and gives the keyboard back to the editor.
+    fn close_palette(&mut self, ctx: &egui::Context) {
+        self.palette.open = false;
+        self.palette.focus = false;
+        if let Some(tab) = self.active_tab() {
+            ctx.memory_mut(|memory| memory.request_focus(editor::edit_id(tab.id)));
+        }
+    }
+
+    /// Runs a palette command; the menus offer the same actions.
+    fn run_command(&mut self, command: Command, ctx: &egui::Context) {
+        match command {
+            Command::New => self.new_file(),
+            Command::Open => self.pick_file(),
+            Command::OpenFolder => self.pick_folder(),
+            Command::Save => self.save(),
+            Command::SaveAs => self.save_as_active(),
+            Command::ExportHtml => self.export_html(),
+            Command::Find => self.open_find(),
+            Command::Replace => self.open_replace(),
+            Command::SearchFolder => self.open_search(),
+            Command::SourceMode => self.source = !self.source,
+            Command::ToggleSidebar => self.set_sidebar(!self.sidebar_visible),
+            Command::Settings => self.settings = true,
+            Command::About => self.about = true,
+            Command::ZoomIn => self.zoom(1.0),
+            Command::ZoomOut => self.zoom(-1.0),
+            Command::ZoomReset => self.reset_zoom(),
+            Command::Fullscreen => toggle_fullscreen(ctx),
+            Command::LightTheme => self.set_dark(false),
+            Command::DarkTheme => self.set_dark(true),
+            Command::CloseTab => {
+                if let Some(index) = self.active {
+                    self.close_tab(index);
+                }
+            }
+            Command::TableRow => self.apply_command(ctx, TextCommand::TableRow),
+            Command::TableColumn => self.apply_command(ctx, TextCommand::TableColumn),
+            Command::TableRowDelete => self.apply_command(ctx, TextCommand::TableRowDelete),
+            Command::TableColumnDelete => self.apply_command(ctx, TextCommand::TableColumnDelete),
+            Command::LineEnding => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.toggle_line_ending();
+                }
+            }
+            Command::AlignLeft => {
+                self.apply_command(ctx, TextCommand::AlignColumn(commands::ColumnAlign::Left));
+            }
+            Command::AlignCenter => {
+                self.apply_command(ctx, TextCommand::AlignColumn(commands::ColumnAlign::Center));
+            }
+            Command::AlignRight => {
+                self.apply_command(ctx, TextCommand::AlignColumn(commands::ColumnAlign::Right));
+            }
+        }
+    }
+}
+
+// ── Small parts ────────────────────────────────────────────────────────
+
+/// A flat menu entry with its shortcut right-aligned.
+struct MenuItem<'a> {
+    label: &'a str,
+    shortcut: &'a str,
+}
+
+impl Widget for MenuItem<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let response = ui.add(egui::Button::new(self.label).shortcut_text(self.shortcut));
+        if response.clicked() {
+            ui.close_menu();
+        }
+        response
+    }
+}
+
+fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> MenuItem<'a> {
+    MenuItem { label, shortcut }
+}
+
+/// A hairline that separates groups inside a horizontal toolbar.
+fn vertical_rule(ui: &mut Ui, tokens: &Tokens) {
+    let height = tokens.typography.ui + tokens.control.space_sm;
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(tokens.control.border_width, height),
+        Sense::hover(),
+    );
+    ui.painter()
+        .rect_filled(rect, Rounding::ZERO, style::color(tokens.colors.border));
+}
+
+/// One hit of the folder search: a bold file name, its line number and a
+/// muted snippet on one line. Hover lifts only the text, never a border.
+fn search_result_row(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    name: &str,
+    line: usize,
+    snippet: &str,
+) -> Response {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(
+            ui.available_width(),
+            control.button_height + control.space_sm,
+        ),
+        Sense::click(),
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    if response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            Rounding::same(control.radius_small),
+            style::inset(tokens),
+        );
+    }
+    let inner_width = rect.width() - 2.0 * control.space_md;
+    let name_color = style::color(if response.hovered() {
+        colors.accent_text
+    } else {
+        colors.text
+    });
+    let file = row_text(
+        ui,
+        name,
+        FontId::new(typography.ui, FontFamily::Name(fonts::BOLD.into())),
+        name_color,
+        inner_width * 0.48,
+    );
+    let number = row_text(
+        ui,
+        &format!(":{}", line + 1),
+        FontId::new(typography.caption, FontFamily::Monospace),
+        style::color(colors.text_tertiary),
+        inner_width * 0.2,
+    );
+    let prefix = file.size().x + control.space_xs + number.size().x;
+    let snippet = row_text(
+        ui,
+        snippet.trim(),
+        FontId::proportional(typography.ui),
+        style::color(colors.text_secondary),
+        (inner_width - prefix - control.space_md).max(control.space_xl),
+    );
+    let painter = ui.painter();
+    let left = rect.left() + control.space_md;
+    let middle = rect.center().y;
+    painter.galley(
+        egui::pos2(left, middle - file.size().y / 2.0),
+        file.clone(),
+        name_color,
+    );
+    let number_x = left + file.size().x + control.space_xs;
+    painter.galley(
+        egui::pos2(number_x, middle - number.size().y / 2.0),
+        number.clone(),
+        style::color(colors.text_tertiary),
+    );
+    painter.galley(
+        egui::pos2(
+            number_x + number.size().x + control.space_md,
+            middle - snippet.size().y / 2.0,
+        ),
+        snippet,
+        style::color(colors.text_secondary),
+    );
+    response
+}
+
+/// A full-width row of the command palette.
+fn palette_row(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool) -> Response {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let size = egui::vec2(
+        ui.available_width(),
+        control.button_height + control.space_xs,
+    );
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if selected || response.hovered() {
+        let fill = if selected {
+            colors.accent_soft
+        } else {
+            colors.accent_soft_hover
+        };
+        ui.painter()
+            .rect_filled(rect, control.radius_small, style::color(fill));
+        if selected {
+            let left = rect.left();
+            let bar_rect = egui::Rect::from_min_size(
+                egui::pos2(left, rect.top() + control.space_sm),
+                egui::vec2(
+                    control.border_width * 2.0,
+                    rect.height() - 2.0 * control.space_sm,
+                ),
+            );
+            ui.painter().rect_filled(
+                bar_rect,
+                Rounding::same(control.border_width),
+                style::color(colors.accent),
+            );
+        }
+    }
+    let color = if selected {
+        colors.accent_text
+    } else {
+        colors.text
+    };
+    let font = if selected {
+        FontId::new(typography.ui, FontFamily::Name(fonts::BOLD.into()))
+    } else {
+        FontId::proportional(typography.ui)
+    };
+    ui.painter().text(
+        rect.left_center() + egui::vec2(control.space_md, 0.0),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        style::color(color),
+    );
+    response
+}
+
+/// A toggling menu entry: a plain check mark in the gutter when `checked`,
+/// with no box around it. Returns whether it was clicked.
+fn check_item(ui: &mut Ui, tokens: &Tokens, checked: bool, label: &str, shortcut: &str) -> bool {
+    let response = ui.add(menu_item(label, shortcut));
+    if checked {
+        let gutter = ui.spacing().button_padding.x - tokens.control.space_lg / 2.0;
+        let center = egui::pos2(response.rect.left() + gutter, response.rect.center().y);
+        check_mark(
+            ui.painter(),
+            center,
+            Stroke::new(1.5_f32, style::color(tokens.colors.text)),
+        );
+    }
+    response.clicked()
+}
+
+/// A check mark centered on `center`: a short stroke down, a long one up.
+fn check_mark(painter: &Painter, center: Pos2, stroke: Stroke) {
+    let at = |x: f32, y: f32| center + egui::vec2(x, y);
+    painter.line_segment([at(-4.0, 0.0), at(-1.0, 3.0)], stroke);
+    painter.line_segment([at(-1.0, 3.0), at(4.0, -3.0)], stroke);
+}
+
+/// A dialog's button row, right-aligned: a bare right-to-left layout would
+/// take the rest of the dialog's height and stretch the window.
+fn button_row(ui: &mut Ui, tokens: &Tokens, buttons: impl FnOnce(&mut Ui)) {
+    let size = egui::vec2(ui.available_width(), tokens.control.button_height);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), buttons);
+}
+
+/// Dims the shell and takes its pointer input while a modal surface is up.
+fn modal_backdrop(ctx: &egui::Context, tokens: &Tokens, id: &str) -> Response {
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .movable(false)
+        .interactable(true)
+        .constrain(false)
+        .show(ctx, |ui| {
+            let (rect, response) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter()
+                .rect_filled(rect, Rounding::ZERO, style::color(tokens.colors.scrim));
+            response
+        })
+        .inner
+}
+
+/// A borderless title bar: an accent tick for identity, the dialog title, and
+/// one quiet close button. Returns whether that button was clicked.
+fn overlay_header(ui: &mut Ui, tokens: &Tokens, title: &str, close_hint: &str) -> bool {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let mut close = false;
+    ui.horizontal(|ui| {
+        let height = typography.h4 * typography.line_height_heading;
+        let (mark, _) = ui.allocate_exact_size(
+            egui::vec2(control.focus_ring_width + control.space_xs, height),
+            Sense::hover(),
+        );
+        ui.painter().rect_filled(
+            Rect::from_center_size(
+                mark.center(),
+                egui::vec2(control.focus_ring_width, height * 0.78),
+            ),
+            Rounding::same(control.focus_ring_width / 2.0),
+            style::color(colors.accent),
+        );
+        ui.add(egui::Label::new(
+            RichText::new(title)
+                .font(FontId::new(
+                    typography.h4,
+                    FontFamily::Name(fonts::BOLD.into()),
+                ))
+                .color(style::color(colors.text)),
+        ));
+        if !close_hint.is_empty() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                close = icon_button(ui, tokens, close_icon)
+                    .on_hover_text(close_hint)
+                    .clicked();
+            });
+        }
+    });
+    close
+}
+
+/// The shared modal window: no egui title bar, the floating overlay surface,
+/// centered, and clamped so a narrow window keeps it on screen.
+fn overlay_dialog<R>(
+    ctx: &egui::Context,
+    tokens: &Tokens,
+    id: &str,
+    title: &str,
+    close_hint: &str,
+    width: f32,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<(R, bool)> {
+    let control = &tokens.control;
+    let max_width = (ctx.screen_rect().width() - 2.0 * (control.space_xl + control.space_lg))
+        .max(control.space_xl * 8.0);
+    egui::Window::new(title)
+        .id(egui::Id::new(id))
+        .title_bar(false)
+        .order(egui::Order::Foreground)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .frame(style::overlay_frame(tokens, control.space_xl))
+        .show(ctx, |ui| {
+            let width = width.min(max_width);
+            ui.set_width(width);
+            let close = overlay_header(ui, tokens, title, close_hint);
+            ui.add_space(control.space_md);
+            let result = add_contents(ui);
+            (result, close)
+        })
+        .and_then(|inner| inner.inner)
+}
+
+/// A hairline and the right-aligned actions that close every dialog.
+fn dialog_footer(ui: &mut Ui, tokens: &Tokens, buttons: impl FnOnce(&mut Ui)) {
+    let control = &tokens.control;
+    ui.add_space(control.space_lg);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), control.border_width),
+        Sense::hover(),
+    );
+    ui.painter()
+        .rect_filled(rect, Rounding::ZERO, style::color(tokens.colors.border));
+    ui.add_space(control.space_md);
+    button_row(ui, tokens, buttons);
+}
+
+/// Secondary explanatory copy inside a dialog.
+fn dialog_copy(ui: &mut Ui, tokens: &Tokens, text: &str) {
+    ui.add(
+        egui::Label::new(
+            RichText::new(text)
+                .font(FontId::proportional(tokens.typography.ui))
+                .color(style::color(tokens.colors.text_secondary)),
+        )
+        .wrap(),
+    );
+}
+
+/// A quiet input surface shared by the find bar, folder search and palette:
+/// a tinted field without an outline until it owns the keyboard.
+struct TextInputOptions<'a> {
+    id: &'a str,
+    hint: &'a str,
+    width: f32,
+    font_size: f32,
+    leading: Option<fn(&Painter, Pos2, Stroke)>,
+}
+
+fn text_input(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    text: &mut String,
+    options: TextInputOptions<'_>,
+) -> Response {
+    let TextInputOptions {
+        id,
+        hint,
+        width,
+        font_size,
+        leading,
+    } = options;
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let mut response = None;
+    let output = egui::Frame::none()
+        .fill(style::inset(tokens))
+        .rounding(Rounding::same(control.radius_medium))
+        .inner_margin(egui::Margin::symmetric(control.space_md, control.space_xs))
+        .show(ui, |ui| {
+            ui.set_width(width);
+            ui.horizontal(|ui| {
+                if let Some(icon) = leading {
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(control.space_lg, typography.body),
+                        Sense::hover(),
+                    );
+                    icon(
+                        ui.painter(),
+                        rect.center(),
+                        Stroke::new(control.border_width, style::color(colors.text_tertiary)),
+                    );
+                }
+                let field = ui.add(
+                    egui::TextEdit::singleline(text)
+                        .id(egui::Id::new(id))
+                        .frame(false)
+                        .desired_width(ui.available_width())
+                        .hint_text(hint)
+                        .font(FontId::proportional(font_size))
+                        .margin(egui::Margin::symmetric(0.0, control.space_xs)),
+                );
+                response = Some(field);
+            });
+        });
+    let focused = response.as_ref().is_some_and(Response::has_focus);
+    if focused {
+        ui.painter().rect_stroke(
+            output.response.rect,
+            Rounding::same(control.radius_medium),
+            Stroke::new(control.border_width, style::color(colors.accent)),
+        );
+    }
+    response.expect("the input is always drawn")
+}
+
+/// One side of a segmented control. The selected segment gets the surface
+/// color, an accent label and the bold face; the others stay quiet.
+fn choice_button(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    label: &str,
+    selected: bool,
+    width: f32,
+) -> Response {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width.max(control.hit_min), control.button_height),
+        Sense::click(),
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let rounding = Rounding::same(control.radius_small);
+    if selected {
+        ui.painter()
+            .rect_filled(rect, rounding, style::color(colors.overlay));
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, rounding, style::color(colors.border));
+    }
+    let family = if selected {
+        FontFamily::Name(fonts::BOLD.into())
+    } else {
+        FontFamily::Proportional
+    };
+    let color = if selected {
+        colors.accent_text
+    } else if response.hovered() {
+        colors.text
+    } else {
+        colors.text_secondary
+    };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::new(typography.ui, family),
+        style::color(color),
+    );
+    response
+}
+
+/// A segmented choice: equal-width options inside one rounded surface.
+/// Returns the newly clicked index, if any.
+fn segmented(ui: &mut Ui, tokens: &Tokens, labels: &[&str], selected: usize) -> Option<usize> {
+    let control = &tokens.control;
+    let margin = control.space_xs;
+    let gap = control.space_xs;
+    let width = ui.available_width() - 2.0 * margin;
+    let mut clicked = None;
+    egui::Frame::none()
+        .fill(style::inset(tokens))
+        .rounding(Rounding::same(control.radius_medium))
+        .inner_margin(egui::Margin::same(margin))
+        .show(ui, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.horizontal(|ui| {
+                let count = labels.len().max(1) as f32;
+                let each = (width - gap * (count - 1.0)) / count;
+                ui.set_width(width);
+                for (index, label) in labels.iter().enumerate() {
+                    if choice_button(ui, tokens, label, index == selected, each).clicked() {
+                        clicked = Some(index);
+                    }
+                }
+            });
+        });
+    clicked
+}
+
+/// A compact on/off switch; the whole 40-point row is clickable.
+fn toggle_switch(ui: &mut Ui, tokens: &Tokens, on: bool) -> Response {
+    let control = &tokens.control;
+    let track = egui::vec2(
+        control.hit_min + control.space_sm,
+        control.space_xl - control.space_xs,
+    );
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(track.x, control.hit_min), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let track_rect = Rect::from_center_size(rect.center(), track);
+    let color = if on {
+        tokens.colors.accent_fill
+    } else {
+        tokens.colors.border_strong
+    };
+    ui.painter().rect_filled(
+        track_rect,
+        Rounding::same(track.y / 2.0),
+        style::color(color),
+    );
+    let radius = (track.y - control.space_xs) / 2.0;
+    let travel = track.x / 2.0 - track.y / 2.0;
+    let x = rect.center().x + if on { travel } else { -travel };
+    ui.painter().circle_filled(
+        egui::pos2(x, rect.center().y),
+        radius,
+        style::color(tokens.colors.on_accent),
+    );
+    response
+}
+
+/// A small keycap. Used for shortcut hints in the palette and shortcut sheet.
+fn kbd(ui: &mut Ui, tokens: &Tokens, label: &str) {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        FontId::new(typography.caption, FontFamily::Monospace),
+        style::color(colors.text_secondary),
+    );
+    let padding = egui::vec2(control.space_xs + 1.0, control.space_xs / 2.0);
+    let (rect, _) = ui.allocate_exact_size(galley.size() + 2.0 * padding, Sense::hover());
+    let rounding = Rounding::same(control.radius_small);
+    let painter = ui.painter();
+    painter.rect_filled(rect, rounding, style::inset(tokens));
+    painter.rect_stroke(
+        rect,
+        rounding,
+        Stroke::new(control.border_width, style::color(colors.border)),
+    );
+    painter.galley(
+        rect.center() - galley.size() / 2.0,
+        galley,
+        style::color(colors.text_secondary),
+    );
+}
+
+/// One saved version: age and size on the left, a quiet accent action on the
+/// right. The row gets a soft wash on hover instead of a surrounding box.
+fn version_row(ui: &mut Ui, tokens: &Tokens, age: &str, bytes: &str, restore: &str) -> bool {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(
+            ui.available_width(),
+            control.button_height + control.space_sm,
+        ),
+        Sense::hover(),
+    );
+    if response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            Rounding::same(control.radius_small),
+            style::inset(tokens),
+        );
+    }
+    let inner = rect.shrink2(egui::vec2(control.space_md, 0.0));
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    child.add(egui::Label::new(
+        RichText::new(age)
+            .font(FontId::proportional(typography.ui))
+            .color(style::color(colors.text)),
+    ));
+    child.add_space(control.space_sm);
+    child.add(egui::Label::new(
+        RichText::new(bytes)
+            .font(FontId::new(typography.caption, FontFamily::Monospace))
+            .color(style::color(colors.text_tertiary)),
+    ));
+    let mut clicked = false;
+    child.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        clicked = ui
+            .add(
+                egui::Button::new(
+                    RichText::new(restore)
+                        .font(FontId::proportional(typography.ui))
+                        .color(style::color(colors.accent_text)),
+                )
+                .frame(false),
+            )
+            .clicked();
+    });
+    clicked
+}
+
+/// Small bold label above a settings control.
+fn settings_label(ui: &mut Ui, tokens: &Tokens, label: &str) {
+    ui.add(egui::Label::new(
+        RichText::new(label)
+            .font(FontId::new(
+                tokens.typography.ui,
+                FontFamily::Name(fonts::BOLD.into()),
+            ))
+            .color(style::color(tokens.colors.text)),
+    ));
+}
+
+/// A settings row with its switch pushed to the trailing edge.
+fn switch_row(ui: &mut Ui, tokens: &Tokens, label: &str, on: &mut bool) {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, control.button_height),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.add(egui::Label::new(
+                RichText::new(label)
+                    .font(FontId::proportional(typography.ui))
+                    .color(style::color(colors.text)),
+            ));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if toggle_switch(ui, tokens, *on).clicked() {
+                    *on = !*on;
+                }
+            });
+        },
+    );
+}
+
+/// One column of the shortcut sheet: a section name, then its actions.
+fn shortcut_grid(ui: &mut Ui, tokens: &Tokens, id: &str, rows: &[(&str, &str)]) {
+    let bold = FontId::new(tokens.typography.ui, FontFamily::Name(fonts::BOLD.into()));
+    egui::Grid::new(id)
+        .num_columns(2)
+        .spacing([tokens.control.space_xl, tokens.control.space_xs])
+        .show(ui, |ui| {
+            for (label, keys) in rows {
+                if keys.is_empty() {
+                    ui.label(RichText::new(*label).font(bold.clone()));
+                } else {
+                    ui.label(*label);
+                    kbd(ui, tokens, keys);
+                }
+                ui.end_row();
+            }
+        });
+}
+
+/// Flips the window between fullscreen and normal.
+fn toggle_fullscreen(ctx: &egui::Context) {
+    let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!fullscreen));
+}
+
+/// Root of the per-document version history, next to the preferences.
+fn history_root() -> PathBuf {
+    colamd_config::config_path()
+        .and_then(|path| path.parent().map(|dir| dir.join("history")))
+        .unwrap_or_else(|| PathBuf::from("history"))
+}
+
+/// Where unsaved buffers are kept between runs.
+fn recovery_root() -> PathBuf {
+    colamd_config::config_path()
+        .and_then(|path| path.parent().map(|dir| dir.join("recovery")))
+        .unwrap_or_else(|| PathBuf::from("recovery"))
+}
+
+/// Every file under `root`, skipping hidden entries, in path order.
+fn files_under(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => pending.push(entry.path()),
+                Ok(kind) if kind.is_file() => files.push(entry.path()),
+                _ => {}
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// A millisecond timestamp as a relative age.
+fn time_ago(ms: u64, lang: Lang) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let seconds = now.saturating_sub(ms) / 1000;
+    match lang {
+        Lang::Zh => match seconds {
+            0..60 => "刚刚".to_string(),
+            60..3600 => format!("{} 分钟前", seconds / 60),
+            3600..86400 => format!("{} 小时前", seconds / 3600),
+            _ => format!("{} 天前", seconds / 86400),
+        },
+        Lang::En => match seconds {
+            0..60 => "just now".to_string(),
+            60..3600 => format!("{} min ago", seconds / 60),
+            3600..86400 => format!("{} h ago", seconds / 3600),
+            _ => format!("{} d ago", seconds / 86400),
+        },
+    }
+}
+
+/// A byte count as `512 B` or `1.2 KB`.
+fn size(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else {
+        format!("{:.1} KB", bytes as f32 / 1024.0)
+    }
+}
+
+/// The active editor's selection in chars, or an empty one at the start.
+fn char_selection(ctx: &egui::Context, id: egui::Id) -> Range<usize> {
+    TextEditState::load(ctx, id)
+        .and_then(|state| state.cursor.char_range())
+        .map_or(0..0, |range| {
+            let (a, b) = (range.primary.index, range.secondary.index);
+            a.min(b)..a.max(b)
+        })
+}
+
+/// Stores a char selection for the editor and focuses it.
+fn store_selection(ctx: &egui::Context, id: egui::Id, selection: Range<usize>) {
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+    let range = if selection.is_empty() {
+        CCursorRange::one(CCursor::new(selection.start))
+    } else {
+        CCursorRange::two(CCursor::new(selection.start), CCursor::new(selection.end))
+    };
+    state.cursor.set_char_range(Some(range));
+    state.store(ctx, id);
+    ctx.memory_mut(|memory| memory.request_focus(id));
+}
+
+/// The byte range of a char range.
+fn byte_range(text: &str, chars: Range<usize>) -> Range<usize> {
+    let byte_at = |index: usize| {
+        text.char_indices()
+            .map(|(byte, _)| byte)
+            .chain(std::iter::once(text.len()))
+            .nth(index)
+            .unwrap_or(text.len())
+    };
+    byte_at(chars.start)..byte_at(chars.end)
+}
+
+/// A sidebar line that stands in for a list, indented like the list's rows.
+fn hint(ui: &mut Ui, tokens: &Tokens, text: &str) {
+    let muted = style::color(tokens.colors.text_tertiary);
+    ui.horizontal(|ui| {
+        ui.add_space(tokens.control.space_md + tokens.control.space_xs);
+        ui.add(egui::Label::new(RichText::new(text).color(muted)));
+    });
+}
+
+/// The mark in the menu bar: a small red tile plus the wordmark, ending in a
+/// hairline that separates identity from controls without a full-width rule.
+fn brand(ui: &mut Ui, tokens: &Tokens) {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let wordmark = ui.painter().layout_no_wrap(
+        "ColaMD".to_owned(),
+        FontId::new(typography.title, FontFamily::Name(fonts::BOLD.into())),
+        style::color(colors.text),
+    );
+    let glyph = ui.painter().layout_no_wrap(
+        "C".to_owned(),
+        FontId::new(typography.ui, FontFamily::Name(fonts::BOLD.into())),
+        style::color(colors.on_accent),
+    );
+    let mark_size = control.space_xl - control.space_xs;
+    let gap = control.space_sm;
+    let width = mark_size + gap + wordmark.size().x + control.space_md + control.border_width;
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(width, ui.available_height()), Sense::hover());
+    let mark = Rect::from_center_size(
+        egui::pos2(rect.left() + mark_size / 2.0, rect.center().y),
+        egui::vec2(mark_size, mark_size),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(
+        mark,
+        Rounding::same(control.radius_small),
+        style::color(colors.accent_fill),
+    );
+    painter.galley(
+        mark.center() - glyph.size() / 2.0,
+        glyph,
+        style::color(colors.on_accent),
+    );
+    painter.galley(
+        egui::pos2(
+            mark.right() + gap,
+            rect.center().y - wordmark.size().y / 2.0,
+        ),
+        wordmark,
+        style::color(colors.text),
+    );
+    painter.vline(
+        rect.right() - control.border_width * 0.5,
+        (rect.center().y - control.space_sm)..=(rect.center().y + control.space_sm),
+        Stroke::new(control.border_width, style::color(colors.border_strong)),
+    );
+}
+
+/// A sidebar view switch: a quiet text label with a short accent underline
+/// while it is the selected view.
+fn sidebar_tab(ui: &mut Ui, label: &str, active: bool, tokens: &Tokens) -> Response {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let family = if active {
+        FontFamily::Name(fonts::BOLD.into())
+    } else {
+        FontFamily::Proportional
+    };
+    let font = FontId::new(typography.ui, family);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(
+            galley.size().x + 2.0 * control.space_md,
+            ui.available_height(),
+        ),
+        Sense::click(),
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let painter = ui.painter();
+    let color = style::color(if active || response.hovered() {
+        colors.text
+    } else {
+        colors.text_secondary
+    });
+    painter.galley(
+        egui::pos2(
+            rect.center().x - galley.size().x / 2.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley.clone(),
+        color,
+    );
+    if active {
+        let indicator = Rect::from_center_size(
+            egui::pos2(rect.center().x, rect.bottom() - control.space_xs),
+            egui::vec2(galley.size().x + control.space_sm, control.focus_ring_width),
+        );
+        painter.rect_filled(
+            indicator,
+            Rounding::same(control.focus_ring_width / 2.0),
+            style::color(colors.accent),
+        );
+    }
+    response
+}
+
+/// One line of text cut with an ellipsis at `max_width`; no wrapping, so the
+/// row can paint it itself and still know exactly where it ends.
+fn row_text(
+    ui: &Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_width: f32,
+) -> Arc<egui::Galley> {
+    let mut job = LayoutJob {
+        wrap: TextWrapping {
+            max_width: max_width.max(1.0),
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        },
+        ..Default::default()
+    };
+    job.append(
+        text,
+        0.0,
+        TextFormat {
+            font_id: font,
+            color,
+            ..Default::default()
+        },
+    );
+    ui.painter().layout_job(job)
+}
+
+/// The shared selected / hovered treatment for sidebar rows: a flush strip
+/// across the row and a short accent rule on its leading edge.
+fn row_surface(painter: &Painter, rect: Rect, active: bool, hovered: bool, tokens: &Tokens) {
+    let control = &tokens.control;
+    if active || hovered {
+        painter.rect_filled(
+            rect,
+            Rounding::ZERO,
+            style::color(tokens.colors.surface_alt),
+        );
+    }
+    if active {
+        let bar = Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top() + control.space_xs),
+            egui::pos2(
+                rect.left() + control.focus_ring_width,
+                rect.bottom() - control.space_xs,
+            ),
+        );
+        painter.rect_filled(
+            bar,
+            Rounding::same(control.focus_ring_width / 2.0),
+            style::color(tokens.colors.accent),
+        );
+    }
+}
+
+/// An open document tab, drawn as a plain label with its own close button:
+/// no box around it. Selection is carried by ink, weight and an underline.
+fn document_tab(ui: &mut Ui, label: &str, selected: bool, dirty: bool, tokens: &Tokens) -> Chip {
+    let (control, colors, typography, layout) = (
+        &tokens.control,
+        &tokens.colors,
+        &tokens.typography,
+        &tokens.layout,
+    );
+    let text_color = style::color(if selected {
+        colors.text
+    } else {
+        colors.text_secondary
+    });
+    let dot = if dirty {
+        typography.caption / 2.0 + control.space_xs
+    } else {
+        0.0
+    };
+    let close_width = control.hit_min;
+    let left_pad = control.space_lg;
+    let max_text = (layout.tab_max_width - left_pad - dot - close_width).max(control.space_lg);
+    let text = row_text(
+        ui,
+        label,
+        FontId::new(typography.ui, FontFamily::Proportional),
+        text_color,
+        max_text,
+    );
+    let text_width = text.size().x;
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(left_pad + text_width + dot + close_width, layout.tab_height),
+        Sense::click(),
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let mut close = None;
+    if !ui.is_rect_visible(rect) {
+        return Chip { response, close };
+    }
+
+    let painter = ui.painter();
+    if !selected && response.hovered() {
+        let hover = Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top() + control.space_sm),
+            egui::pos2(rect.right(), rect.bottom() - control.space_sm),
+        );
+        painter.rect_filled(
+            hover,
+            Rounding::same(control.radius_small),
+            style::color(colors.surface_alt),
+        );
+    }
+    let text_pos = egui::pos2(
+        rect.left() + left_pad,
+        rect.center().y - text.size().y / 2.0,
+    );
+    let elided = text.elided;
+    painter.galley(text_pos, text, text_color);
+    if dirty {
+        let radius = typography.caption / 4.0;
+        painter.circle_filled(
+            egui::pos2(
+                text_pos.x + text_width + control.space_xs + radius,
+                rect.center().y,
+            ),
+            radius,
+            style::color(colors.accent),
+        );
+    }
+    if selected {
+        let width = text_width.max(control.space_xl);
+        let indicator = Rect::from_center_size(
+            egui::pos2(text_pos.x + width / 2.0, rect.bottom() - control.space_xs),
+            egui::vec2(width, control.focus_ring_width),
+        );
+        painter.rect_filled(
+            indicator,
+            Rounding::same(control.focus_ring_width / 2.0),
+            style::color(colors.accent),
+        );
+    }
+
+    let close_rect = Rect::from_min_size(
+        egui::pos2(text_pos.x + text_width + dot, rect.top()),
+        egui::vec2(close_width, rect.height()),
+    );
+    let close_response = ui.interact(close_rect, response.id.with("close"), Sense::click());
+    let close_response = close_response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hovered = close_response.hovered();
+    if hovered {
+        let hit = Rect::from_center_size(
+            close_rect.center(),
+            egui::vec2(control.space_xl, control.space_xl),
+        );
+        painter.rect_filled(
+            hit,
+            Rounding::same(control.radius_small),
+            style::color(colors.surface_alt),
+        );
+    }
+    let icon_color = style::color(if hovered {
+        colors.text
+    } else if selected {
+        colors.text_secondary
+    } else {
+        colors.text_tertiary
+    });
+    close_icon(
+        painter,
+        close_rect.center(),
+        Stroke::new(control.border_width, icon_color),
+    );
+    close = Some(close_response);
+    let response = if elided {
+        response.on_hover_text(label.to_owned())
+    } else {
+        response
+    };
+    Chip { response, close }
+}
+
+/// A `hit_min` square hit area around a vector icon.
+fn icon_button(ui: &mut Ui, tokens: &Tokens, icon: fn(&Painter, Pos2, Stroke)) -> Response {
+    let control = &tokens.control;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(control.hit_min, control.hit_min), Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, control.radius_small, style::inset(tokens));
+    }
+    let color = style::color(if response.hovered() {
+        tokens.colors.text
+    } else {
+        tokens.colors.text_secondary
+    });
+    icon(
+        ui.painter(),
+        rect.center(),
+        Stroke::new(control.border_width, color),
+    );
+    response
+}
+
+// The numbers below are the icons' own geometry, in points.
+
+/// A magnifier: the quiet leading mark of every search field.
+fn search_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
+    let lens = center + egui::vec2(-1.0, -1.0);
+    painter.circle_stroke(lens, 4.0, stroke);
+    painter.line_segment(
+        [lens + egui::vec2(3.0, 3.0), center + egui::vec2(5.0, 5.0)],
+        stroke,
+    );
+}
+
+/// New tab.
+fn plus_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
+    let (across, along) = (egui::vec2(5.0, 0.0), egui::vec2(0.0, 5.0));
+    painter.line_segment([center - across, center + across], stroke);
+    painter.line_segment([center - along, center + along], stroke);
+}
+
+/// Previous match: a chevron pointing up.
+fn find_prev_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
+    chevron_pointing(painter, center, true, stroke);
+}
+
+/// Next match: a chevron pointing down.
+fn find_next_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
+    chevron_pointing(painter, center, false, stroke);
+}
+
+fn chevron_pointing(painter: &Painter, center: Pos2, up: bool, stroke: Stroke) {
+    let tip = if up { -1.5 } else { 1.5 };
+    painter.line_segment(
+        [
+            center + egui::vec2(-3.0, -tip),
+            center + egui::vec2(0.0, tip),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            center + egui::vec2(0.0, tip),
+            center + egui::vec2(3.0, -tip),
+        ],
+        stroke,
+    );
+}
+
+/// The find bar's close button: a cross.
+fn close_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
+    let d = egui::vec2(3.5, 3.5);
+    painter.line_segment([center - d, center + d], stroke);
+    painter.line_segment(
+        [
+            center + egui::vec2(d.x, -d.y),
+            center + egui::vec2(-d.x, d.y),
+        ],
+        stroke,
+    );
+}
+
+/// The sidebar, with its divider.
+fn sidebar_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
+    let rect = Rect::from_center_size(center, egui::vec2(14.0, 12.0));
+    painter.rect_stroke(rect, Rounding::same(2.0), stroke);
+    painter.vline(rect.left() + 5.0, rect.y_range(), stroke);
+}
+
+/// A folder's disclosure: pointing right when folded, down when open.
+fn chevron_icon(painter: &Painter, at: Pos2, expanded: bool, stroke: Stroke) {
+    let points = if expanded {
+        [
+            (
+                egui::pos2(at.x - 3.0, at.y - 1.5),
+                egui::pos2(at.x, at.y + 1.5),
+            ),
+            (
+                egui::pos2(at.x, at.y + 1.5),
+                egui::pos2(at.x + 3.0, at.y - 1.5),
+            ),
+        ]
+    } else {
+        [
+            (
+                egui::pos2(at.x - 1.5, at.y - 3.0),
+                egui::pos2(at.x + 1.5, at.y),
+            ),
+            (
+                egui::pos2(at.x + 1.5, at.y),
+                egui::pos2(at.x - 1.5, at.y + 3.0),
+            ),
+        ]
+    };
+    for (from, to) in points {
+        painter.line_segment([from, to], stroke);
+    }
+}
+
+/// A document page with its corner folded.
+fn page_icon(painter: &Painter, at: Pos2, stroke: Stroke) {
+    let rect = Rect::from_center_size(at, egui::vec2(8.0, 10.0));
+    let (left, right, top, bottom) = (rect.left(), rect.right(), rect.top(), rect.bottom());
+    let fold = 3.0;
+    let outline = [
+        egui::pos2(left, top),
+        egui::pos2(right - fold, top),
+        egui::pos2(right, top + fold),
+        egui::pos2(right, bottom),
+        egui::pos2(left, bottom),
+        egui::pos2(left, top),
+    ];
+    let crease = [
+        egui::pos2(right - fold, top),
+        egui::pos2(right - fold, top + fold),
+        egui::pos2(right, top + fold),
+    ];
+    for segment in outline.windows(2).chain(crease.windows(2)) {
+        painter.line_segment([segment[0], segment[1]], stroke);
+    }
+}
+
+/// One file-tree row: a chevron for a folder, a page for a document.
+fn tree_row(ui: &mut Ui, entry: &TreeEntry, selected: bool, tokens: &Tokens) -> Response {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), control.hit_min),
+        Sense::click(),
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let hovered = response.hovered();
+    let painter = ui.painter();
+    row_surface(painter, rect, selected, hovered, tokens);
+    let glyph = egui::pos2(
+        rect.left() + control.space_lg + entry.depth as f32 * control.space_lg,
+        rect.center().y,
+    );
+    let icon_color = style::color(if selected || hovered {
+        colors.text
+    } else {
+        colors.text_secondary
+    });
+    let stroke = Stroke::new(control.border_width, icon_color);
+    if entry.dir {
+        chevron_icon(painter, glyph, entry.expanded, stroke);
+    } else {
+        page_icon(painter, glyph, stroke);
+    }
+    let name = entry
+        .path
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default();
+    let text_left = glyph.x + control.space_md;
+    let text_color = style::color(if selected || hovered {
+        colors.text
+    } else {
+        colors.text_secondary
+    });
+    let galley = row_text(
+        ui,
+        &name,
+        FontId::new(typography.ui, FontFamily::Proportional),
+        text_color,
+        rect.right() - control.space_lg - text_left,
+    );
+    let elided = galley.elided;
+    painter.galley(
+        egui::pos2(text_left, rect.center().y - galley.size().y / 2.0),
+        galley,
+        text_color,
+    );
+    if elided {
+        response.on_hover_text(name.into_owned())
+    } else {
+        response
+    }
+}
+
+/// One outline row: just the heading, stepped in by its level. Weight and ink
+/// carry the hierarchy; selection gets an accent rule instead of a pill.
+fn outline_row(ui: &mut Ui, heading: &Heading, tokens: &Tokens, active: bool) -> Response {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), control.hit_min),
+        Sense::click(),
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let hovered = response.hovered();
+    let painter = ui.painter();
+    row_surface(painter, rect, active, hovered, tokens);
+    let level = heading.level.max(1);
+    let indent = control.space_lg
+        + control.space_xs
+        + usize::from(level.saturating_sub(1)) as f32 * control.space_md;
+    let text_left = rect.left() + indent;
+    let bold = active || level == 1;
+    let family = if bold {
+        FontFamily::Name(fonts::BOLD.into())
+    } else {
+        FontFamily::Proportional
+    };
+    let (size, color) = if active || level == 1 {
+        (typography.ui, colors.text)
+    } else if level == 2 {
+        (
+            typography.ui,
+            if hovered {
+                colors.text
+            } else {
+                colors.text_secondary
+            },
+        )
+    } else {
+        (
+            typography.caption,
+            if hovered {
+                colors.text
+            } else {
+                colors.text_tertiary
+            },
+        )
+    };
+    let galley = row_text(
+        ui,
+        heading.title.as_str(),
+        FontId::new(size, family),
+        style::color(color),
+        rect.right() - control.space_lg - text_left,
+    );
+    let elided = galley.elided;
+    painter.galley(
+        egui::pos2(text_left, rect.center().y - galley.size().y / 2.0),
+        galley,
+        style::color(color),
+    );
+    if elided {
+        response.on_hover_text(heading.title.clone())
+    } else {
+        response
+    }
+}
+
+impl eframe::App for Shell {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Remembered for the next run; a maximized window's size is not one
+        // to restore.
+        if let Some(rect) = ctx.input(|input| input.viewport().inner_rect) {
+            let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+            if !maximized {
+                self.window_size = rect.size();
+            }
+        }
+        // Unsaved buffers are written to the recovery folder now and then, so
+        // a crash does not lose them; a clean run clears it again.
+        if self.backup_at.elapsed() > std::time::Duration::from_secs(5) {
+            self.backup_at = std::time::Instant::now();
+            let dir = recovery_root();
+            if self.recovered.is_empty() && (self.tabs.iter().any(Tab::is_dirty) || dir.exists()) {
+                let _ = tabs::backup(&dir, &self.tabs);
+            }
+        }
+        self.sync_theme(ctx);
+        self.close_request(ctx);
+        if self.prompt.is_some() && self.prompted().is_none() {
+            self.resolve_prompt(ctx);
+        }
+        self.check_external_change(ctx);
+        self.shortcuts(ctx);
+        if self.focus && ctx.input(|input| input.focused) {
+            if let Some(tab) = self.active_tab() {
+                let id = editor::edit_id(tab.id);
+                ctx.memory_mut(|memory| memory.request_focus(id));
+            }
+            self.focus = false;
+        }
+
+        let tokens = self.tokens();
+        self.dropped_files(ctx, &tokens);
+        let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
+
+        egui::TopBottomPanel::top("menubar")
+            .exact_height(layout.menubar_height)
+            .frame(egui::Frame::none().fill(style::color(colors.surface)))
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                let mut bar = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt("menu items")
+                        .max_rect(Rect::from_min_max(
+                            egui::pos2(rect.left() + control.space_sm, rect.top()),
+                            rect.max,
+                        ))
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                bar.spacing_mut().button_padding = egui::vec2(control.space_sm, control.space_xs);
+                brand(&mut bar, &tokens);
+                egui::menu::bar(&mut bar, |ui| self.menu_bar(ui));
+            });
+
+        egui::TopBottomPanel::top("tab row")
+            .exact_height(layout.tab_height)
+            .frame(egui::Frame::none().fill(style::color(colors.surface)))
+            .show(ctx, |ui| {
+                self.tab_row(ui, &tokens);
+            });
+
+        egui::TopBottomPanel::bottom("footer")
+            .exact_height(layout.statusbar_height)
+            .frame(egui::Frame::none().fill(style::color(colors.surface)))
+            .show(ctx, |ui| {
+                self.footer(ui, &tokens);
+            });
+
+        if self.sidebar_visible {
+            let panel = egui::SidePanel::left("sidebar")
+                .default_width(layout.sidebar_width)
+                .width_range(layout.sidebar_min_width..=layout.sidebar_max_width)
+                .frame(egui::Frame::none().fill(style::color(colors.surface)))
+                .show(ctx, |ui| self.sidebar(ui, &tokens));
+            self.sidebar_width = panel.response.rect.width();
+        }
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(style::color(colors.surface)))
+            .show(ctx, |ui| self.content(ui, &tokens));
+
+        self.dialogs(ctx, &tokens);
+        self.palette(ctx, &tokens);
+        self.sync_title(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let size = (self.window_size.x, self.window_size.y);
+        let session: Vec<String> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.path.as_ref())
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let changed = self.prefs.window_size != Some(size) || self.prefs.session != session;
+        if changed {
+            self.prefs.window_size = Some(size);
+            self.prefs.session = session;
+            self.persist();
+        }
+        // Answered or nothing to recover: the folder is stale now.
+        if self.recovered.is_empty() {
+            let _ = std::fs::remove_dir_all(recovery_root());
+        }
+    }
+}

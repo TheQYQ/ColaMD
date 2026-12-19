@@ -1,72 +1,185 @@
 # AGENTS.md
 
-面向 AI 编码代理与新贡献者的**动手须知**。本文件取代已删除的 `CLAUDE.md`（它当时的错误清单在 `docs/PROJECT_GUIDE.md` §11.2，仍然保留作证据）。
-这里只放"不知道就会做错"的事实与规矩，展开内容一律给指针。
+面向人类贡献者与 AI 编码代理的动手须知：只记录"不知道就会做错"的事实、规矩和路径。
+本文件覆盖整个 ColaMD 仓库；Rust 工作区的模块地图与测试约定另见 `colamd-rs/AGENTS.md`，
+项目状态（已完成功能、已知问题、技术备忘）见 `colamd-rs/HANDOFF.md`。
 
-## 这个项目是什么
+## 1. 项目是什么
 
-Electron 桌面端所见即所得 Markdown 编辑器（Typora 式界面），monorepo 里自带编辑引擎。
+ColaMD 是一个 Typora 式所见即所得 Markdown 桌面编辑器，界面支持中文/英文切换。
 
-- `packages/desktop`（包名 `colamd`）— 主进程 / preload / 渲染端（Vue 3 + Pinia + CodeMirror 5）。根 `package.json` 的桌面脚本全部通过 `pnpm --filter colamd` 代理。
-- `packages/muya`（`@muyajs/core`）— 编辑引擎，**自成一包**：根 ESLint 把它的整目录列进了 ignores（`eslint.config.js:23`），它用自己的 antfu 配置与另一套阈值，差异见 `docs/PROJECT_GUIDE.md` §10.4 与 `packages/muya/ENGINE_GUIDE.md`。
+- `colamd-rs/` — **当前产品**：纯 Rust 重写，GUI 正从 iced 0.14 迁到 egui 0.29 + eframe，7 个 crate 的 workspace，可构建、可运行。
+- `acrhive/` — **原版参考实现**（Electron + Vue 3 + Pinia + CodeMirror 5 + 自研 muya 引擎）。只读：不要修改、不要删除；行为不确定时对照它。
+- 根 `README.md` 是仓库门面，指向 Rust 实现。
 
-## 环境
+**硬约束（不可协商）**
 
-- Node `>=20.19.0`、pnpm `>=10`（`packageManager: pnpm@10.33.4`）。没有全局 pnpm 时用 `corepack enable`。
-- `pnpm install` 会跑 `scripts/postinstall.ts`：还原 `native-keymap` 源 → 下载 Electron → `patch-package` → `electron-rebuild -f` → 压缩 locale。Windows 需要 VS Build Tools（或手工放预编译 `.node`）。
-- **`pnpm install --ignore-scripts` 会丢原生模块编译产物。** 2026-10-07 实测：带 `--ignore-scripts` 的安装重链接了 `node_modules/.pnpm/ced@*` 目录后 `ced.node` 消失（Electron 主进程启动即 `Could not locate the bindings file`），而 exit 0 毫无征兆。凡用 `--ignore-scripts` 装依赖且 node_modules 链接发生了变化，之后必须补一次**带脚本**的 `pnpm install`（allowBuilds 重建 ced / native-keymap，postinstall 链补 electron-rebuild），再跑任何会起 Electron 的测试。快速自检：`find node_modules/.pnpm -maxdepth 6 -name ced.node`。**深度别写小**：产物在 `.pnpm` 下第 6 层（`node_modules/.pnpm/ced@*/node_modules/ced/` 里的 `build/Release/ced.node`，以及补丁回落用的 `bin/win32-x64-146/ced.node`），此前写的 `-maxdepth 4` 在健康工作区也是空输出（2026-12-13 实测），照它判断会把好环境误判成产物丢失。
-- 开发：`pnpm dev`。**改 `main` / `preload` 要重启进程**，只有渲染端接了 Vite HMR。本机（Windows）`pnpm` 与 `pnpm.cmd` 都在 Git Bash 的 PATH 上（npm 全局装的 10.33.4，在 `/c/Users/lyg/.npm/global/`；2026-12-13 实测），不再需要垫片；`pnpm.cmd` 仍必须解析得到，因为 `pnpm --filter` 会派生 cmd.exe。哪天又不在 PATH 上，本机别走 `corepack` 那条路——Node 26.13.1 的安装目录里没有 corepack；现在这份 pnpm 是 `npm i -g pnpm@10.33.4` 装的（`npm config get prefix` = `C:\Users\lyg\.npm\global`），缺了照此重装。**不用 `--no-verify` 绕门禁。**
-- 换 Electron 版本后：`pnpm rebuild-native`。
-- **改文件一律用编辑工具，不要用 PowerShell 的 `Set-Content` / `Out-File` / `>`。** 在 PS 5.1 上实测：`Set-Content -Encoding UTF8` 会写 **BOM**（`unicode-bom` error），`-NoNewline` 会**丢末尾换行**（`@stylistic/eol-last` error），`>` 写的是 UTF-16。2026-10-01 因此吃了 3 个 eslint 错误。已污染的文件用 `eslint --fix <files>` 一次修掉，但别这么写。
-- **`git fetch` 走 remote，不要拿 URL 直连。** 直连 fetch（如 `git fetch ssh://git@ssh.github.com:443/TheQYQ/ColaMD develop`）**不更新 `refs/remotes/origin/*`**，于是 `origin/develop` 会冻结在最后一次走 remote 的时刻，而 `git reset --hard origin/develop` **会把工作区打回那个陈旧提交**——2026-10-01 一个晚上踩了两次（一次把 `develop` 打回 `383622e`，一次把 `main` 打回 `ebd3a33`）。仓库已配成 `origin` = ssh URL（另有一个 `https-origin` 备用），**用 `git fetch --prune origin` + `git reset --hard origin/develop`**，并用 `git ls-remote` 核一次真值。
+- 不引入 Chromium / Electron：GUI 必须是纯 Rust。界面迁移期间新代码只写 egui（`crates/app/src/bin/colamd_egui/`）；iced 版二进制 `colamd` 保持默认，直到两者功能对齐。
+- 不引入 GPL 依赖：只用 MIT/Apache 等宽松许可。
+- GFM 一致性 ≥ 85%，只升不降。
+- 四道门禁（fmt / clippy / test / build）必须全绿才能交付。
 
-- **本机 e2e 在启动阶段全红（`0ms` + `Can not load static preference.json file`）时先查环境变量。** 若 shell 里有 `ELECTRON_FORCE_IS_PACKAGED=true`，Electron 的 `app.isPackaged` 会变真，`globalSetting.ts` 的 `__static` 就被解析到 Electron 的 `resources/` 而不是 `packages/desktop/static`，整轮 0 passed（2026-11-02 实测：133 failed / 129 did not run，单条 0 ms）。`Remove-Item Env:ELECTRON_FORCE_IS_PACKAGED`（或 `env -u`）后同一构建重跑即 **262 passed / 4 skipped / 0 flaky**。别误判成产物不全或竞态回归——正常 `pnpm build` 的产物在 `packages/desktop/out/`（根目录本就没有 `out/`）。
-- **e2e 全部报 `Process failed to launch!` 时再查 `ELECTRON_RUN_AS_NODE`。** 若 shell 里设了 `ELECTRON_RUN_AS_NODE=1`（某些 Electron 宿主/IDE 环境会设），`node_modules/.bin/electron` 会以纯 Node 模式启动，主进程第一行 `electron.app.isPackaged` 就抛 `TypeError: Cannot read properties of undefined (reading 'isPackaged')`，Playwright 只能报 `Process failed to launch!`（2026-12-15 实测）。跑 e2e 前 `Remove-Item Env:ELECTRON_RUN_AS_NODE`（或 `env -u`）。快速自检：`electron --version` 打印 `v24.x`（Node 版本）而不是 `v42.x` 就是它还在。
-- **Node 26 上单测出现 `localStorage is undefined` 时加 `--no-experimental-webstorage`。** Node 26 默认暴露一个实验性的 `localStorage` 全局（未传 `--localstorage-file` 时值为 undefined），它盖住了 vitest jsdom 注入的 `window.localStorage`，`search-prefill.spec.ts` 等直接报 `Cannot read properties of undefined (reading 'removeItem')`，且单跑也复现。`$env:NODE_OPTIONS='--no-experimental-webstorage'` 后同一套件全绿（2026-12-15 实测）。别误判成用例回归。
+技术栈：Rust 2024 edition · egui/eframe 0.29（新外壳）· iced 0.14 + cosmic-text 0.15（旧外壳，迁移结束后删除）· pulldown-cmark 0.13 · syntect 5 ·
+serde/serde_json · chardetng/encoding_rs · notify · rfd。字体全部内嵌（`assets/fonts/`，OFL），不读系统字体。
 
-## 门禁（仓库根，附实测基线）
+## 2. 核心原则（CRITICAL）
 
-| 命令                                   | 退出码 | 现在的基线                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| -------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm check`（= `lint` + `typecheck`） | 0      | **86 warnings / 0 errors（本批零新增）**（2026-11-02 GUI 修复序列集成态实测；**2026-12-16 本机 `pnpm lint` 复测仍是 86 / 0、exit 0**——85 条 `no-non-null-assertion` + 1 条 `no-unused-vars`=`main/ipc/uploader.ts:203`）。从 93 降 7 是 #GUI-B3 重写 `paragraph.ts` 的选择菜单更新时消掉了该文件最后 7 个非空断言——**降了也是变化，要记**。上一档 **93/0** 数于 2026-10-07 pathScope 批次 D 与 knip 批次两轮复测均 93/0：92 `no-non-null-assertion` + 1 `no-unused-vars`=`uploader.ts:203`（非两批）；两批触及文件 0 警告，零净增）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `pnpm test:unit`                       | 0      | **150 文件 / 1426 通过 + 1 跳过**（2026-12-16 本机 `pnpm test:unit` 复测 exit 0、1427 例用时 37.31s；相对上一档 150 / 1421+1 是 **+0 文件 +5 例**，全是版本历史改存储批新增的用例（`version-history.spec.ts` 由 15 例扩到 20 例）。上一档 **150 文件 / 1421 通过 + 1 跳过**（2026-11-09 源码模式标题计数修复批本地实测：Windows 腿 1421 通过 + 1 跳过，Linux 腿 1422 通过 / 0 跳过；相对上一档 150 / 1419+1 是 **+0 文件 +2 例**：`sourceModeToc.spec.ts` 的 front matter 跳过与「列表后 `---` 不算 setext」2 例。上一档 **150 文件 / 1419 通过 + 1 跳过**（2026-11-09 TOC 虚拟化跳转修复批本地实测：Windows 腿 1419 通过 + 1 跳过，Linux 腿 1420 通过 / 0 跳过；相对上一档 150 / 1417+1 是 **+0 文件 +2 例**：`toc-navigation.spec.ts` 的 `countTopLevelHeadings` 稀疏渲染计数 2 例。上一档 **150 文件 / 1417 通过 + 1 跳过**（2026-11-05 图片粘贴乱码修复批次本地实测：Windows 腿 1417 通过 + 1 跳过；相对上一档 149 / 1413+1 是 **+1 文件 +4 例**：`image-action-contract.spec.ts` 4——钉住引擎 `imageAction` 回调的接线形状。上一档 **149 文件 / 1413 通过 + 1 跳过**（2026-11-03 收尾 4 批（#154/#155/#156/#157）+ #151 修复（PR #160）合入 develop 后由 CI 与本地实测：Windows 腿 1413 通过 + 1 跳过，Linux 腿 1414 通过 / 0 跳过；相对上一档 148 / 1406+1 是 **+1 文件 +7 例**：`theme-prism-pairing.spec.ts` 2、`locale-validation.spec.ts` 的 `COMMAND_KEY_MAP` 守卫 +1、`keybinding-save-dirty.spec.ts` +2、`sourceModeToc.spec.ts` +2。上一档 **135 文件 / 1315 通过 + 1 跳过**（2026-10-07 knip 批次实测；上一档 134 / 1310 数于同日 pathScope 批次 D，134 / 1307 数于同日批次 C，再上一档 131 / 1292 数于同日批次 B，另 125 / 1260 数于 2026-10-03 健壮性批次 2，同日批次 1 那行 123/1254、2026-10-02 那行 119/1247 含记档项批次 A/B/C/D）。逐批增量：116 / 1232 → #71 批次 A `sidebar-create-cache-race.spec.ts`（+1 文件 +4 例）→ 117 / 1236 → #72 批次 C `main-handler-harness.spec.ts`（+1 文件 +4 例）→ 118 / 1240 → 台账续行（纯文档）→ 批次 D `watcher-change-ordering.spec.ts`（+1 文件 +5 例）→ 119 / 1247 → 健壮性批次 1 `save-path-scope`/`datacenter-quarantine`/`pandoc-exit-code`/`bus-isolation`（+4 文件 +7 例）→ 123 / 1254 → 健壮性批次 2 `ipc-scope-guards`/`i18n-language-guard`（+2 文件 +6 例）→ 125 / 1260 → #89 `pathScopeScanner.spec.ts`/`path-scope-coverage.spec.ts`（+2 文件 +10 例）→ 127 / 1270 → #90 批次 A `datacenter-user-data-guard.spec.ts` + `ipc-scope-guards` 补 3 例（+1 文件 +6 例）→ 128 / 1277 → pathScope 批次 B `preload-drop-bridge.spec.ts`（9）/`window-manager-open-file.spec.ts`（2）/`menu-open-path-recents.spec.ts`（4）（+3 文件 +15 例）→ 131 / 1292 → pathScope 批次 C `app-open-by-id.spec.ts`（5）/`image-auto-path-scope.spec.ts`（4）/`format-link-click-scope.spec.ts`（6）（+3 文件 +15 例）→ 134 / 1307 → pathScope 批次 D `menu-open-path-recents.spec.ts` 补 3 例（+0 文件 +3 例）→ 134 / 1310 → knip 批次 `theme-market-sanitize.spec.ts`（+1 文件 +4 例）+ `pathScopeScanner.spec.ts` 空输入例（+1 例）→ **135 / 1315** → GUI 修复序列（2026-11-02；逐批在 develop 的 push CI 上实测，不是本机数）：`4c855e8`（合 #112 / B3）142 文件 / 1357+1 → `5097680`（合 #110 / B1）144 / 1371+1 → `d2c2a07`（合 #115 / B6）144 / 1380+1 → 序列收口 144 / **1382**+1 → `cb2100a`（合 #131 / SC-1 menuBar 语义与键盘导航）145 / **1391**+1（+1 文件 `menuFocus.spec.ts`，纯索引数学那 9 例）→ `44b3269`（合 #114 / B5 构建优化 + 启动竞态握手）**148 / 1402+1**（Windows 腿；Linux 腿 1403 通过 / 0 跳过；= **+3 文件 +11 例**：`bootstrap-race.spec.ts` 2、`window-send-gate.spec.ts` 6、`window-manager-renderer-ready.spec.ts` 3）→ `43f5bf7`（合 #146 / SB step 3 源码模式 CM 视口虚拟化）**148 / 1406+1**（Windows 腿；Linux 腿 1407 通过 / 0 跳过；= 相对上一档 **+0 文件 +4 例**：`sourceModeToc.spec.ts` 由 5 例扩到 9 例。⚠️ SA/SC-2…4 与 SB 引擎两步的档位**没有逐条续写本链**，数字缺口在 1402→1406 之间）→ 收尾 4 批（#154/#155/#156/#157，merge `3f7d23b`）149 / 1411+1 → #151 修复（PR #160）**149 / 1413+1**（+2 例：`sourceModeToc.spec.ts` 的折行粗定位与上限；Linux 腿 1414 / 0 跳过）。文件数 135→148 的 +13 里 GUI 序列贡献 **6** 份（#GUI-B1 的 `titlebar-document-title.spec.ts`、`unsaved-dialog.spec.ts`，#GUI-SC1 的 `menuFocus.spec.ts`，#GUI-B5 的 `bootstrap-race.spec.ts`、`window-send-gate.spec.ts`、`window-manager-renderer-ready.spec.ts`），其余 7 份是 2026-10-20 遗留风险批次等先前各批累积但从未回写本行；此后收尾 4 批再 +1 份（`theme-prism-pairing.spec.ts`），故当前 149。⚠️ **这个表按"已合并状态"编，在未合并的 feature 分支上跑会撞车**：两个并行 PR 若各自都是 +1 文件 +4 例，单独测任一个分支都会读到与相邻行相同的数字，**要靠文件身份而非数字区分**。上一行 93/0 在健壮性批次 2 后仍**零净增**（quickOpen 的 `!` 随守卫移除，反而少 1） |
+**最小改动优先。动作层级：Delete > Replace > Add。**
 
-| `pnpm build` | 0 | — |
-| `pnpm knip` | 0 | 只查依赖 |
-| `python3 scripts/check-theme-contrast.py` | 0 | 2026-11-02 起接进 `lint.yml`（#GUI-B9）：32 份 `*.theme.css` × 3 对固定色对（主按钮 / 侧栏文字 / 正文）≥ 4.5:1。**渐变按每一个 stop 量、取最差**；**解析不出的色对判失败而不是跳过**——上一版正是那句 `continue` 让 one-dark 的白字渐变（实测 3.98:1）读成 OK。`--fix` 只改平色变量值，多 stop 的值它会拒绝并说明理由。 |
-| `pnpm knip:full` | 0 | 2026-10-07 清零（9 项：7 去 export + 2 接真实消费者），**同日起接进 `lint.yml` 成为门禁**；例外清单在 `knip.json` |
-| `pnpm test:e2e` | 视机器而定 | Playwright 真窗口、`workers: 1`。红先用**不含改动的对照跑**定性再分类，别直接写"抖动"（已知的间歇形状记录在 `PROJECT_GUIDE` §14 下方的抖动日志）。**2026-12-16 本机基线：312 通过 / 12 跳过 / 0 失败**（83 个 spec 文件；12 个跳过全是条件性——opt-in 基准 8 条 + 4 条无条件跳过登记在 `test/unit/utils/skipLedger.ts`。**pandoc 4 条会随本机是否装了 CLI 变动**：装了 CLI 时它们跑起来并通过，计数变成 308/16；`e2e.yml` 的 CI 装了 pandoc，所以 CI 侧是 312/12） |
-| `pnpm -C packages/muya lint` | 0 | **9 warnings / 0 errors**（= 基线；2026-12-16 本机复测 exit 0） |
-| `pnpm -C packages/muya test` | 0 | **225 文件 / 1516 通过**（2026-12-16 本机复测；`vite.config.ts` 的 `include` 是 `src/**/__tests__/**/*.{spec,test}.ts`，两个 `*.bench.spec.ts` 被 `exclude` 排除，所以文件数比 `git ls-files` 数出的 227 少 2） |
-| `pnpm -C packages/muya test:spec` | 0 | **5 文件 / 1359 通过**；CommonMark **88.0%** / GFM **86.6%**，逐条状态在 `packages/muya/test/spec/conformance.md` |
+1. **在归属处修复**：把行为放进拥有或观察它的代码路径。修 bug 时不要用"过期检查、初始化标志、跳过首次调用、try/catch 包住坏逻辑"来掩盖症状；要挪动触发点、删掉错误路径。加功能时扩展现有 owner，而不是另起一套并行抽象。
+2. **先搜索、再复用**：新建功能、组件、helper、工作流之前先搜全仓库。能复用就复用或改造，能在共享 owner 里合并重复就合并，并删除重复路径。三行相似的代码好过一个没人调的 helper。
+3. **先删改、后新增**：bugfix 默认应该是净减少代码，除非能证明删除与挪动不可行。新文件必须先证明它放不进已有的 owner。
+4. **范围最小**：只实现最简单的完整方案。不要投机性开关、兼容垫片、策略脚手架、无关清理。测试默认不在范围内：依赖既有覆盖与针对性验证，只有未被覆盖的高风险回归路径才值得补最小测试。
+5. **零回归、可交付**：理解你删掉的东西，而不是把坏代码留着当保险。删除无用的 import / 函数 / 类型 / 文件 / 注释，跑相关检查，彻底调试改动的 owner。除非 PR 有意移除并有证据，不要破坏现有功能或工作流。
 
-两条形状阈值绑在具体函数上（`eslint.config.js:334-338`）：`complexity ['warn', 37]`、`max-lines-per-function { max: 173 }`。**只有把绑住它的那个函数改小才算进步**，改大要在 PR 里说明。
+**Review gate**：每一个新增，评审者都要判断"删掉或改动已有代码是否就能解决问题"——如果能，就是 blocking finding。
+缺失或单薄的 PR 描述本身不算 finding。
 
-## 动手前必读的四条
+**不新增基础依赖**：用标准库或已有依赖。确实需要时，先说明理由并确认许可（MIT/Apache）。
 
-1. **权威文档只有一份**：`docs/PROJECT_GUIDE.md`（结构、模块地图、功能→代码定位表、实测基线面板 §14）。**另有两份按主题分工、不重复 PROJECT_GUIDE 的文档**：`packages/muya/docs/perf-baseline.md` 是**性能数字的唯一来源**（引擎侧各轮实测），`docs/PERF_PROFILE_RUST_REWRITE.md` 是性能剖析与 Rust 重写评估（12 个候选按 G0 门禁 + ≥20% 执行时间口径**无一达标**，G2 维持不启动）；另有 `docs/CODEBASE_ORIENTATION.md`（新人向速览）与 `docs/PERF_HANDOFF.md`（流畅度探索交接）。`README.md` 有已记录的漂移（`PROJECT_GUIDE` §11.2），别当现状引用。`ColaMD_WORKPLAN.md`、`CODE_REVIEW_AND_ROADMAP.md`（2026-09-27）与 `docs/OPTIMIZATION_ROADMAP.md`（2026-09-29，全部条目闭环或关闭后退役）均已删除，历史在 git（v0.1.4 之前可考）。
-2. **`docs/*.md` 里的 `路径:行号` 没有任何工具在守**——`scripts/check-md-links.py` 解析的是根 README 两份 + `docs/*.md`（2026-10-03 起 `docs/i18n/` 已整体删除，脚本对缺失的 i18n 目录做了可选处理；它自己那句 "in N README files" 是误称），只管相对链接/图片/锚点，**不校验** `路径:行号` 引用。它用两条正则扫全文（`check-md-links.py:46-47`：`[...](...)` 与 `href="…"`/`src="…"`），**不认识代码跨度**——在反引号里写图片语法或 `src="…"` 照样会被判成一条缺失的相对链接，举例子时要避开这两种形状。改过某个文件的结构之后，必须自己 grep 出引用它的文档行逐条复核，链接门绿了不算。
-3. **删"零引用"代码前先查动态引用**。`0646ad1` 删掉一层转发垫片后 `Ctrl+P` 就坏了，而**没有任何测试变红**；补回来的用例是 `8765cee`。
-4. **报门禁要给退出码，也要给没跑的那一门**。宁可先把钉死的工具链版本装齐，也不要用 `--no-verify` 绕过。
+## 3. 技术架构
 
-## 代码约定
+`colamd-rs/` 是单 workspace（`crates/*`），二进制 `colamd` 在 `colamd-app`：
 
-- 渲染端是 Pinia **options** store。把 action 簇外提成 `store/<cluster>.ts` 里的模块函数 `(store, ...)` 时，**store 内部的调用必须仍然走 `store.X()`**——绕过动作分派会被现有测试抓到。
-- 注释只在"为什么"不明显处写（隐藏的约束、微妙的不变量、针对某个 bug 的绕法）。规范见 `.github/COMMENTING-GUIDELINES.md`。
-- `test/unit/specs/search-prefill.spec.ts` 和 `source-code-image-action.spec.ts` 会剥掉 SFC 的 `import` 行、用 `new Function` 注入一份手写依赖清单来跑真实 setup。**给这两个 SFC 加 import 必须同步补那份清单**——漏掉的符号不报编译错，只在真被求值时抛 `ReferenceError`，走不到的路径会一直绿着掩盖它（2026-09-29 实测：PR #17 的 `probeSearchRegex` 就这样躺了一路）。**第二个坑同形状**：剥 import 早年按行做，prettier 把一行 `import { a, b, c } from 'x'` 折成四行后，剩下三行变成"求值即抛"的表达式语句，整个 spec 文件在装载阶段就红（2026-09-29 实测：一次只改了 `sourceCode.vue` 里一个表达式，提交钩子重排了整份文件，11 条用例全挂）。现在按**语句**剥（`test/unit/sfcScriptHarness.ts`，用例 `sfc-import-strip.spec.ts`），别再改回按行剥。**主进程侧同类的脚手架**：`test/unit/mainHandlerHarness.ts`（2026-10-02）捕获 `typedHandle`/`typedOn` 注册的处理器，可在 vitest 里驱动真实 `src/main` 模块的 handler 层（用例 `main-handler-harness.spec.ts`）；查注册表必须按各模块传给 `typedHandle` 的**字面量**通道名——前缀不统一（buffer-store 是 `'update-buffer-state'`，spellchecker 是 `'mt::spellchecker-*'`）。
-- `prettier` 与根 ESLint 在 `async (` 的空格上直接对立，**它当不了门禁**；提交时 lint-staged 会跑它，后跑的赢。
-- **版本历史在磁盘上是每文档一个目录，不是单文件**：`{userData}/versionHistory/{sha1(path)}/` 下有 `index.json`（只放元数据：id / 时间戳 / 标签 / 字节数 / 正文文件名 / sha1）与每份快照一个 `{file}.md`（正文）（`packages/desktop/src/main/versionHistory/index.ts:39-51`）。改读写的代码要认"索引 + 正文"两件套——**列表面板只读索引，正文按需取**。旧版单文件 `{sha1(path)}.json` 在首次访问时自动迁移（迁移被截断——目录建了、索引没写成——下次会重跑）。
-- **大文档首屏只有视口内的块，不是 bug**：引擎的视口虚拟化从**首帧**就生效——`ScrollPage` 在首挂与内容替换后都会在下一个动画帧的回调里重跑一次清扫（此刻布局已存在、可以测到真实高度；此前那次 `requestSweep` 发生在布局之前、测得高度全为 0、清扫是 no-op），清扫前把光标所在块 `pin()` 钉住免得把可见光标摘走（`packages/muya/src/block/scrollPage/index.ts:186-205`、`virtualizer.ts:182`）。所以"打开 1MB 文档后活 DOM 只有几千节点"是预期行为（实测 73,519 → 7,901），其余块是精确高度占位、滚动到即物化，块树始终完整。
-- **击键热路径上的兄弟下标是 O(1) 的**：`LinkedList.offset(node)` 把下标缓存在节点上，缓存键 =（列表 id，列表 revision），`insertBefore`/`remove` 各把 revision +1，于是结构变化自动失效、纯文本编辑不失效（`packages/muya/src/block/base/linkedList/linkedList.ts:92-109`）。**别再把整条链表物化成数组来数下标**——那正是 2026-12-15 R2 批消掉的那笔成本（1MB `edit+flush` p50 1.7 → 0.1 ms）。
+| crate | 职责 |
+|---|---|
+| `app` | 应用壳：窗口、菜单栏、标签页、侧栏、面板、快捷键、i18n、消息分派。旧壳 `src/main.rs`（iced），新壳 `src/bin/colamd_egui/`（egui） |
+| `editor` | 编辑器内核：自绘 widget、光标/选区、IME 显示映射、搜索高亮、右键菜单、链接点击 |
+| `document` | 文档模型：块树、undo/redo、大纲（heading 提取）、版本历史 |
+| `markdown` | pulldown-cmark 解析/序列化、HTML 导出、GFM 一致性语料 |
+| `fs` | 编码检测、原子写、文件监听（notify）、目录树操作 |
+| `theme` | 设计 token `Tokens`（亮暗两套，新界面唯一的颜色/字号/间距来源）；旧主题模型 + build.rs 从 `assets/themes/*.theme.css` 生成 65 个预设 |
+| `config` | 设置持久化（`%APPDATA%\colamd-rs\preferences.json`） |
 
-## 流程
+- 依赖方向保持单向：`app` → 其余全部；`editor` → `document`；`markdown` → `document`；`fs`/`config` 尽量只依赖 std 与 serde。不要制造环。
+- 数据流：磁盘文件 → `fs`（检测/读取）→ `markdown`（解析）→ `document`（模型/历史）→ `editor`（绘制/编辑）→ `app`（组合与消息）。
+- 所有 UI 状态集中在 `App` 结构体，所有交互是 `Message` 枚举的变体，在 `update()` 里集中处理；渲染放 `view()`。
+- 浮层（下拉菜单、对话框、命令面板）用 `stack` 叠在正文之上，**不挤压**正文布局。
+- 零 `unsafe`（整个 workspace）。
 
-- 一批一分支一 PR，目标 `develop`；promote 到 `main` 也走 PR，并按 `main` 惯例用 **merge commit**（不是 squash）。
-- **合进 `main` 不产生 CI run**（`build.yml` 在 2026-09-11 曾对 `main` 的 push 跑过一次并失败，此后触发条件收窄；至今没有任何工作流认 `push` 到 `main`，`main` 的 push 仍零 run）。14 个工作流按触发组合实测分六类：**5 条 `pull_request` + `workflow_call`**（`muya-build`/`muya-circular`/`muya-lint`/`muya-test`/`muya-e2e`）、**3 条 `pull_request` + `workflow_dispatch` + `workflow_call`**（`build`/`e2e`/`muya-spec`）、**2 条 `pull_request` + push 到 `develop` + `workflow_call`**（`lint` 与 `test`，push 触发器 2026-09-29 加，见下）、**1 条 `pull_request` + push 到 `develop`**（`validate-licenses`——只在 `package.json` / `pnpm-lock.yaml` 变化时起）、**1 条只认 `v*` 标签**（`release`）、**2 条 schedule + `workflow_dispatch`**（`audit-report`——每周一 UTC 02:23 跑 `pnpm audit` 出快照进 job summary，并滚动到同一个 issue，`pull_request` 仅认它自己的文件用于在 PR 上自证；`nightly`——2026-10-20 加，每天 UTC 03:17 用 `workflow_call` 调全部 10 条腿、**无路径过滤**，专补纯批次盲区与 `main` 零 run，`workflow_dispatch` 可选分支手跑）。10 条腿身上的 `workflow_call` 只被 nightly 使用，不改变 PR 侧的触发形状与代价；全仓 `grep schedule:|cron:` 现有 2 处命中。
-  **所以从今天起**：一次合进 `develop` 的改动会拿到 lint + 桌面单测（ubuntu/windows）+ 非阻断 coverage 这道远端验证，**代价按批次形状分两档**：**纯文档/纯桌面合并实测 8.38 作业分钟**（`5222c9e`，2026-10-01 实测：lint 78s + test ubuntu 85s + test windows 117s + coverage 223s，零重试），**触及 `packages/muya/**`的合并约 18 分钟**（旧推算基线 PR #19 的 18.05 / PR #22 的 18.73——那两批 muya 腿真的起了，所以比纯文档形状多约 9.7 分钟；**这个差值是减出来的，没有独立测过**）。**但 E2E、打包仍然只在 PR 上跑**（push 通路上没有它们）；2026-10-20 起 `nightly` 每天在默认分支补跑全套 10 条（含 E2E 与打包），`main` 从此有一天一次的自动验证，见下条。历史证据留档：`f77d0cc`与`52227b8`两个 develop merge commit 当时`check-suites`与`actions/runs?head_sha`都是`total_count: 0`（`5222c9e`起不再是 0，#20 已按此关闭）。
-**另一条更强的**：五条 muya 工作流的`on:`块里**没有`push`**（只有 `pull_request`，外加 2026-10-20 起为 nightly 加的 `workflow_call`），所以合进 `develop`之后**引擎侧在 PR/push 通路上任何批次形状都拿不到远端验证**——不是被过滤器挡掉，是没有这条通路。develop 的集成态最多就是上面那 8.38 分钟。**2026-10-20 起`nightly` 每天在默认分支（`main`）跑全套 10 条**，这是 `main`唯一的自动验证；要验 develop 的即时集成态（或给某批补跑缺失的腿），用 nightly 的`workflow_dispatch` 在 Actions 页选分支手跑。
-- **"PR 门禁是一批改动的唯一完整远端验证"这句话是有条件的**（2026-10-01 实测更正，上面那句原文把它写成无条件成立）：**桌面四条与 muya 六条的路径过滤器互斥**。`build`/`lint`/`test`/`e2e` 对 `packages/muya/**` 是 `paths-ignore`，muya 六条对引擎路径是 `paths` 包含过滤。**只碰桌面（或只改文档）的批次，muya 六条一条都不起**——实测 PR #43/#44/#45/#48 每个都只有 4 条 workflow，PR #48 的 run 是 `36814902924`/`36814902940`/`36814902970`/`36814902983`。所以纯桌面批次**没有**任何引擎验证（`muya test`/`test:spec`/`madge`/引擎 lint 全没跑），只能靠本机那几门；反之纯引擎批次没有桌面单测/E2E/打包。**只有同时碰了 `packages/muya/**`的批次才拿到全套 10 条。** **2026-10-07 再更正**：上句漏了一个共同触发器——muya 六条的 `paths`**每条都含`pnpm-lock.yaml`**（`muya-circular.yml:10` 等六处），所以**动锁文件的批次（哪怕只碰桌面清单）同样拿到全套 10 条**：实测 PR #96（muya+desktop 清单与锁文件）与 PR #97（仅根+desktop 清单与锁文件）都是 21 条 check 全绿、muya 六条全起。"互斥"只在引擎源码路径上成立；不碰锁文件的纯文档批次仍只有桌面四条（#48 证据不变）。逐条过滤器与更窄的形状见`PROJECT_GUIDE`§10.4。
-这条不是"CI 坏了"：14 个 workflow 全是`active`（2026-10-07 起 13 个：+`audit-report`；2026-10-20 起 14 个：+`nightly`），muya 六条自 2026-09-29 起无 PR run 只是因为那之后没有批次碰过引擎（`git log --since=2026-09-29 -- packages/muya/`只有`18514fb`）。
-- **写 `workflow_call` 调用方前必须比对两项**（2026-10-24 实测：nightly 连踩两坑、一次只暴露一个，PR CI 全绿也发现不了）：①**权限只能窄不能宽**——被调工作流各作业声明的权限若超出调用方授予集，GitHub 在**编译期**直接拒掉整个调用（`startup_failure`、0 jobs），作业自己的 `if:` 守卫救不了编译期；②**`github.workflow` 在被调侧解析为调用方的名字**——被调工作流的 `concurrency.group` 若用该上下文，组名会与调用方坍缩成同一个，多条腿之间还会互相 `cancel-in-progress` 砍杀，组名前缀必须硬编码。验证手段：用调用方的 `workflow_dispatch` 在分支上实跑一次、看被调腿是否真的起来。
-- 性能类改动必须先更新 `packages/muya/docs/perf-baseline.md`——它是性能数字的唯一来源。
-- 安全边界（哪些偏好键渲染端可写、选择器结果即授权、域收敛）见 `docs/PROJECT_GUIDE.md` §6；**不要为了让测试通过而放宽校验**。
+## 4. 环境与命令
+
+本机（Windows + MSYS bash）注意：
+
+```bash
+export PATH="/d/develop/rust-tool/cargo/bin:$PATH"   # cargo 不在默认 PATH
+# bash 的 ls/grep/head 等不在 PATH 上时用 /usr/bin/ls 等绝对路径
+```
+
+**常用命令**（在 `colamd-rs/` 下）：
+
+```bash
+cargo run --bin colamd               # 空编辑器
+cargo run --bin colamd -- README.md  # 启动即打开文件
+cargo run --bin colamd -- docs/      # 启动即打开目录作为工作区
+cargo build --workspace
+cargo test --workspace
+```
+
+**四道门禁（交付前必须全跑）**：
+
+| 门禁 | 命令 |
+|---|---|
+| 格式 | `cargo fmt --all -- --check` |
+| Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
+| 测试 | `cargo test --workspace` |
+| 构建 | `cargo build --workspace` |
+
+- 有 warning 就修，不要用 `#[allow]` 绕过（除非附注释说明理由）。
+- 报告门禁时必须给退出码，也要明说哪一门没跑。
+- 构建前先关掉正在运行的 `colamd.exe`，否则 Windows 文件锁会报 `拒绝访问 (os error 5)`。
+
+## 5. 开发流程
+
+1. **接手**：读 `colamd-rs/HANDOFF.md` → 跑基线（四道门禁）→ 确认当前状态。
+2. **定位**：找到问题的 owner（见第 7 节路径地图），对照 `acrhive/` 里的原版行为。
+3. **修改**：小步、一处一个改动；先删改再新增；保持 `cargo check` 常绿。
+4. **验证**：四道门禁 + （涉及界面时）启动程序实机点击验证。
+5. **交付**：说明改了什么、每道门禁的结果、没跑的门和原因。
+
+**并行子代理协议**（本仓库大量使用多代理并行）：
+
+- 按**文件**划分写作用域：同一时间一个文件只有一个写者；跨文件公共 API 由集成者（lead）统一改。
+- 共享任务板上登记任务、owner、写作用域；完成后标记 complete。
+- 子代理交付三项：改动文件、测试结果、门禁退出码。集成者负责最终全量门禁与 diff 复核。
+- 子代理报"门禁红"时先分辨是不是别人的在途改动造成的，再修。
+
+## 6. 代码规范
+
+- `cargo fmt` 是唯一格式来源；`clippy -D warnings` 是唯一 lint 来源。
+- 注释只写"为什么"不明显的地方（隐藏约束、微妙不变量、绕开某个 bug 的原因），不写"下一行在做什么"。
+- 公开 API 有文档注释；crate 内 `#![deny(missing_docs)]` 类的守卫不要移除。
+- 测试：单元测试与代码同 crate（`#[cfg(test)]`），集成测试放 `tests/`；新行为带最小回归测试。
+- UI 字符串**一律**走 `crates/app/src/i18n.rs`（EN/ZH 成对），不要硬编码。
+- 颜色、字号、间距、圆角一律取自 `colamd_theme::Tokens`（旧壳取 `Theme` / `EditorTheme`），不要硬编码。
+- 文件写盘用原子写（临时文件 + rename）；不要覆盖别的应用的数据目录。
+- Markdown 语义以 CommonMark/GFM 为准，改动后必须确认一致性分数不降。
+- 不新增依赖：先 std，再已有依赖；确实需要时说明理由并检查许可证。
+
+## 7. 关键文件地图
+
+改动类型 → 先看哪里（路径相对 `colamd-rs/`）：
+
+- 新外壳（egui）各模块 → `crates/app/src/bin/colamd_egui/`；内嵌字体在 `fonts.rs`，token 到 egui 样式的映射在 `style.rs`
+- 设计 token（亮暗两套的颜色/字号/间距）→ `crates/theme/src/lib.rs` 的 `Tokens`
+- 旧外壳（iced）：菜单/下拉/快捷键/命令面板/设置面板/关于 → `crates/app/src/main.rs`
+- 界面文案、中英文 → `crates/app/src/i18n.rs`（字段 + `EN`/`ZH` 两份静态表）
+- 编辑器绘制、光标、选区、行内样式、代码块、表格、图片、搜索高亮、右键菜单、链接点击、源码模式 → `crates/editor/src/widget.rs`
+- 编辑器缓冲区、文本操作、光标定位 → `crates/editor/src/content.rs`
+- 搜索/替换算法 → `crates/editor/src/search.rs`
+- 块树、undo/redo → `crates/document/src/`；大纲 → `outline.rs`；版本历史 → `history.rs`
+- Markdown 解析/序列化 → `crates/markdown/src/lib.rs`；HTML 导出 → `export.rs`；GFM 一致性 → `tests/conformance.rs` + `tests/fixtures/gfm-spec-0.29-gfm.json`
+- 文件读写、编码、监听、目录操作 → `crates/fs/src/`
+- 主题配色与预设 → `crates/theme/src/lib.rs` + `assets/themes/*.theme.css`
+- 设置持久化 → `crates/config/src/lib.rs`
+- 旧外壳（iced）：窗口/标签/侧栏/未保存对话框/冲突对话框/树右键菜单 → `crates/app/src/main.rs`
+
+## 8. 常见坑（Pitfalls）
+
+- **1px 文字**：iced 的 `text::Editor` 不调用 `update()` 就停在 1px metrics；字体/字号/换行变化后必须重新 `configure()`。
+- **`Padding`**：`horizontal()/vertical()` 是构造函数不是访问器；字段 `top/right/bottom/left` 才是 pub 的。
+- **`LineHeight`**：`Relative(x)` 才是倍数，`Absolute(Pixels(x))` 是像素。
+- **下拉不挤压正文**：菜单/对话框用 `stack` 浮层；下拉项有自己的内边距，自动化点击要落在按钮中心而不是菜单边框上。
+- **菜单被定时器关掉**：每秒一次的 `CheckExternalChange` 会触发"任何消息关闭菜单"的规则，关闭逻辑要显式排除定时器消息。
+- **丢数据路径**：关标签、关窗口、打开其它文件、删除文件都必须过未保存对话框（`PendingAction` 统一处理）。
+- **剪贴板**：iced 里只能通过 `Task` 读写（`clipboard::read/write`），widget 不能直接读系统剪贴板。
+- **iced Button 在松开时触发**：自动化点击必须同点 down+up。
+- **配置目录**：Rust 版是 `%APPDATA%\colamd-rs`；`%APPDATA%\colamd` 属于原版 Electron 应用，绝不能覆盖。
+- **主题数量**：预设由 `build.rs` 从 `assets/themes/` 生成；移动/删除该目录会让预设归零（构建不报错，只是静默变少）。
+- **GUI 自动化（本机）**：窗口坐标每次启动都变（先 `GetWindowRect`）；中文 IME 激活时 `SendKeys` 输入不可靠（用剪贴板粘贴）；截图用 Pillow `ImageGrab` 按窗口矩形；bash 单行命令里的 `$` 会被吞，PowerShell 脚本要写成 `.ps1` 文件执行。
+- **构建前关程序**：见第 4 节，Windows 会锁住 exe。
+
+## 9. Git 与多会话安全
+
+本仓库可能同时有多个会话/代理在改不同文件。会碰到你工作之外文件的 git 操作会毁掉别人的工作：
+
+- 只提交**本次会话你改过的**文件；`git add <明确路径>`，禁止 `git add -A` / `git add .`。
+- 提交前 `git status` 核对暂存范围。
+- **禁止**：`git reset --hard`、`git checkout .`、`git clean -fd`、`git stash`、force push、`git commit --no-verify`。
+- 一个逻辑改动一个提交；信息格式 `{feat,fix,docs}(app): 简述`。
+- 不提交构建产物（`target/`、`node_modules/`、`dist/`、`out/`）。
+- rebase 冲突只解决你改过的文件；冲突在别人改的文件里就中止并询问。
+
+### 分支流程（强制）
+
+1. 开始新改动前，先执行 `git fetch origin`，从最新的 `develop` 创建分支（如 `git switch -c <type>/<short-name> origin/develop`）；不要在 `main` 或 `develop` 上直接开发。
+2. 改动和提交留在该分支；完成后把分支合并回 `develop`，在 `develop` 上确认合并无误并通过四道门禁。
+3. `develop` 验证通过后，再把 `develop` 合并回 `main`；在 `develop` 合并验证前不得合并到 `main`。
+4. `main` 和 `develop` 只接收经过验证的合并，不绕过 `develop` 直接向 `main` 合并。
+
+## 10. 团队与协作
+
+- 团队小（人类维护者 + AI 编码代理），本文件的规则同时面向人和代理。
+- 并行工作时：写作用域互斥（见第 5 节）、任务板沟通、集成者最后统一跑门禁。
+- 子代理之间不直接改同一文件；需要跨文件重构时由集成者串行执行。
+- 报告要可验证：命令 + 退出码 + 关键输出，不用"应该没问题"。
+
+## 11. 文档
+
+- `colamd-rs/HANDOFF.md`：状态文档，功能完成/问题变化时更新。
+- `README.md`：门面，只在产品定位变化时改。
+- 文档里的 `路径:行号` 没有任何工具在守，改结构后要自己复核引用。
+
+## 12. 用户优先
+
+用户指令与本文件冲突时，先说明冲突并请求明确确认，确认后才覆盖；不要默默违反，也不要默默拒绝。

@@ -1,0 +1,10 @@
+[package]
+name = "colamd-fs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chardetng.workspace = true
+encoding_rs.workspace = true
+notify.workspace = true

@@ -1,0 +1,1009 @@
+//! Text commands behind the Edit, Paragraph and Format menus.
+//!
+//! Every command is a pure function from `(text, selection)` to the new text
+//! and selection, measured in chars like egui's `CCursor` - so they are tested
+//! without a window and applied by the menu code afterwards.
+//!
+//! Shared conventions:
+//!
+//! - Selections are clamped to the text and ordered, so a stale or reversed
+//!   menu selection cannot panic.
+//! - Lines are the spans between `\n`s; a trailing `\n` opens a last empty
+//!   line. A line is touched when its span, newline included, intersects the
+//!   selection, so a selection ending exactly at a line start does not touch
+//!   that line. An empty selection touches the line its caret is on.
+//! - Line commands return a selection covering the touched lines from the
+//!   first line's start to the last line's end, without the trailing newline.
+
+use std::ops::Range;
+
+/// What a command leaves behind: the new text and the new selection in chars.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    pub text: String,
+    pub selection: Range<usize>,
+}
+
+/// Wraps the selection in `prefix`/`suffix`, or unwraps it when it is already
+/// wrapped. With an empty selection the markers are inserted and the cursor
+/// is put between them.
+///
+/// Unwrapping only happens when the text right before the selection ends with
+/// `prefix` and the text right after it starts with `suffix`; the selection
+/// then shrinks by the prefix length, so wrapping twice restores the original
+/// selection.
+pub fn toggle_wrap(text: &str, selection: Range<usize>, prefix: &str, suffix: &str) -> Outcome {
+    let selection = clamped(text, selection);
+    let (start, end) = (byte_of(text, selection.start), byte_of(text, selection.end));
+    let prefix_len = prefix.chars().count();
+
+    if selection.is_empty() {
+        let mut out = String::with_capacity(text.len() + prefix.len() + suffix.len());
+        out.push_str(&text[..start]);
+        out.push_str(prefix);
+        out.push_str(suffix);
+        out.push_str(&text[start..]);
+        let caret = selection.start + prefix_len;
+        return Outcome {
+            text: out,
+            selection: caret..caret,
+        };
+    }
+
+    if text[..start].ends_with(prefix) && text[end..].starts_with(suffix) {
+        let mut out = String::with_capacity(text.len() - prefix.len() - suffix.len());
+        out.push_str(&text[..start - prefix.len()]);
+        out.push_str(&text[start..end]);
+        out.push_str(&text[end + suffix.len()..]);
+        let start = selection.start - prefix_len;
+        let end = selection.end - prefix_len;
+        return Outcome {
+            text: out,
+            selection: start..end,
+        };
+    }
+
+    let mut out = String::with_capacity(text.len() + prefix.len() + suffix.len());
+    out.push_str(&text[..start]);
+    out.push_str(prefix);
+    out.push_str(&text[start..end]);
+    out.push_str(suffix);
+    out.push_str(&text[end..]);
+    Outcome {
+        text: out,
+        selection: selection.start + prefix_len..selection.end + prefix_len,
+    }
+}
+
+/// Toggles `prefix` on every line the selection touches.
+///
+/// The prefix is removed only when every touched line already starts with it;
+/// otherwise it is added to the touched lines that lack it.
+pub fn toggle_line_prefix(text: &str, selection: Range<usize>, prefix: &str) -> Outcome {
+    let selection = clamped(text, selection);
+    let (first, last) = touched(text, &selection);
+    let lines = lines(text);
+    let remove = (first..=last).all(|i| text[lines[i].0..lines[i].1].starts_with(prefix));
+
+    edit_lines(text, first, last, |line| {
+        if remove {
+            line[prefix.len()..].to_string()
+        } else if line.starts_with(prefix) {
+            line.to_string()
+        } else {
+            format!("{prefix}{line}")
+        }
+    })
+}
+
+/// Sets the heading level of the lines the selection touches; `None` makes
+/// them plain paragraphs again.
+///
+/// An existing ATX marker (`#` repeated 1-6 times followed by a space) is
+/// replaced, not stacked: `##  x` becomes `# x` at level 1 and `x` at `None`.
+pub fn set_heading(text: &str, selection: Range<usize>, level: Option<u8>) -> Outcome {
+    let selection = clamped(text, selection);
+    let (first, last) = touched(text, &selection);
+
+    edit_lines(text, first, last, |line| match level {
+        Some(level) => format!("{} {}", "#".repeat(level as usize), heading_content(line)),
+        None => heading_content(line).to_string(),
+    })
+}
+
+/// Turns the selection into a link and selects the placeholder URL.
+///
+/// A non-empty selection becomes `[selected](url)`; an empty one becomes
+/// `[](url)` with the cursor between the brackets.
+pub fn link(text: &str, selection: Range<usize>) -> Outcome {
+    let selection = clamped(text, selection);
+    let (start, end) = (byte_of(text, selection.start), byte_of(text, selection.end));
+
+    let mut out = String::with_capacity(text.len() + 7);
+    out.push_str(&text[..start]);
+    out.push('[');
+    out.push_str(&text[start..end]);
+    out.push_str("](url)");
+    out.push_str(&text[end..]);
+
+    let selection = if selection.is_empty() {
+        let caret = selection.start + 1;
+        caret..caret
+    } else {
+        selection.end + 3..selection.end + 6
+    };
+    Outcome {
+        text: out,
+        selection,
+    }
+}
+
+/// Indents the touched lines by `width` spaces; empty lines stay empty.
+pub fn indent(text: &str, selection: Range<usize>, width: usize) -> Outcome {
+    let selection = clamped(text, selection);
+    let (first, last) = touched(text, &selection);
+    // A single empty line (the caret's) still takes the indent: that is how a
+    // new list level is started. Empty lines inside a range stay empty.
+    let single = first == last;
+    let mut out = edit_lines(text, first, last, |line| {
+        if line.is_empty() && !single {
+            line.to_string()
+        } else {
+            format!("{}{line}", " ".repeat(width))
+        }
+    });
+    // A caret stays a caret, past the added spaces, so typing follows them.
+    if selection.is_empty() {
+        out.selection = out.selection.end..out.selection.end;
+    }
+    out
+}
+
+/// Removes up to `width` leading spaces, or one tab, from the touched lines.
+pub fn outdent(text: &str, selection: Range<usize>, width: usize) -> Outcome {
+    let selection = clamped(text, selection);
+    let (first, last) = touched(text, &selection);
+    let mut out = edit_lines(text, first, last, |line| {
+        if let Some(rest) = line.strip_prefix('\t') {
+            return rest.to_string();
+        }
+        let spaces = line.len() - line.trim_start_matches(' ').len();
+        line[spaces.min(width)..].to_string()
+    });
+    if selection.is_empty() {
+        out.selection = out.selection.end..out.selection.end;
+    }
+    out
+}
+
+/// Inserts a 3-column GFM table skeleton at the caret, on its own lines, and
+/// puts the caret in its first header cell.
+pub fn table(text: &str, selection: Range<usize>) -> Outcome {
+    const SKELETON: &str = "|  |  |  |\n| --- | --- | --- |\n|  |  |  |";
+    let selection = clamped(text, selection);
+    let (start, end) = (byte_of(text, selection.start), byte_of(text, selection.end));
+    let mut out = String::with_capacity(text.len() + SKELETON.len() + 2);
+    out.push_str(&text[..start]);
+    // The table sits on its own lines, apart from the text around it.
+    let mut prefix = 0;
+    if start > 0 && !text[..start].ends_with('\n') {
+        out.push('\n');
+        prefix += 1;
+    }
+    out.push_str(SKELETON);
+    if end < text.len() && !text[end..].starts_with('\n') {
+        out.push('\n');
+    }
+    let caret = char_of(&out, start + prefix + 2);
+    out.push_str(&text[end..]);
+    Outcome {
+        text: out,
+        selection: caret..caret,
+    }
+}
+
+/// One edit to the GFM table under the caret.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TableEdit {
+    /// A new row under the caret's row.
+    RowBelow,
+    /// The caret's row, unless it is the header or its delimiter.
+    DeleteRow,
+    /// A new column after the caret's cell.
+    ColumnAfter,
+    /// The caret's column, unless it is the last one.
+    DeleteColumn,
+}
+
+/// Applies `edit` to the table around `selection`; `None` when there is no
+/// table there, or when the edit would break it.
+pub fn table_edit(text: &str, selection: Range<usize>, edit: TableEdit) -> Option<Outcome> {
+    let selection = clamped(text, selection);
+    let caret = byte_of(text, selection.start);
+    let lines = lines(text);
+    let (first, last, current) = table_rows(text, caret)?;
+
+    let row = current - first;
+    let line = &text[lines[current].0..lines[current].1];
+    let in_line = caret - lines[current].0;
+    let column = cells(line)
+        .iter()
+        .position(|range| range.start <= in_line && in_line <= range.end)
+        .unwrap_or(0);
+    let placed = |out: String, caret: usize| {
+        let at = char_of(&out, caret);
+        Outcome {
+            text: out,
+            selection: at..at,
+        }
+    };
+
+    match edit {
+        TableEdit::RowBelow => {
+            let columns = cells(line).len().max(1);
+            let new_row = format!("|{}", "  |".repeat(columns));
+            let (_, end) = lines[current];
+            let mut out = String::with_capacity(text.len() + new_row.len() + 1);
+            out.push_str(&text[..end]);
+            out.push('\n');
+            out.push_str(&new_row);
+            out.push_str(&text[end..]);
+            Some(placed(out, end + 2))
+        }
+        TableEdit::DeleteRow => {
+            // The header and its delimiter are the table's shape.
+            if row < 2 {
+                return None;
+            }
+            let (start, end) = lines[current];
+            let remove = start..if end < text.len() { end + 1 } else { end };
+            let mut out = String::with_capacity(text.len() - remove.len());
+            out.push_str(&text[..remove.start]);
+            out.push_str(&text[remove.end..]);
+            Some(placed(out, start))
+        }
+        TableEdit::ColumnAfter => {
+            let mut out = text.to_owned();
+            let mut shift = 0;
+            // Bottom up: an edit never moves the lines above it.
+            for index in (first..=last).rev() {
+                let (start, end) = lines[index];
+                let line = &text[start..end];
+                let Some(range) = cells(line).get(column).cloned() else {
+                    continue;
+                };
+                let at = if line.as_bytes().get(range.end) == Some(&b'|') {
+                    range.end + 1
+                } else {
+                    line.len()
+                };
+                // The delimiter row needs a cell that is still a delimiter.
+                let fill = if index == first + 1 { "---|" } else { "  |" };
+                out.replace_range(start + at..start + at, fill);
+                if index < current {
+                    shift += fill.len();
+                }
+            }
+            Some(placed(out, caret + shift))
+        }
+        TableEdit::DeleteColumn => {
+            if cells(&text[lines[first].0..lines[first].1]).len() < 2 {
+                return None;
+            }
+            let mut out = text.to_owned();
+            let mut caret_after = caret;
+            for index in (first..=last).rev() {
+                let (start, end) = lines[index];
+                let line = &text[start..end];
+                let Some(range) = cells(line).get(column).cloned() else {
+                    continue;
+                };
+                // The pipe before the cell goes with it, or the one after.
+                let remove = if range.start > 0 && line.as_bytes()[range.start - 1] == b'|' {
+                    range.start - 1..range.end
+                } else if line.as_bytes().get(range.end) == Some(&b'|') {
+                    range.start..range.end + 1
+                } else {
+                    range.clone()
+                };
+                out.replace_range(start + remove.start..start + remove.end, "");
+                if index == current {
+                    caret_after = if caret >= start + remove.end {
+                        caret - remove.len()
+                    } else {
+                        (start + remove.start).min(caret)
+                    };
+                } else if index < current {
+                    caret_after -= remove.len();
+                }
+            }
+            Some(placed(out, caret_after))
+        }
+    }
+}
+
+/// The rows of the table around `caret`: the first and last line indexes and
+/// the caret's line. `None` where there is no table.
+fn table_rows(text: &str, caret: usize) -> Option<(usize, usize, usize)> {
+    let lines = lines(text);
+    let current = line_at(&lines, caret);
+    // The rows around the caret: the lines that hold a pipe.
+    let row_at = |index: usize| {
+        let (start, end) = lines[index];
+        text[start..end].contains('|')
+    };
+    let mut first = current;
+    while first > 0 && row_at(first - 1) {
+        first -= 1;
+    }
+    let mut last = current;
+    while last + 1 < lines.len() && row_at(last + 1) {
+        last += 1;
+    }
+    // A table is a header row and its delimiter row, then the body.
+    if last == first || !is_delimiter(&text[lines[first + 1].0..lines[first + 1].1]) {
+        return None;
+    }
+    Some((first, last, current))
+}
+
+/// Whether `selection` is inside a GFM table.
+pub fn in_table(text: &str, selection: Range<usize>) -> bool {
+    let selection = clamped(text, selection);
+    table_rows(text, byte_of(text, selection.start)).is_some()
+}
+
+/// How a table column's cells are aligned, set by the delimiter row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ColumnAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// Rewrites the delimiter row's cell for the caret's column, which is what
+/// aligns that column. `None` outside a table.
+pub fn align_column(text: &str, selection: Range<usize>, align: ColumnAlign) -> Option<Outcome> {
+    let selection = clamped(text, selection);
+    let caret = byte_of(text, selection.start);
+    let (first, _, current) = table_rows(text, caret)?;
+    let lines = lines(text);
+    let (start, end) = lines[first + 1];
+    let row = &text[start..end];
+    // The caret's column, read from its own row.
+    let (line_start, line_end) = lines[current];
+    let in_line = caret.saturating_sub(line_start).min(line_end - line_start);
+    let line = &text[line_start..line_end];
+    let column = cells(line)
+        .iter()
+        .position(|range| range.start <= in_line && in_line <= range.end)
+        .unwrap_or(0);
+    let range = cells(row).get(column).cloned()?;
+    let cell = &row[range.clone()];
+    let marker = match align {
+        ColumnAlign::Left => ":---",
+        ColumnAlign::Center => ":---:",
+        ColumnAlign::Right => "---:",
+    };
+    let trimmed = cell.trim();
+    let new = if trimmed.is_empty() {
+        format!(" {marker} ")
+    } else {
+        let lead = cell.len() - cell.trim_start().len();
+        let trail = cell.len() - cell.trim_end().len();
+        format!("{}{marker}{}", &cell[..lead], &cell[cell.len() - trail..])
+    };
+    let mut out = text.to_owned();
+    out.replace_range(start + range.start..start + range.end, &new);
+    // The selection is in chars: a longer delimiter cell moves what follows.
+    let delta = new.chars().count() as isize - cell.chars().count() as isize;
+    let shift = if current > first + 1 { delta } else { 0 };
+    let moved = |at: usize| at.saturating_add_signed(shift);
+    Some(Outcome {
+        text: out,
+        selection: moved(selection.start)..moved(selection.end),
+    })
+}
+
+/// Moves the selection to the next (`backward == false`) or previous cell of
+/// the table around `selection`, skipping the delimiter row and adding a row
+/// after the last cell. `None` outside a table.
+pub fn table_next_cell(text: &str, selection: Range<usize>, backward: bool) -> Option<Outcome> {
+    let selection = clamped(text, selection);
+    let caret = byte_of(text, selection.start);
+    let (first, last, current) = table_rows(text, caret)?;
+    let lines = lines(text);
+    let line = &text[lines[current].0..lines[current].1];
+    let in_line = caret.saturating_sub(lines[current].0).min(line.len());
+    let ranges = cells(line);
+    let column = ranges
+        .iter()
+        .position(|range| range.start <= in_line && in_line <= range.end)
+        .unwrap_or(0);
+    // The delimiter row is the table's shape, never a stop.
+    let next_row = |row: usize, forward: bool| -> Option<usize> {
+        let mut step = if forward {
+            row + 1
+        } else {
+            row.checked_sub(1)?
+        };
+        if step == first + 1 {
+            step = if forward {
+                step + 1
+            } else {
+                step.checked_sub(1)?
+            };
+        }
+        (first..=last).contains(&step).then_some(step)
+    };
+    let target = if backward {
+        if column > 0 {
+            Some((current, column - 1))
+        } else {
+            next_row(current, false).map(|row| {
+                let cells = cells(&text[lines[row].0..lines[row].1]);
+                (row, cells.len().saturating_sub(1))
+            })
+        }
+    } else if column + 1 < ranges.len() {
+        Some((current, column + 1))
+    } else {
+        next_row(current, true).map(|row| (row, 0))
+    };
+    let Some((row, column)) = target else {
+        if backward {
+            return Some(select_cell(text, &lines, current, column));
+        }
+        // Past the last cell: a row is added and its first cell is selected.
+        let (_, end) = lines[last];
+        let columns = cells(&text[lines[last].0..lines[last].1]).len().max(1);
+        let new_row = format!("|{}", "  |".repeat(columns));
+        let mut out = String::with_capacity(text.len() + new_row.len() + 1);
+        out.push_str(&text[..end]);
+        out.push('\n');
+        out.push_str(&new_row);
+        out.push_str(&text[end..]);
+        let at = char_of(&out, end + 1);
+        return Some(Outcome {
+            text: out,
+            selection: at..at,
+        });
+    };
+    Some(select_cell(text, &lines, row, column))
+}
+
+/// The selection of one cell's content, without its padding spaces.
+fn select_cell(text: &str, lines: &[(usize, usize)], row: usize, column: usize) -> Outcome {
+    let (start, end) = lines[row];
+    let line = &text[start..end];
+    let ranges = cells(line);
+    let range = ranges.get(column).cloned().unwrap_or(0..0);
+    let cell = &line[range.clone()];
+    let lead = cell.len() - cell.trim_start().len();
+    let trail = cell.len() - cell.trim_end().len();
+    let from = char_of(text, start + range.start + lead);
+    let to = char_of(text, start + range.end - trail);
+    Outcome {
+        text: text.to_owned(),
+        selection: from..to,
+    }
+}
+
+/// Whether a line is a GFM delimiter row: every cell is `:?-+:?`.
+fn is_delimiter(line: &str) -> bool {
+    let ranges = cells(line);
+    !ranges.is_empty()
+        && ranges.iter().all(|range| {
+            let cell = line[range.clone()].trim();
+            let body = cell.trim_start_matches(':').trim_end_matches(':');
+            !body.is_empty() && body.bytes().all(|byte| byte == b'-')
+        })
+}
+
+/// The byte positions of a row's unescaped `|`.
+fn pipes(line: &str) -> Vec<usize> {
+    let bytes = line.as_bytes();
+    let mut pipes = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => index += 1,
+            b'|' => pipes.push(index),
+            _ => {}
+        }
+        index += 1;
+    }
+    pipes
+}
+
+/// The byte ranges of a row's cells, between its pipes.
+fn cells(line: &str) -> Vec<Range<usize>> {
+    let mut cells = Vec::new();
+    let mut start = 0;
+    for pipe in pipes(line) {
+        if pipe > start {
+            cells.push(start..pipe);
+        }
+        start = pipe + 1;
+    }
+    if start < line.len() {
+        cells.push(start..line.len());
+    }
+    cells
+}
+
+/// Byte offset of a char offset; the text length for the end of the text.
+fn byte_of(text: &str, char: usize) -> usize {
+    text.char_indices()
+        .nth(char)
+        .map_or(text.len(), |(byte, _)| byte)
+}
+
+/// Char offset of a byte offset.
+fn char_of(text: &str, byte: usize) -> usize {
+    text[..byte].chars().count()
+}
+
+/// Clamps a selection into `text` and orders it.
+fn clamped(text: &str, selection: Range<usize>) -> Range<usize> {
+    let len = text.chars().count();
+    let start = selection.start.min(len);
+    let end = selection.end.min(len);
+    start.min(end)..start.max(end)
+}
+
+/// The `(start, end)` byte bounds of every line, `end` excluding the `\n`.
+fn lines(text: &str) -> Vec<(usize, usize)> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for (i, byte) in text.bytes().enumerate() {
+        if byte == b'\n' {
+            lines.push((start, i));
+            start = i + 1;
+        }
+    }
+    lines.push((start, text.len()));
+    lines
+}
+
+/// Index of the line holding a byte position.
+fn line_at(lines: &[(usize, usize)], byte: usize) -> usize {
+    lines
+        .iter()
+        .rposition(|&(start, _)| start <= byte)
+        .unwrap_or(0)
+}
+
+/// The first and last line a selection touches, both inclusive.
+fn touched(text: &str, selection: &Range<usize>) -> (usize, usize) {
+    let lines = lines(text);
+    let start = byte_of(text, selection.start);
+    let end = byte_of(text, selection.end);
+    let first = line_at(&lines, start);
+    let last = if start == end {
+        first
+    } else {
+        line_at(&lines, end - 1)
+    };
+    (first, last)
+}
+
+/// Rewrites the lines in `first..=last` with `edit` and selects the result.
+fn edit_lines(
+    text: &str,
+    first: usize,
+    last: usize,
+    mut edit: impl FnMut(&str) -> String,
+) -> Outcome {
+    let lines = lines(text);
+    let mut out = String::with_capacity(text.len());
+    let mut selection_start = 0;
+    let mut selection_end = 0;
+    for (i, &(line_start, line_end)) in lines.iter().enumerate() {
+        if i == first {
+            selection_start = out.len();
+        }
+        if (first..=last).contains(&i) {
+            out.push_str(&edit(&text[line_start..line_end]));
+        } else {
+            out.push_str(&text[line_start..line_end]);
+        }
+        if i == last {
+            selection_end = out.len();
+        }
+        if i + 1 < lines.len() {
+            out.push('\n');
+        }
+    }
+    let selection = char_of(&out, selection_start)..char_of(&out, selection_end);
+    Outcome {
+        text: out,
+        selection,
+    }
+}
+
+/// A line without its ATX heading marker, if it has one.
+fn heading_content(line: &str) -> &str {
+    let hashes = line.bytes().take_while(|&byte| byte == b'#').count();
+    if !(1..=6).contains(&hashes) {
+        return line;
+    }
+    line[hashes..]
+        .strip_prefix(' ')
+        .map_or(line, |rest| rest.trim_start_matches(' '))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrap_empty_selection_inserts_a_pair() {
+        let out = toggle_wrap("hello", 2..2, "<", ">");
+        assert_eq!(out.text, "he<>llo");
+        assert_eq!(out.selection, 3..3);
+    }
+
+    #[test]
+    fn wrap_selection_adds_markers_and_keeps_the_content_selected() {
+        let out = toggle_wrap("hello", 1..3, "**", "**");
+        assert_eq!(out.text, "h**el**lo");
+        assert_eq!(out.selection, 3..5);
+    }
+
+    #[test]
+    fn wrap_multiline_selection() {
+        let out = toggle_wrap("aa\nbb", 1..4, "<", ">");
+        assert_eq!(out.text, "a<a\nb>b");
+        assert_eq!(out.selection, 2..5);
+    }
+
+    #[test]
+    fn wrap_twice_restores_the_text() {
+        let first = toggle_wrap("hello world", 6..11, "*", "_");
+        assert_eq!(first.text, "hello *world_");
+        assert_eq!(first.selection, 7..12);
+        let second = toggle_wrap(&first.text, first.selection, "*", "_");
+        assert_eq!(second.text, "hello world");
+        assert_eq!(second.selection, 6..11);
+    }
+
+    #[test]
+    fn wrap_cjk() {
+        let out = toggle_wrap("你好世界", 1..3, "**", "**");
+        assert_eq!(out.text, "你**好世**界");
+        assert_eq!(out.selection, 3..5);
+    }
+
+    #[test]
+    fn wrap_clamps_and_orders_the_selection() {
+        assert_eq!(toggle_wrap("abc", 2..9, "[", "]").text, "ab[c]");
+        // Built field by field: a literal reversed range is a lint error.
+        let reversed = Range { start: 2, end: 1 };
+        assert_eq!(toggle_wrap("abc", reversed, "[", "]").text, "a[b]c");
+    }
+
+    #[test]
+    fn prefix_empty_selection_edits_the_caret_line() {
+        let out = toggle_line_prefix("one\ntwo", 1..1, "> ");
+        assert_eq!(out.text, "> one\ntwo");
+        assert_eq!(out.selection, 0..5);
+    }
+
+    #[test]
+    fn prefix_selection_edits_every_touched_line() {
+        let out = toggle_line_prefix("one\ntwo", 2..5, "- ");
+        assert_eq!(out.text, "- one\n- two");
+        assert_eq!(out.selection, 0..11);
+    }
+
+    #[test]
+    fn prefix_multiline_selection() {
+        let out = toggle_line_prefix("a\nb\nc", 0..5, "> ");
+        assert_eq!(out.text, "> a\n> b\n> c");
+        assert_eq!(out.selection, 0..11);
+    }
+
+    #[test]
+    fn prefix_twice_restores_the_text() {
+        let first = toggle_line_prefix("one\ntwo\nthree", 1..12, "- ");
+        assert_eq!(first.text, "- one\n- two\n- three");
+        let second = toggle_line_prefix(&first.text, first.selection, "- ");
+        assert_eq!(second.text, "one\ntwo\nthree");
+        assert_eq!(second.selection, 0..13);
+    }
+
+    #[test]
+    fn prefix_removes_only_when_every_touched_line_has_it() {
+        let out = toggle_line_prefix("> a\nb", 0..5, "> ");
+        assert_eq!(out.text, "> a\n> b");
+        assert_eq!(out.selection, 0..7);
+    }
+
+    #[test]
+    fn prefix_selection_ending_at_a_line_start_leaves_that_line_alone() {
+        let out = toggle_line_prefix("one\ntwo", 0..4, "- ");
+        assert_eq!(out.text, "- one\ntwo");
+        assert_eq!(out.selection, 0..5);
+    }
+
+    #[test]
+    fn prefix_multibyte_lines() {
+        let out = toggle_line_prefix("你好\n世界", 1..4, "- ");
+        assert_eq!(out.text, "- 你好\n- 世界");
+        assert_eq!(out.selection, 0..9);
+    }
+
+    #[test]
+    fn prefix_empty_line_at_the_end() {
+        let out = toggle_line_prefix("a\n", 2..2, "> ");
+        assert_eq!(out.text, "a\n> ");
+        assert_eq!(out.selection, 2..4);
+    }
+
+    #[test]
+    fn heading_empty_selection_sets_the_caret_line() {
+        let out = set_heading("hello", 0..0, Some(2));
+        assert_eq!(out.text, "## hello");
+        assert_eq!(out.selection, 0..8);
+    }
+
+    #[test]
+    fn heading_selection_sets_touched_lines() {
+        let out = set_heading("hello\nworld", 1..4, Some(1));
+        assert_eq!(out.text, "# hello\nworld");
+        assert_eq!(out.selection, 0..7);
+    }
+
+    #[test]
+    fn heading_multiline_selection() {
+        let out = set_heading("a\nb\nc", 0..5, Some(3));
+        assert_eq!(out.text, "### a\n### b\n### c");
+        assert_eq!(out.selection, 0..17);
+    }
+
+    #[test]
+    fn heading_replaces_an_existing_level() {
+        let out = set_heading("##  x", 0..5, Some(1));
+        assert_eq!(out.text, "# x");
+        assert_eq!(out.selection, 0..3);
+    }
+
+    #[test]
+    fn heading_none_removes_the_marker() {
+        let out = set_heading("## x", 0..4, None);
+        assert_eq!(out.text, "x");
+        assert_eq!(out.selection, 0..1);
+    }
+
+    #[test]
+    fn heading_none_removes_every_touched_marker() {
+        let out = set_heading("## a\n### b", 0..8, None);
+        assert_eq!(out.text, "a\nb");
+        assert_eq!(out.selection, 0..3);
+    }
+
+    #[test]
+    fn heading_ignores_a_hash_without_a_space() {
+        let out = set_heading("##x", 0..3, Some(1));
+        assert_eq!(out.text, "# ##x");
+        assert_eq!(out.selection, 0..5);
+    }
+
+    #[test]
+    fn heading_selection_ending_at_a_line_start_leaves_that_line_alone() {
+        let out = set_heading("a\nb", 0..2, Some(1));
+        assert_eq!(out.text, "# a\nb");
+        assert_eq!(out.selection, 0..3);
+    }
+
+    #[test]
+    fn heading_multibyte_lines() {
+        let out = set_heading("你好\n世界", 0..4, Some(2));
+        assert_eq!(out.text, "## 你好\n## 世界");
+        assert_eq!(out.selection, 0..11);
+    }
+
+    #[test]
+    fn link_empty_selection_inserts_an_empty_link() {
+        let out = link("hello", 2..2);
+        assert_eq!(out.text, "he[](url)llo");
+        assert_eq!(out.selection, 3..3);
+    }
+
+    #[test]
+    fn link_selection_wraps_it_and_selects_the_url() {
+        let out = link("hello", 1..4);
+        assert_eq!(out.text, "h[ell](url)o");
+        assert_eq!(out.selection, 7..10);
+    }
+
+    #[test]
+    fn link_multiline_selection() {
+        let out = link("a\nb", 0..3);
+        assert_eq!(out.text, "[a\nb](url)");
+        assert_eq!(out.selection, 6..9);
+    }
+
+    #[test]
+    fn link_cjk() {
+        let out = link("你好", 0..2);
+        assert_eq!(out.text, "[你好](url)");
+        assert_eq!(out.selection, 5..8);
+    }
+
+    #[test]
+    fn link_clamps_the_selection() {
+        let out = link("abc", 1..9);
+        assert_eq!(out.text, "a[bc](url)");
+        assert_eq!(out.selection, 6..9);
+    }
+
+    #[test]
+    fn indent_adds_spaces_to_the_touched_lines() {
+        let out = indent("a\nb", 0..3, 2);
+        assert_eq!(out.text, "  a\n  b");
+        assert_eq!(out.selection, 0..7);
+    }
+
+    #[test]
+    fn indent_skips_empty_lines() {
+        let out = indent("a\n\nb", 0..4, 2);
+        assert_eq!(out.text, "  a\n\n  b");
+    }
+
+    #[test]
+    fn indent_on_an_empty_line_inserts_spaces() {
+        let out = indent("", 0..0, 2);
+        assert_eq!(out.text, "  ");
+        assert_eq!(out.selection, 2..2);
+    }
+
+    #[test]
+    fn indent_then_outdent_restores_the_text() {
+        let first = indent("a\nb", 0..3, 2);
+        let second = outdent(&first.text, first.selection, 2);
+        assert_eq!(second.text, "a\nb");
+    }
+
+    #[test]
+    fn outdent_removes_up_to_the_width() {
+        let out = outdent("    a\n  b\nc", 0..11, 2);
+        assert_eq!(out.text, "  a\nb\nc");
+    }
+
+    #[test]
+    fn outdent_takes_one_tab() {
+        assert_eq!(outdent("\ta", 0..2, 2).text, "a");
+    }
+
+    #[test]
+    fn table_on_an_empty_page() {
+        let out = table("", 0..0);
+        assert_eq!(out.text, "|  |  |  |\n| --- | --- | --- |\n|  |  |  |");
+        assert_eq!(out.selection, 2..2);
+    }
+
+    #[test]
+    fn table_breaks_away_from_surrounding_text() {
+        let out = table("ab", 1..1);
+        assert_eq!(
+            out.text,
+            "a\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\nb"
+        );
+        assert_eq!(out.selection, 4..4);
+    }
+
+    #[test]
+    fn table_at_a_line_start_needs_no_leading_break() {
+        let out = table("a\nb", 2..2);
+        assert_eq!(
+            out.text,
+            "a\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\nb"
+        );
+    }
+
+    #[test]
+    fn table_replaces_the_selection() {
+        let out = table("ab", 0..2);
+        assert_eq!(out.text, "|  |  |  |\n| --- | --- | --- |\n|  |  |  |");
+    }
+
+    #[test]
+    fn tab_walks_a_table_and_adds_a_row_at_the_end() {
+        let text = "| a | b |\n|---|---|\n| c | d |\n";
+        // Forward within a row.
+        assert_eq!(table_next_cell(text, 2..2, false).unwrap().selection, 6..7);
+        // The delimiter row is skipped.
+        assert_eq!(
+            table_next_cell(text, 6..6, false).unwrap().selection,
+            22..23
+        );
+        // Backward crosses rows too.
+        assert_eq!(table_next_cell(text, 22..22, true).unwrap().selection, 6..7);
+        // The first cell stays put.
+        assert_eq!(table_next_cell(text, 2..2, true).unwrap().selection, 2..3);
+        // Past the last cell a row is added.
+        let out = table_next_cell(text, 26..26, false).unwrap();
+        assert_eq!(out.text, "| a | b |\n|---|---|\n| c | d |\n|  |  |\n");
+        assert_eq!(out.selection, 30..30);
+        // Outside a table nothing happens.
+        assert!(table_next_cell("para", 0..0, false).is_none());
+        assert!(!in_table("para", 0..0));
+        assert!(in_table(text, 2..2));
+    }
+
+    #[test]
+    fn tab_selects_whole_characters() {
+        let text = "| 一 | 二 |\n|---|---|\n";
+        let out = table_next_cell(text, 2..2, false).unwrap();
+        assert_eq!(out.selection, 6..7);
+    }
+
+    #[test]
+    fn column_alignment_rewrites_the_delimiter_cell() {
+        let text = "| a | b |\n| --- | --- |\n| c | d |\n";
+        let caret = text.find('c').unwrap();
+        let out = align_column(text, caret..caret, ColumnAlign::Center).unwrap();
+        assert_eq!(out.text, "| a | b |\n| :---: | --- |\n| c | d |\n");
+        // The caret moves with the longer delimiter cell.
+        assert_eq!(out.selection, caret + 2..caret + 2);
+        // The second column, from its own cell.
+        let caret = text.find('d').unwrap();
+        let out = align_column(text, caret..caret, ColumnAlign::Right).unwrap();
+        assert_eq!(out.text, "| a | b |\n| --- | ---: |\n| c | d |\n");
+        // Outside a table there is nothing to align.
+        assert!(align_column("para", 0..0, ColumnAlign::Left).is_none());
+    }
+
+    #[test]
+    fn table_edit_inserts_a_row_under_the_caret() {
+        let text = "intro\n\n| a | b |\n| --- | --- |\n| c | d |\n";
+        let caret = text.find('c').unwrap();
+        let out = table_edit(text, caret..caret, TableEdit::RowBelow).expect("in a table");
+        assert_eq!(
+            out.text,
+            "intro\n\n| a | b |\n| --- | --- |\n| c | d |\n|  |  |\n"
+        );
+        assert_eq!(out.selection, 42..42);
+    }
+
+    #[test]
+    fn table_edit_deletes_a_body_row_only() {
+        let text = "| a | b |\n| --- | --- |\n| c | d |\n";
+        let caret = text.find('c').unwrap();
+        let out = table_edit(text, caret..caret, TableEdit::DeleteRow).expect("in a table");
+        assert_eq!(out.text, "| a | b |\n| --- | --- |\n");
+        assert_eq!(out.selection, 24..24);
+        // The header and its delimiter are the table's shape.
+        assert!(table_edit(text, 2..2, TableEdit::DeleteRow).is_none());
+        assert!(table_edit(text, 12..12, TableEdit::DeleteRow).is_none());
+    }
+
+    #[test]
+    fn table_edit_inserts_a_column_after_the_caret_cell() {
+        let text = "| a | b |\n| --- | --- |\n| c | d |\n";
+        let caret = text.find('c').unwrap();
+        let out = table_edit(text, caret..caret, TableEdit::ColumnAfter).expect("in a table");
+        assert_eq!(out.text, "| a |  | b |\n| --- |---| --- |\n| c |  | d |\n");
+        assert_eq!(out.selection, 33..33);
+    }
+
+    #[test]
+    fn table_edit_deletes_the_caret_column() {
+        let text = "| a | b |\n| --- | --- |\n| c | d |\n";
+        let caret = text.find('c').unwrap();
+        let out = table_edit(text, caret..caret, TableEdit::DeleteColumn).expect("in a table");
+        assert_eq!(out.text, "| b |\n| --- |\n| d |\n");
+        assert_eq!(out.selection, 14..14);
+        // One column is not a table.
+        assert!(table_edit("| a |\n| --- |\n", 2..2, TableEdit::DeleteColumn).is_none());
+    }
+
+    #[test]
+    fn table_edit_needs_a_table() {
+        assert!(table_edit("hello", 0..0, TableEdit::RowBelow).is_none());
+        // Rows without a delimiter row are not a table.
+        assert!(table_edit("| a | b |\n| c | d |\n", 2..2, TableEdit::RowBelow).is_none());
+    }
+}

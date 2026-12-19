@@ -1,27 +1,2 @@
-node_modules
-packages/*/node_modules
-dist
-out
-packages/*/out
-packages/*/dist
-.DS_Store
-.eslintcache
-*.log*
-.trae/
-.cursor/
-doc/
-# Ignore temp artifacts
-temp/
-logs/
-test-results/
-playwright-report/
-coverage/
-.playwright-mcp/
-*.min.json
-.claude/settings.local.json
-.claude/
-.agents/
-.agent/
-.zcode/
-.workbuddy/
-__pycache__
+# 原版 Electron 项目（只读参照）。完整内容保存在分支 temp/electron-v0.1.14，不纳入 main。
+/acrhive/
