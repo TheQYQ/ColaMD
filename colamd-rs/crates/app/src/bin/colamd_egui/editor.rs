@@ -5,6 +5,7 @@
 //! from the design tokens, and `view` draws the editable page.
 
 mod decorations;
+pub mod images;
 mod layout;
 mod markdown;
 mod syntax;

@@ -18,6 +18,7 @@ colamd-fs = { path = "../fs" }
 colamd-markdown = { path = "../markdown" }
 colamd-theme = { path = "../theme" }
 encoding_rs.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 pulldown-cmark.workspace = true
 rfd.workspace = true
 syntect.workspace = true

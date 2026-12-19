@@ -881,6 +881,7 @@ dependencies = [
  "eframe",
  "encoding_rs",
  "iced",
+ "image",
  "pulldown-cmark",
  "rfd",
  "syntect",

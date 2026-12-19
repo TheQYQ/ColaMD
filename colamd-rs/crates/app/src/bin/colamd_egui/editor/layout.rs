@@ -257,6 +257,58 @@ fn bullet(mut format: TextFormat, piece: &str, tokens: &Tokens) -> TextFormat {
     format
 }
 
+/// Hides the source of image-only lines and gives each one the height of the
+/// image drawn in its place: `rows` holds the line ranges and their heights.
+///
+/// The line's text stays in the buffer and keeps its byte offsets; only its
+/// sections shrink to nothing and take the image's row height.
+pub fn image_rows(job: &mut LayoutJob, rows: &[(Range<usize>, f32)]) {
+    if rows.is_empty() {
+        return;
+    }
+    let mut sections = Vec::with_capacity(job.sections.len());
+    for section in job.sections.drain(..) {
+        let range = section.byte_range.clone();
+        let mut edges = vec![range.start, range.end];
+        for (line, _) in rows {
+            for at in [line.start, line.end] {
+                if range.start < at && at < range.end {
+                    edges.push(at);
+                }
+            }
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        for pair in edges.windows(2) {
+            let (start, end) = (pair[0], pair[1]);
+            let mut format = section.format.clone();
+            if let Some((_, height)) = rows
+                .iter()
+                .find(|(line, _)| line.start <= start && end <= line.end)
+            {
+                format.font_id.size = 1.0;
+                format.color = Color32::TRANSPARENT;
+                format.background = Color32::TRANSPARENT;
+                format.line_height = Some(*height);
+                format.extra_letter_spacing = 0.0;
+                format.italics = false;
+                format.underline = Stroke::NONE;
+                format.strikethrough = Stroke::NONE;
+            }
+            sections.push(LayoutSection {
+                leading_space: if start == range.start {
+                    section.leading_space
+                } else {
+                    0.0
+                },
+                byte_range: start..end,
+                format,
+            });
+        }
+    }
+    job.sections = sections;
+}
+
 /// The egui format of one styled stretch.
 fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
     let t = &tokens.typography;
@@ -503,6 +555,31 @@ mod tests {
             .find(|section| section.byte_range.contains(&6))
             .expect("the code block's blank row");
         assert_ne!(inside.format.line_height, Some(theme.control.space_lg));
+    }
+
+    #[test]
+    fn image_rows_hide_the_source_and_take_the_height() {
+        let theme = tokens();
+        let text = "![a](b.png)\n\ntext\n";
+        let spans = markdown::spans(text);
+        let mut job = job(text, &spans, &theme, 16.0, 600.0);
+        image_rows(&mut job, &[(0..12, 120.0)]);
+        for section in job
+            .sections
+            .iter()
+            .filter(|section| section.byte_range.start < 12)
+        {
+            assert_eq!(section.format.line_height, Some(120.0), "{section:?}");
+            assert_eq!(section.format.color, Color32::TRANSPARENT, "{section:?}");
+            assert_eq!(section.format.font_id.size, 1.0, "{section:?}");
+        }
+        // The next line keeps the body layout.
+        let next = job
+            .sections
+            .iter()
+            .find(|section| section.byte_range.start == 12)
+            .expect("the rest of the document");
+        assert_eq!(next.format.font_id.size, 16.0);
     }
 
     #[test]

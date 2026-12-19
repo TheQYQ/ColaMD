@@ -5,6 +5,7 @@
 //! focus) and feeds it the token layout.
 
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use colamd_theme::Tokens;
@@ -12,10 +13,11 @@ use eframe::egui::text::{CCursor, LayoutJob};
 use eframe::egui::text_selection::CCursorRange;
 use eframe::egui::widgets::text_edit::TextEditState;
 use eframe::egui::{
-    self, Align, FontFamily, FontId, Frame, Galley, Layout, Margin, Rect, ScrollArea, TextEdit, Ui,
-    UiBuilder,
+    self, Align, Color32, FontFamily, FontId, Frame, Galley, Layout, Margin, Pos2, Rect,
+    ScrollArea, TextEdit, Ui, UiBuilder, Vec2,
 };
 
+use super::images::Images;
 use super::{decorations, layout, markdown, syntax};
 use crate::tabs::Tab;
 
@@ -26,7 +28,15 @@ pub fn edit_id(tab_id: u64) -> egui::Id {
 
 /// Draws the document on the page column: at most `content_max_width` wide,
 /// centered, scrolled vertically. `jump` moves the caret to a 0-based line.
-pub fn show(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: Option<usize>) {
+/// Images are decoded and kept by `images`.
+pub fn show(
+    ui: &mut Ui,
+    tab: &mut Tab,
+    tokens: &Tokens,
+    font_size: f32,
+    jump: Option<usize>,
+    images: &mut Images,
+) {
     let layout = &tokens.layout;
     let available = ui.available_size();
     let column = available.x.min(layout.content_max_width);
@@ -51,11 +61,18 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: O
             // Each tab keeps its own scroll position.
             .id_salt(("editor scroll", tab.id))
             .auto_shrink([false; 2])
-            .show(ui, |ui| text_view(ui, tab, tokens, font_size, jump));
+            .show(ui, |ui| text_view(ui, tab, tokens, font_size, jump, images));
     });
 }
 
-fn text_view(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: Option<usize>) {
+fn text_view(
+    ui: &mut Ui,
+    tab: &mut Tab,
+    tokens: &Tokens,
+    font_size: f32,
+    jump: Option<usize>,
+    images: &mut Images,
+) {
     let id = edit_id(tab.id);
     let line = jump.map(|line| line_start(&tab.text, line));
     if let Some(index) = line {
@@ -76,11 +93,13 @@ fn text_view(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: 
     let width = ui.available_width();
     let origin = ui.cursor().min;
     let spans = syntax::highlight(&tab.text, markdown::spans(&tab.text));
+    let pictures = pictures(ui.ctx(), tab, &spans, width, tokens, images);
     let mut job: LayoutJob =
         layout::job_revealing(&tab.text, &spans, tokens, font_size, width, &reveal);
     layout::align_tables(&mut job, &spans, tokens, &|piece, format| {
         measure(ui, piece, format)
     });
+    layout::image_rows(&mut job, &pictures.rows);
     let galley = ui.fonts(|fonts| fonts.layout_job(job));
     decorations::paint(
         ui,
@@ -90,6 +109,7 @@ fn text_view(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: 
     );
     decorations::language_labels(ui, origin, &galley, &spans, width, tokens);
 
+    let rows = pictures.rows.clone();
     let mut layouter = move |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
         let spans = syntax::highlight(text, markdown::spans(text));
         let mut job: LayoutJob =
@@ -97,6 +117,7 @@ fn text_view(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: 
         layout::align_tables(&mut job, &spans, tokens, &|piece, format| {
             measure(ui, piece, format)
         });
+        layout::image_rows(&mut job, &rows);
         ui.fonts(|fonts| fonts.layout_job(job))
     };
     let text = &mut tab.text;
@@ -110,6 +131,15 @@ fn text_view(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: 
         .lock_focus(true)
         .layouter(&mut layouter)
         .show(ui);
+    draw_pictures(
+        ui,
+        &view.galley,
+        view.galley_pos,
+        &pictures.drawn,
+        width,
+        tokens,
+        images,
+    );
     if let Some(index) = line {
         // pos_from_ccursor is in galley space; scroll_to_rect wants screen space.
         let rect = view
@@ -154,9 +184,137 @@ fn line_at(text: &str, index: usize) -> Range<usize> {
     start..end
 }
 
+/// The tallest an image is drawn; taller pictures scroll with the page.
+const IMAGE_MAX_HEIGHT: f32 = 480.0;
+
+/// An image-only line, ready to draw.
+struct Picture {
+    /// The line's byte range, its line break included.
+    line: Range<usize>,
+    /// The file the image comes from.
+    path: PathBuf,
+    /// The size it is drawn at.
+    size: Vec2,
+}
+
+/// What the page does with the image-only lines of a document.
+#[derive(Default)]
+struct Pictures {
+    /// Line ranges and the height each row takes, for the text layout.
+    rows: Vec<(Range<usize>, f32)>,
+    /// The images to paint over their hidden source.
+    drawn: Vec<Picture>,
+}
+
+/// Finds the image-only lines of a document and loads their images. A line
+/// whose file cannot be read keeps its text: the alt text is then the
+/// fallback, and the destination stays hidden.
+fn pictures(
+    ctx: &egui::Context,
+    tab: &Tab,
+    spans: &[markdown::Span],
+    width: f32,
+    tokens: &Tokens,
+    images: &mut Images,
+) -> Pictures {
+    let mut pictures = Pictures::default();
+    let base = tab
+        .path
+        .as_ref()
+        .and_then(|path| path.parent())
+        .map(Path::to_path_buf);
+    let margin = tokens.control.space_md;
+    let mut start = 0;
+    while start < tab.text.len() {
+        let end = tab.text[start..]
+            .find('\n')
+            .map_or(tab.text.len(), |at| start + at + 1);
+        let line = start..end;
+        start = end;
+        // A line of a code block is code, even when it looks like an image.
+        if spans.iter().any(|span| {
+            span.style.code_block && span.range.start < line.end && line.start < span.range.end
+        }) {
+            continue;
+        }
+        let Some(target) = markdown::image_only(&tab.text, line.clone()) else {
+            continue;
+        };
+        let Some(path) = resolve(base.as_deref(), &tab.text[target]) else {
+            continue;
+        };
+        let Some(natural) = images.size(ctx, &path) else {
+            continue;
+        };
+        let size = fitted(natural, Vec2::new(width, IMAGE_MAX_HEIGHT));
+        pictures.rows.push((line.clone(), size.y + 2.0 * margin));
+        pictures.drawn.push(Picture { line, path, size });
+    }
+    pictures
+}
+
+/// The file an image destination names. Remote URLs are not files.
+fn resolve(base: Option<&Path>, destination: &str) -> Option<PathBuf> {
+    let destination = destination.trim_matches(['<', '>']);
+    if destination.contains("://") {
+        return None;
+    }
+    let path = Path::new(destination);
+    match base {
+        Some(base) => Some(base.join(path)),
+        None if path.is_absolute() => Some(path.to_path_buf()),
+        None => None,
+    }
+}
+
+/// The size an image is drawn at: at most `max`, keeping its aspect ratio.
+fn fitted(size: Vec2, max: Vec2) -> Vec2 {
+    if size.x <= 0.0 || size.y <= 0.0 {
+        return Vec2::ZERO;
+    }
+    let scale = (max.x / size.x).min(max.y / size.y).min(1.0);
+    size * scale
+}
+
+/// Paints each image over the line whose source it replaces, centered in
+/// `width`.
+fn draw_pictures(
+    ui: &Ui,
+    galley: &Galley,
+    galley_pos: Pos2,
+    pictures: &[Picture],
+    width: f32,
+    tokens: &Tokens,
+    images: &Images,
+) {
+    let painter = ui.painter();
+    for picture in pictures {
+        let Some(texture) = images.texture(&picture.path) else {
+            continue;
+        };
+        let Some(before) = galley.text().get(..picture.line.start) else {
+            continue;
+        };
+        let cursor = CCursor::new(before.chars().count());
+        let top = galley.pos_from_ccursor(cursor).top() + galley_pos.y;
+        let left = galley_pos.x + (width - picture.size.x) / 2.0;
+        painter.image(
+            texture.id(),
+            Rect::from_min_size(
+                egui::pos2(left, top + tokens.control.space_md),
+                picture.size,
+            ),
+            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::line_at;
+    use super::{fitted, line_at, resolve};
+    use eframe::egui::Vec2;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn line_at_holds_the_whole_line_of_a_character() {
@@ -167,5 +325,39 @@ mod tests {
         // Character offsets, not bytes: 中 starts at byte 7.
         assert_eq!(line_at(text, 7), 7..11);
         assert_eq!(line_at(text, 9), 7..11);
+    }
+
+    #[test]
+    fn relative_image_destinations_join_the_document_folder() {
+        assert_eq!(
+            resolve(Some(Path::new("C:/docs")), "a.png"),
+            Some(PathBuf::from("C:/docs/a.png"))
+        );
+        assert_eq!(
+            resolve(Some(Path::new("C:/docs")), "<b c.png>"),
+            Some(PathBuf::from("C:/docs/b c.png"))
+        );
+        assert_eq!(resolve(None, "a.png"), None);
+        assert_eq!(
+            resolve(None, "C:/pictures/a.png"),
+            Some(PathBuf::from("C:/pictures/a.png"))
+        );
+        assert_eq!(resolve(Some(Path::new("C:/docs")), "https://x/a.png"), None);
+    }
+
+    #[test]
+    fn images_shrink_to_fit_but_never_grow() {
+        let max = Vec2::new(820.0, 480.0);
+        assert_eq!(
+            fitted(Vec2::new(1200.0, 600.0), max),
+            Vec2::new(820.0, 410.0)
+        );
+        assert_eq!(fitted(Vec2::new(100.0, 50.0), max), Vec2::new(100.0, 50.0));
+        // Tall images are bounded by the height, not the width.
+        assert_eq!(
+            fitted(Vec2::new(480.0, 960.0), max),
+            Vec2::new(240.0, 480.0)
+        );
+        assert_eq!(fitted(Vec2::ZERO, max), Vec2::ZERO);
     }
 }

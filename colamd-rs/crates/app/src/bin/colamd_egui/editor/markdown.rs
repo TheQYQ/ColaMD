@@ -38,6 +38,8 @@ pub struct Style {
     pub code_block: bool,
     /// Link text (not the destination).
     pub link: bool,
+    /// The alt text of an image (not the destination).
+    pub image: bool,
     pub block_quote: bool,
     /// A list item's marker (`-`, `1.`) and the whitespace after it.
     pub list_marker: bool,
@@ -98,6 +100,7 @@ pub fn spans(text: &str) -> Vec<Span> {
                     | TagEnd::Strong
                     | TagEnd::Strikethrough
                     | TagEnd::Link
+                    | TagEnd::Image
                     | TagEnd::TableCell
                     | TagEnd::TableRow => false,
                     _ => continue,
@@ -184,6 +187,7 @@ enum Open {
     Strong,
     Strikethrough,
     Link,
+    Image,
     BlockQuote,
     CodeBlock,
     TableHead,
@@ -199,6 +203,7 @@ impl Open {
             Tag::Strong => Some(Self::Strong),
             Tag::Strikethrough => Some(Self::Strikethrough),
             Tag::Link { .. } => Some(Self::Link),
+            Tag::Image { .. } => Some(Self::Image),
             Tag::BlockQuote(_) => Some(Self::BlockQuote),
             Tag::CodeBlock(_) => Some(Self::CodeBlock),
             Tag::TableHead => Some(Self::TableHead),
@@ -217,6 +222,7 @@ impl Open {
             Self::Strong => style.strong = true,
             Self::Strikethrough => style.strikethrough = true,
             Self::Link => style.link = true,
+            Self::Image => style.image = true,
             Self::BlockQuote => style.block_quote = true,
             Self::CodeBlock => style.code_block = true,
             Self::TableHead => style.table_header = true,
@@ -237,6 +243,7 @@ impl Open {
                 | Self::Strong
                 | Self::Strikethrough
                 | Self::Link
+                | Self::Image
                 | Self::BlockQuote
                 | Self::CodeBlock
         )
@@ -260,6 +267,7 @@ fn merge(a: Style, b: Style) -> Style {
         inline_code: a.inline_code || b.inline_code,
         code_block: a.code_block || b.code_block,
         link: a.link || b.link,
+        image: a.image || b.image,
         block_quote: a.block_quote || b.block_quote,
         list_marker: a.list_marker || b.list_marker,
         thematic_break: a.thematic_break || b.thematic_break,
@@ -377,6 +385,25 @@ fn code_content(text: &str, range: &Range<usize>) -> Range<usize> {
         end -= 1;
     }
     start..end
+}
+
+/// The destination of an image that is alone on its line: the target range of
+/// `![alt](target)` when nothing but whitespace surrounds it. The editor draws
+/// such a line as the image itself.
+pub fn image_only(text: &str, line: Range<usize>) -> Option<Range<usize>> {
+    let slice = text.get(line.clone())?;
+    let trimmed = slice.trim();
+    let start = line.start + slice.len() - slice.trim_start().len();
+    let rest = trimmed.strip_prefix("![")?;
+    let close = rest.find("](")?;
+    // A title may follow the destination: `![alt](path "title")`.
+    let target = rest[close + 2..].strip_suffix(')')?;
+    let len = target.find(char::is_whitespace).unwrap_or(target.len());
+    if len == 0 {
+        return None;
+    }
+    let at = start + 2 + close + 2;
+    Some(at..at + len)
 }
 
 /// Records `range` with `style`, trimmed of trailing whitespace: the offset
@@ -709,6 +736,38 @@ mod tests {
                 }),
             ],
         );
+    }
+
+    #[test]
+    fn image_marks_its_delimiters() {
+        assert_spans(
+            "![alt](a.png)",
+            &[
+                styled(0..2, |style| {
+                    style.image = true;
+                    style.marker = true;
+                }),
+                styled(2..5, |style| style.image = true),
+                styled(5..13, |style| {
+                    style.image = true;
+                    style.marker = true;
+                }),
+            ],
+        );
+    }
+
+    #[test]
+    fn image_only_finds_the_destination() {
+        let text = "![alt](a.png)\n";
+        assert_eq!(image_only(text, 0..13), Some(7..12));
+        let titled = "![alt](a.png \"title\")\n";
+        assert_eq!(image_only(titled, 0..21), Some(7..12));
+        let indented = "  ![alt](b.jpg)  \n";
+        assert_eq!(image_only(indented, 0..18), Some(9..14));
+        let inline = "see ![alt](a.png) here\n";
+        assert_eq!(image_only(inline, 0..22), None);
+        assert_eq!(image_only("![alt]()\n", 0..9), None);
+        assert_eq!(image_only("plain\n", 0..6), None);
     }
 
     #[test]

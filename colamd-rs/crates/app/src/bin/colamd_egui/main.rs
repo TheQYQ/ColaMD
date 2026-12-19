@@ -139,6 +139,8 @@ struct Shell {
     about: bool,
     /// Id of the tab named in the window title.
     titled: Option<u64>,
+    /// Decoded images, kept for the life of the app.
+    images: editor::images::Images,
 }
 
 impl Shell {
@@ -169,6 +171,7 @@ impl Shell {
             error: None,
             about: false,
             titled: None,
+            images: editor::images::Images::default(),
         };
         shell.open_arguments();
         shell
@@ -975,7 +978,7 @@ impl Shell {
                 ui.ctx()
                     .memory_mut(|memory| memory.request_focus(editor::edit_id(tab.id)));
             }
-            editor::show(ui, tab, tokens, font_size, jump);
+            editor::show(ui, tab, tokens, font_size, jump, &mut self.images);
             return;
         }
         self.empty_state(ui, tokens);
