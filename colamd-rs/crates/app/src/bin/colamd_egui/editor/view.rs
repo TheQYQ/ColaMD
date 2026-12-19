@@ -42,23 +42,34 @@ pub struct Found {
     pub current: Option<usize>,
 }
 
+/// Everything a page shows besides the text itself.
+#[derive(Default)]
+pub struct Page {
+    /// Where to move the caret before drawing.
+    pub jump: Option<Jump>,
+    /// The find bar's matches to highlight.
+    pub found: Option<Found>,
+    /// Show the Markdown source instead of the styled text.
+    pub source: bool,
+}
+
 /// Draws the document on the page column: at most `content_max_width` wide,
-/// centered, scrolled vertically. `jump` moves the caret, `found` paints the
-/// find bar's matches, and images are decoded and kept by `images`.
+/// centered, scrolled vertically. `page` moves the caret, highlights the find
+/// bar's matches and switches to source mode; images are decoded and kept by
+/// `images`.
 pub fn show(
     ui: &mut Ui,
     tab: &mut Tab,
     tokens: &Tokens,
     font_size: f32,
-    jump: Option<Jump>,
-    found: Option<Found>,
+    page: &Page,
     images: &mut Images,
 ) {
     let layout = &tokens.layout;
     let available = ui.available_size();
     let column = available.x.min(layout.content_max_width);
     let left = ui.min_rect().left() + (available.x - column) / 2.0;
-    let mut page = ui.new_child(
+    let mut column = ui.new_child(
         UiBuilder::new()
             .id_salt("page")
             .max_rect(Rect::from_min_size(
@@ -73,14 +84,12 @@ pub fn show(
         top: layout.content_pad_top,
         bottom: layout.content_pad_bottom,
     });
-    frame.show(&mut page, |ui| {
+    frame.show(&mut column, |ui| {
         ScrollArea::vertical()
             // Each tab keeps its own scroll position.
             .id_salt(("editor scroll", tab.id))
             .auto_shrink([false; 2])
-            .show(ui, |ui| {
-                text_view(ui, tab, tokens, font_size, jump, found, images)
-            });
+            .show(ui, |ui| text_view(ui, tab, tokens, font_size, page, images));
     });
 }
 
@@ -89,14 +98,13 @@ fn text_view(
     tab: &mut Tab,
     tokens: &Tokens,
     font_size: f32,
-    jump: Option<Jump>,
-    found: Option<Found>,
+    page: &Page,
     images: &mut Images,
 ) {
     let id = edit_id(tab.id);
-    let target = jump.map(|jump| match jump {
+    let target = page.jump.as_ref().map(|jump| match jump {
         Jump::Line(line) => {
-            let start = line_start(&tab.text, line);
+            let start = line_start(&tab.text, *line);
             (start, start)
         }
         Jump::Range(range) => (
@@ -122,8 +130,19 @@ fn text_view(
     // caches the job), and its galley starts exactly at the current cursor.
     let width = ui.available_width();
     let origin = ui.cursor().min;
-    let spans = syntax::highlight(&tab.text, markdown::spans(&tab.text));
-    let pictures = pictures(ui.ctx(), tab, &spans, width, tokens, images, &reveal);
+    // Source mode is the plain text: no spans, so nothing is hidden and no
+    // image stands in for its source.
+    let source = page.source;
+    let spans = if source {
+        Vec::new()
+    } else {
+        syntax::highlight(&tab.text, markdown::spans(&tab.text))
+    };
+    let pictures = if source {
+        Pictures::default()
+    } else {
+        pictures(ui.ctx(), tab, &spans, width, tokens, images, &reveal)
+    };
     let mut job: LayoutJob =
         layout::job_revealing(&tab.text, &spans, tokens, font_size, width, &reveal);
     layout::align_tables(&mut job, &spans, tokens, &|piece, format| {
@@ -137,14 +156,18 @@ fn text_view(
         &decorations::bands(&galley, &spans, width),
         tokens,
     );
-    if let Some(found) = &found {
+    if let Some(found) = &page.found {
         paint_matches(ui, origin, &galley, found, tokens);
     }
     decorations::language_labels(ui, origin, &galley, &spans, width, tokens);
 
     let rows = pictures.rows.clone();
     let mut layouter = move |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
-        let spans = syntax::highlight(text, markdown::spans(text));
+        let spans = if source {
+            Vec::new()
+        } else {
+            syntax::highlight(text, markdown::spans(text))
+        };
         let mut job: LayoutJob =
             layout::job_revealing(text, &spans, tokens, font_size, width, &reveal);
         layout::align_tables(&mut job, &spans, tokens, &|piece, format| {

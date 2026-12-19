@@ -75,11 +75,11 @@ pub struct Strings {
 
     // ── View menu ─────────────────────────────────────────────────────
     pub item_toggle_sidebar: &'static str,
+    pub item_source_mode: &'static str,
     pub item_toggle_search: &'static str,
     pub item_zoom_in: &'static str,
     pub item_zoom_out: &'static str,
     pub item_zoom_reset: &'static str,
-    pub item_source_mode: &'static str,
     pub version_history: &'static str,
     pub no_history: &'static str,
     pub restore: &'static str,
@@ -248,11 +248,11 @@ pub static EN: Strings = Strings {
     item_link: "Link",
 
     item_toggle_sidebar: "Toggle Sidebar",
+    item_source_mode: "Source Mode",
     item_toggle_search: "Toggle Search",
     item_zoom_in: "Zoom In",
     item_zoom_out: "Zoom Out",
     item_zoom_reset: "Reset Zoom",
-    item_source_mode: "Source Mode",
     version_history: "Version History",
     no_history: "No versions yet. Saving the file records one.",
     restore: "Restore",
@@ -353,11 +353,11 @@ pub static ZH: Strings = Strings {
     item_link: "链接",
 
     item_toggle_sidebar: "切换侧边栏",
+    item_source_mode: "源码模式",
     item_toggle_search: "切换搜索",
     item_zoom_in: "放大",
     item_zoom_out: "缩小",
     item_zoom_reset: "重置缩放",
-    item_source_mode: "源码模式",
     version_history: "版本历史",
     no_history: "暂无版本。保存文件时自动记录。",
     restore: "恢复",

@@ -154,6 +154,8 @@ struct Shell {
     images: editor::images::Images,
     /// The find bar.
     find: Find,
+    /// Whether the page shows the Markdown source instead of the styled text.
+    source: bool,
 }
 
 impl Shell {
@@ -186,6 +188,7 @@ impl Shell {
             titled: None,
             images: editor::images::Images::default(),
             find: Find::default(),
+            source: false,
         };
         shell.open_arguments();
         shell
@@ -535,22 +538,35 @@ impl Shell {
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let cmd = Modifiers::COMMAND;
         // Most specific first: `consume_key` ignores extra Shift and Alt.
-        let (save_as, export, open, save, new, close, sidebar, zoom_in, zoom_out, zoom_reset, find) =
-            ctx.input_mut(|input| {
-                (
-                    input.consume_key(cmd | Modifiers::SHIFT, Key::S),
-                    input.consume_key(cmd | Modifiers::SHIFT, Key::E),
-                    input.consume_key(cmd, Key::O),
-                    input.consume_key(cmd, Key::S),
-                    input.consume_key(cmd, Key::N),
-                    input.consume_key(cmd, Key::W),
-                    input.consume_key(cmd, Key::B),
-                    input.consume_key(cmd, Key::Equals) || input.consume_key(cmd, Key::Plus),
-                    input.consume_key(cmd, Key::Minus),
-                    input.consume_key(cmd, Key::Num0),
-                    input.consume_key(cmd, Key::F),
-                )
-            });
+        let (
+            save_as,
+            export,
+            open,
+            save,
+            new,
+            close,
+            sidebar,
+            zoom_in,
+            zoom_out,
+            zoom_reset,
+            find,
+            source,
+        ) = ctx.input_mut(|input| {
+            (
+                input.consume_key(cmd | Modifiers::SHIFT, Key::S),
+                input.consume_key(cmd | Modifiers::SHIFT, Key::E),
+                input.consume_key(cmd, Key::O),
+                input.consume_key(cmd, Key::S),
+                input.consume_key(cmd, Key::N),
+                input.consume_key(cmd, Key::W),
+                input.consume_key(cmd, Key::B),
+                input.consume_key(cmd, Key::Equals) || input.consume_key(cmd, Key::Plus),
+                input.consume_key(cmd, Key::Minus),
+                input.consume_key(cmd, Key::Num0),
+                input.consume_key(cmd, Key::F),
+                input.consume_key(cmd, Key::Slash),
+            )
+        });
         if save_as {
             self.save_as_active();
         }
@@ -583,6 +599,9 @@ impl Shell {
         }
         if find {
             self.open_find();
+        }
+        if source {
+            self.source = !self.source;
         }
     }
 
@@ -725,6 +744,7 @@ impl Shell {
         if ui.checkbox(&mut outline, s.outline).changed() {
             self.toggle_outline();
         }
+        ui.checkbox(&mut self.source, s.item_source_mode);
         ui.separator();
         if ui
             .radio(self.lang == Lang::En, Lang::En.native_name())
@@ -1028,7 +1048,12 @@ impl Shell {
                 ui.ctx()
                     .memory_mut(|memory| memory.request_focus(editor::edit_id(tab.id)));
             }
-            editor::show(ui, tab, tokens, font_size, jump, found, &mut self.images);
+            let page = editor::Page {
+                jump,
+                found,
+                source: self.source,
+            };
+            editor::show(ui, tab, tokens, font_size, &page, &mut self.images);
             self.find_bar(ui, tokens);
             return;
         }
