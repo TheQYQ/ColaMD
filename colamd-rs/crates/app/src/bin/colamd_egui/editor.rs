@@ -5,13 +5,14 @@
 //! from the design tokens, and `view` draws the editable page.
 
 mod decorations;
+pub mod find;
 pub mod images;
 mod layout;
 mod markdown;
 mod syntax;
 mod view;
 
-pub use view::{edit_id, show};
+pub use view::{Found, Jump, edit_id, show};
 
 #[cfg(test)]
 mod tests {

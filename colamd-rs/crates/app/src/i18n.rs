@@ -54,6 +54,9 @@ pub struct Strings {
     pub item_copy: &'static str,
     pub item_paste: &'static str,
     pub item_select_all: &'static str,
+    pub item_find: &'static str,
+    /// Placeholder of the find bar's query field.
+    pub find_hint: &'static str,
 
     // ── Paragraph and Format menus ────────────────────────────────────
     pub menu_paragraph: &'static str,
@@ -227,6 +230,8 @@ pub static EN: Strings = Strings {
     item_copy: "Copy",
     item_paste: "Paste",
     item_select_all: "Select All",
+    item_find: "Find",
+    find_hint: "Find…",
 
     menu_paragraph: "Paragraph",
     menu_format: "Format",
@@ -330,6 +335,8 @@ pub static ZH: Strings = Strings {
     item_copy: "复制",
     item_paste: "粘贴",
     item_select_all: "全选",
+    item_find: "查找",
+    find_hint: "查找…",
 
     menu_paragraph: "段落",
     menu_format: "格式",

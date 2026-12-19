@@ -14,11 +14,12 @@ use eframe::egui::text_selection::CCursorRange;
 use eframe::egui::widgets::text_edit::TextEditState;
 use eframe::egui::{
     self, Align, Color32, FontFamily, FontId, Frame, Galley, Layout, Margin, Pos2, Rect,
-    ScrollArea, TextEdit, Ui, UiBuilder, Vec2,
+    ScrollArea, Stroke, TextEdit, Ui, UiBuilder, Vec2,
 };
 
 use super::images::Images;
 use super::{decorations, layout, markdown, syntax};
+use crate::style;
 use crate::tabs::Tab;
 
 /// The widget id of a tab's text, stable while the tab lives.
@@ -26,15 +27,31 @@ pub fn edit_id(tab_id: u64) -> egui::Id {
     egui::Id::new(("editor", tab_id))
 }
 
+/// Where the page moves the caret to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Jump {
+    /// The start of a 0-based line.
+    Line(usize),
+    /// A byte range to select and scroll to.
+    Range(Range<usize>),
+}
+
+/// Search matches to highlight over the text, and which one is current.
+pub struct Found {
+    pub matches: Vec<Range<usize>>,
+    pub current: Option<usize>,
+}
+
 /// Draws the document on the page column: at most `content_max_width` wide,
-/// centered, scrolled vertically. `jump` moves the caret to a 0-based line.
-/// Images are decoded and kept by `images`.
+/// centered, scrolled vertically. `jump` moves the caret, `found` paints the
+/// find bar's matches, and images are decoded and kept by `images`.
 pub fn show(
     ui: &mut Ui,
     tab: &mut Tab,
     tokens: &Tokens,
     font_size: f32,
-    jump: Option<usize>,
+    jump: Option<Jump>,
+    found: Option<Found>,
     images: &mut Images,
 ) {
     let layout = &tokens.layout;
@@ -61,7 +78,9 @@ pub fn show(
             // Each tab keeps its own scroll position.
             .id_salt(("editor scroll", tab.id))
             .auto_shrink([false; 2])
-            .show(ui, |ui| text_view(ui, tab, tokens, font_size, jump, images));
+            .show(ui, |ui| {
+                text_view(ui, tab, tokens, font_size, jump, found, images)
+            });
     });
 }
 
@@ -70,16 +89,27 @@ fn text_view(
     tab: &mut Tab,
     tokens: &Tokens,
     font_size: f32,
-    jump: Option<usize>,
+    jump: Option<Jump>,
+    found: Option<Found>,
     images: &mut Images,
 ) {
     let id = edit_id(tab.id);
-    let line = jump.map(|line| line_start(&tab.text, line));
-    if let Some(index) = line {
+    let target = jump.map(|jump| match jump {
+        Jump::Line(line) => {
+            let start = line_start(&tab.text, line);
+            (start, start)
+        }
+        Jump::Range(range) => (
+            char_index(&tab.text, range.start),
+            char_index(&tab.text, range.end),
+        ),
+    });
+    if let Some((start, end)) = target {
         let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
-        state
-            .cursor
-            .set_char_range(Some(CCursorRange::one(CCursor::new(index))));
+        state.cursor.set_char_range(Some(CCursorRange::two(
+            CCursor::new(start),
+            CCursor::new(end),
+        )));
         state.store(ui.ctx(), id);
     }
     // The caret's line keeps its Markdown source visible.
@@ -93,7 +123,7 @@ fn text_view(
     let width = ui.available_width();
     let origin = ui.cursor().min;
     let spans = syntax::highlight(&tab.text, markdown::spans(&tab.text));
-    let pictures = pictures(ui.ctx(), tab, &spans, width, tokens, images);
+    let pictures = pictures(ui.ctx(), tab, &spans, width, tokens, images, &reveal);
     let mut job: LayoutJob =
         layout::job_revealing(&tab.text, &spans, tokens, font_size, width, &reveal);
     layout::align_tables(&mut job, &spans, tokens, &|piece, format| {
@@ -107,6 +137,9 @@ fn text_view(
         &decorations::bands(&galley, &spans, width),
         tokens,
     );
+    if let Some(found) = &found {
+        paint_matches(ui, origin, &galley, found, tokens);
+    }
     decorations::language_labels(ui, origin, &galley, &spans, width, tokens);
 
     let rows = pictures.rows.clone();
@@ -140,11 +173,11 @@ fn text_view(
         tokens,
         images,
     );
-    if let Some(index) = line {
+    if let Some((start, _)) = target {
         // pos_from_ccursor is in galley space; scroll_to_rect wants screen space.
         let rect = view
             .galley
-            .pos_from_ccursor(CCursor::new(index))
+            .pos_from_ccursor(CCursor::new(start))
             .translate(view.galley_pos.to_vec2());
         ui.scroll_to_rect(rect, Some(Align::Center));
     }
@@ -184,6 +217,43 @@ fn line_at(text: &str, index: usize) -> Range<usize> {
     start..end
 }
 
+/// Character offset (what `CCursor` counts) of a byte offset.
+fn char_index(text: &str, byte: usize) -> usize {
+    text.get(..byte).map_or(0, |before| before.chars().count())
+}
+
+/// Paints the find bar's matches behind the text: a soft band for every
+/// match, a stronger band with a ring for the current one.
+fn paint_matches(ui: &Ui, origin: Pos2, galley: &Galley, found: &Found, tokens: &Tokens) {
+    let (control, colors) = (&tokens.control, &tokens.colors);
+    let painter = ui.painter();
+    let shift = origin.to_vec2();
+    for (index, range) in found.matches.iter().enumerate() {
+        let start = galley.pos_from_ccursor(CCursor::new(char_index(galley.text(), range.start)));
+        let end = galley.pos_from_ccursor(CCursor::new(char_index(galley.text(), range.end)));
+        let mut band = Rect::from_min_max(start.min, egui::pos2(end.min.x, start.max.y));
+        if end.min.y != start.min.y {
+            // The match wraps: its band ends at the right edge of the row.
+            band.max.x = galley.rect.right();
+        }
+        let band = band.translate(shift).expand2(egui::vec2(1.0, 0.0));
+        let current = found.current == Some(index);
+        let fill = if current {
+            colors.accent_soft_hover
+        } else {
+            colors.accent_soft
+        };
+        painter.rect_filled(band, control.radius_small, style::color(fill));
+        if current {
+            painter.rect_stroke(
+                band,
+                control.radius_small,
+                Stroke::new(control.border_width, style::color(colors.accent)),
+            );
+        }
+    }
+}
+
 /// The tallest an image is drawn; taller pictures scroll with the page.
 const IMAGE_MAX_HEIGHT: f32 = 480.0;
 
@@ -208,7 +278,8 @@ struct Pictures {
 
 /// Finds the image-only lines of a document and loads their images. A line
 /// whose file cannot be read keeps its text: the alt text is then the
-/// fallback, and the destination stays hidden.
+/// fallback, and the destination stays hidden. The line holding the caret,
+/// `reveal`, shows its source instead, so the image can be edited.
 fn pictures(
     ctx: &egui::Context,
     tab: &Tab,
@@ -216,6 +287,7 @@ fn pictures(
     width: f32,
     tokens: &Tokens,
     images: &mut Images,
+    reveal: &Range<usize>,
 ) -> Pictures {
     let mut pictures = Pictures::default();
     let base = tab
@@ -231,6 +303,9 @@ fn pictures(
             .map_or(tab.text.len(), |at| start + at + 1);
         let line = start..end;
         start = end;
+        if line.start <= reveal.end && reveal.start < line.end {
+            continue;
+        }
         // A line of a code block is code, even when it looks like an image.
         if spans.iter().any(|span| {
             span.style.code_block && span.range.start < line.end && line.start < span.range.end

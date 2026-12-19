@@ -105,6 +105,17 @@ enum Decision {
     Cancel,
 }
 
+/// The find bar and what it found.
+#[derive(Default)]
+struct Find {
+    open: bool,
+    query: String,
+    /// Index of the match shown as current.
+    current: usize,
+    /// Asks for the keyboard focus after opening.
+    focus: bool,
+}
+
 /// A chip's parts: the whole chip and, when closable, its close button.
 struct Chip {
     response: Response,
@@ -131,8 +142,8 @@ struct Shell {
     font_size: f32,
     /// Asks for the keyboard focus to move to the editor.
     focus: bool,
-    /// Line the editor moves the caret to.
-    jump: Option<usize>,
+    /// Where the editor moves the caret to.
+    jump: Option<editor::Jump>,
     prompt: Option<Pending>,
     /// A failed file operation: the path and the error.
     error: Option<(PathBuf, io::Error)>,
@@ -141,6 +152,8 @@ struct Shell {
     titled: Option<u64>,
     /// Decoded images, kept for the life of the app.
     images: editor::images::Images,
+    /// The find bar.
+    find: Find,
 }
 
 impl Shell {
@@ -172,6 +185,7 @@ impl Shell {
             about: false,
             titled: None,
             images: editor::images::Images::default(),
+            find: Find::default(),
         };
         shell.open_arguments();
         shell
@@ -521,8 +535,8 @@ impl Shell {
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let cmd = Modifiers::COMMAND;
         // Most specific first: `consume_key` ignores extra Shift and Alt.
-        let (save_as, export, open, save, new, close, sidebar, zoom_in, zoom_out, zoom_reset) = ctx
-            .input_mut(|input| {
+        let (save_as, export, open, save, new, close, sidebar, zoom_in, zoom_out, zoom_reset, find) =
+            ctx.input_mut(|input| {
                 (
                     input.consume_key(cmd | Modifiers::SHIFT, Key::S),
                     input.consume_key(cmd | Modifiers::SHIFT, Key::E),
@@ -534,6 +548,7 @@ impl Shell {
                     input.consume_key(cmd, Key::Equals) || input.consume_key(cmd, Key::Plus),
                     input.consume_key(cmd, Key::Minus),
                     input.consume_key(cmd, Key::Num0),
+                    input.consume_key(cmd, Key::F),
                 )
             });
         if save_as {
@@ -565,6 +580,24 @@ impl Shell {
         }
         if zoom_reset {
             self.reset_zoom();
+        }
+        if find {
+            self.open_find();
+        }
+    }
+
+    fn open_find(&mut self) {
+        if self.active.is_some() {
+            self.find.open = true;
+            self.find.focus = true;
+        }
+    }
+
+    fn close_find(&mut self, ctx: &egui::Context) {
+        self.find.open = false;
+        self.find.focus = false;
+        if let Some(tab) = self.active_tab() {
+            ctx.memory_mut(|memory| memory.request_focus(editor::edit_id(tab.id)));
         }
     }
 
@@ -727,6 +760,13 @@ impl Shell {
             .clicked()
         {
             self.select_all(ui.ctx());
+        }
+        ui.separator();
+        if ui
+            .add_enabled(active, menu_item(s.item_find, "Ctrl+F"))
+            .clicked()
+        {
+            self.open_find();
         }
     }
 
@@ -954,14 +994,14 @@ impl Shell {
             hint(ui, tokens, strings(self.lang).outline_empty);
             return;
         }
-        let mut jump = None;
+        let mut jump: Option<editor::Jump> = None;
         ScrollArea::vertical()
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 for heading in headings {
                     if outline_row(ui, heading, tokens).clicked() {
-                        jump = Some(heading.line);
+                        jump = Some(editor::Jump::Line(heading.line));
                     }
                 }
             });
@@ -972,16 +1012,117 @@ impl Shell {
 
     fn content(&mut self, ui: &mut Ui, tokens: &Tokens) {
         let (jump, font_size) = (self.jump.take(), self.font_size);
+        let found = if self.find.open {
+            self.active_tab().map(|tab| {
+                let matches = editor::find::all(&tab.text, &self.find.query);
+                let current =
+                    (!matches.is_empty()).then(|| self.find.current.min(matches.len() - 1));
+                editor::Found { matches, current }
+            })
+        } else {
+            None
+        };
         let tab = self.active.and_then(|index| self.tabs.get_mut(index));
         if let Some(tab) = tab {
             if jump.is_some() {
                 ui.ctx()
                     .memory_mut(|memory| memory.request_focus(editor::edit_id(tab.id)));
             }
-            editor::show(ui, tab, tokens, font_size, jump, &mut self.images);
+            editor::show(ui, tab, tokens, font_size, jump, found, &mut self.images);
+            self.find_bar(ui, tokens);
             return;
         }
         self.empty_state(ui, tokens);
+    }
+
+    /// The floating find bar at the top right of the page.
+    fn find_bar(&mut self, ui: &mut Ui, tokens: &Tokens) {
+        if !self.find.open {
+            return;
+        }
+        let s = strings(self.lang);
+        let matches = self
+            .active_tab()
+            .map(|tab| editor::find::all(&tab.text, &self.find.query))
+            .unwrap_or_default();
+        let (count, current) = (matches.len(), self.find.current);
+        let focus = std::mem::take(&mut self.find.focus);
+        let query = &mut self.find.query;
+        let (mut next, mut prev, mut close, mut changed) = (false, false, false, false);
+        let muted = style::color(tokens.colors.text_tertiary);
+        // Just under the page's top edge, hugging the right side.
+        let page = ui.max_rect();
+        let top = page.top() - ui.ctx().screen_rect().top() + tokens.control.space_sm;
+        egui::Area::new(egui::Id::new("find bar"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::RIGHT_TOP, egui::vec2(-tokens.control.space_lg, top))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let field = ui.add(
+                            egui::TextEdit::singleline(query)
+                                .id(egui::Id::new("find query"))
+                                .hint_text(s.find_hint)
+                                .desired_width(160.0),
+                        );
+                        if focus {
+                            field.request_focus();
+                        }
+                        changed = field.changed();
+                        if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                            if ui.input(|input| input.modifiers.shift) {
+                                prev = true;
+                            } else {
+                                next = true;
+                            }
+                            field.request_focus();
+                        }
+                        let shown = if count == 0 {
+                            0
+                        } else {
+                            current.min(count - 1) + 1
+                        };
+                        ui.label(RichText::new(format!("{shown}/{count}")).color(muted));
+                        if icon_button(ui, tokens, find_prev_icon).clicked() {
+                            prev = true;
+                        }
+                        if icon_button(ui, tokens, find_next_icon).clicked() {
+                            next = true;
+                        }
+                        if icon_button(ui, tokens, close_icon).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+        if close || ui.input(|input| input.key_pressed(Key::Escape)) {
+            self.close_find(ui.ctx());
+            return;
+        }
+        if !(changed || next || prev) {
+            return;
+        }
+        // The bar edits the query this frame, so the matches made above can
+        // be one keystroke old: search again before moving the caret.
+        let matches = self
+            .active_tab()
+            .map(|tab| editor::find::all(&tab.text, &self.find.query))
+            .unwrap_or_default();
+        if changed {
+            self.find.current = 0;
+        }
+        if matches.is_empty() {
+            return;
+        }
+        let count = matches.len();
+        if next {
+            self.find.current = (self.find.current + 1) % count;
+        }
+        if prev {
+            self.find.current = (self.find.current + count - 1) % count;
+        }
+        self.find.current = self.find.current.min(count - 1);
+        self.jump = Some(editor::Jump::Range(matches[self.find.current].clone()));
     }
 
     /// The page shown while no document is open.
@@ -1448,6 +1589,47 @@ fn plus_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
     let (across, along) = (egui::vec2(5.0, 0.0), egui::vec2(0.0, 5.0));
     painter.line_segment([center - across, center + across], stroke);
     painter.line_segment([center - along, center + along], stroke);
+}
+
+/// Previous match: a chevron pointing up.
+fn find_prev_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
+    chevron_pointing(painter, center, true, stroke);
+}
+
+/// Next match: a chevron pointing down.
+fn find_next_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
+    chevron_pointing(painter, center, false, stroke);
+}
+
+fn chevron_pointing(painter: &Painter, center: Pos2, up: bool, stroke: Stroke) {
+    let tip = if up { -1.5 } else { 1.5 };
+    painter.line_segment(
+        [
+            center + egui::vec2(-3.0, -tip),
+            center + egui::vec2(0.0, tip),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            center + egui::vec2(0.0, tip),
+            center + egui::vec2(3.0, -tip),
+        ],
+        stroke,
+    );
+}
+
+/// The find bar's close button: a cross.
+fn close_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
+    let d = egui::vec2(3.5, 3.5);
+    painter.line_segment([center - d, center + d], stroke);
+    painter.line_segment(
+        [
+            center + egui::vec2(d.x, -d.y),
+            center + egui::vec2(-d.x, d.y),
+        ],
+        stroke,
+    );
 }
 
 /// The sidebar, with its divider.
