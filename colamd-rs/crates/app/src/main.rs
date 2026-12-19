@@ -302,6 +302,8 @@ fn persist(app: &App) {
             .iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect(),
+        // The egui shell owns the window size; keep what it stored.
+        ..colamd_config::load()
     });
 }
 

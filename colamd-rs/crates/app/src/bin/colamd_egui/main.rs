@@ -70,9 +70,11 @@ enum TextCommand {
 }
 
 fn main() -> eframe::Result<()> {
+    let prefs = colamd_config::load();
+    let (width, height) = prefs.window_size.unwrap_or((1040.0, 807.0));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1040.0, 807.0])
+            .with_inner_size([width, height])
             .with_min_inner_size([640.0, 400.0])
             .with_icon(window_icon()),
         ..Default::default()
@@ -80,10 +82,10 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "ColaMD",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             fonts::install(&cc.egui_ctx);
             style::install(&cc.egui_ctx);
-            Ok(Box::new(Shell::new()) as Box<dyn eframe::App>)
+            Ok(Box::new(Shell::new(prefs)) as Box<dyn eframe::App>)
         }),
     )
 }
@@ -290,12 +292,16 @@ struct Shell {
     versions: Vec<HistoryEntry>,
     /// Whether the version history window is open.
     versions_open: bool,
+    /// Last window size, saved on exit.
+    window_size: egui::Vec2,
 }
 
 impl Shell {
-    fn new() -> Self {
-        let prefs = colamd_config::load();
+    fn new(prefs: colamd_config::Preferences) -> Self {
         let light = Tokens::light();
+        let window_size = prefs
+            .window_size
+            .map_or(egui::vec2(1040.0, 807.0), |(w, h)| egui::vec2(w, h));
         let mut shell = Self {
             lang: if prefs.lang == "zh" {
                 Lang::Zh
@@ -331,6 +337,7 @@ impl Shell {
             history: VersionHistory::new(&history_root()),
             versions: Vec::new(),
             versions_open: false,
+            window_size,
         };
         shell.open_arguments();
         shell
@@ -2711,6 +2718,14 @@ fn outline_row(ui: &mut Ui, heading: &Heading, tokens: &Tokens, active: bool) ->
 
 impl eframe::App for Shell {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Remembered for the next run; a maximized window's size is not one
+        // to restore.
+        if let Some(rect) = ctx.input(|input| input.viewport().inner_rect) {
+            let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+            if !maximized {
+                self.window_size = rect.size();
+            }
+        }
         self.sync_theme(ctx);
         self.close_request(ctx);
         if self.prompt.is_some() && self.prompted().is_none() {
@@ -2781,5 +2796,13 @@ impl eframe::App for Shell {
         self.dialogs(ctx, &tokens);
         self.palette(ctx, &tokens);
         self.sync_title(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let size = (self.window_size.x, self.window_size.y);
+        if self.prefs.window_size != Some(size) {
+            self.prefs.window_size = Some(size);
+            self.persist();
+        }
     }
 }

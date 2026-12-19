@@ -43,6 +43,9 @@ pub struct Preferences {
     /// Recently opened files, newest first.
     #[serde(default)]
     pub recent_files: Vec<String>,
+    /// Last window size in points, restored on the next run.
+    #[serde(default)]
+    pub window_size: Option<(f32, f32)>,
 }
 
 impl Default for Preferences {
@@ -54,6 +57,7 @@ impl Default for Preferences {
             lang: "en".to_owned(),
             sidebar_visible: true,
             recent_files: Vec::new(),
+            window_size: None,
         }
     }
 }
@@ -193,6 +197,7 @@ mod tests {
             lang: "zh-CN".to_owned(),
             sidebar_visible: false,
             recent_files: vec!["D:\\notes\\a.md".to_owned()],
+            window_size: Some((800.0, 600.0)),
         }
     }
 
