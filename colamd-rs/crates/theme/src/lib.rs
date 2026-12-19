@@ -442,6 +442,8 @@ pub struct Layout {
     pub sidebar_width: f32,
     pub sidebar_min_width: f32,
     pub sidebar_max_width: f32,
+    /// Width of the command palette.
+    pub palette_width: f32,
     pub menubar_height: f32,
     pub statusbar_height: f32,
     pub tab_height: f32,
@@ -456,6 +458,7 @@ impl Layout {
         sidebar_width: 250.0,
         sidebar_min_width: 180.0,
         sidebar_max_width: 480.0,
+        palette_width: 560.0,
         menubar_height: 30.0,
         statusbar_height: 28.0,
         tab_height: 30.0,

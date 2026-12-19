@@ -105,6 +105,81 @@ enum Decision {
     Cancel,
 }
 
+/// One entry of the command palette; the menus offer the same actions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Command {
+    New,
+    Open,
+    OpenFolder,
+    Save,
+    SaveAs,
+    ExportHtml,
+    Find,
+    Replace,
+    SourceMode,
+    ToggleSidebar,
+    Settings,
+    About,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    Fullscreen,
+    LightTheme,
+    DarkTheme,
+    CloseTab,
+}
+
+impl Command {
+    /// Every command, in palette order.
+    const ALL: [Command; 19] = [
+        Command::New,
+        Command::Open,
+        Command::OpenFolder,
+        Command::Save,
+        Command::SaveAs,
+        Command::ExportHtml,
+        Command::Find,
+        Command::Replace,
+        Command::SourceMode,
+        Command::ToggleSidebar,
+        Command::Settings,
+        Command::About,
+        Command::ZoomIn,
+        Command::ZoomOut,
+        Command::ZoomReset,
+        Command::Fullscreen,
+        Command::LightTheme,
+        Command::DarkTheme,
+        Command::CloseTab,
+    ];
+
+    /// What the palette lists it as.
+    fn label(self, lang: Lang) -> &'static str {
+        let s = strings(lang);
+        match self {
+            Command::New => s.item_new_file,
+            Command::Open => s.item_open,
+            Command::OpenFolder => s.item_open_folder,
+            Command::Save => s.item_save,
+            Command::SaveAs => s.item_save_as,
+            Command::ExportHtml => s.item_export_html,
+            Command::Find => s.item_find,
+            Command::Replace => s.item_replace,
+            Command::SourceMode => s.item_source_mode,
+            Command::ToggleSidebar => s.item_toggle_sidebar,
+            Command::Settings => s.settings,
+            Command::About => s.item_about,
+            Command::ZoomIn => s.item_zoom_in,
+            Command::ZoomOut => s.item_zoom_out,
+            Command::ZoomReset => s.item_zoom_reset,
+            Command::Fullscreen => s.item_fullscreen,
+            Command::LightTheme => s.light,
+            Command::DarkTheme => s.dark,
+            Command::CloseTab => s.item_close_tab,
+        }
+    }
+}
+
 /// The find bar and what it found.
 #[derive(Default)]
 struct Find {
@@ -116,6 +191,17 @@ struct Find {
     replacing: bool,
     /// Index of the match shown as current.
     current: usize,
+    /// Asks for the keyboard focus after opening.
+    focus: bool,
+}
+
+/// The command palette: every command, filtered by what was typed.
+#[derive(Default)]
+struct Palette {
+    open: bool,
+    query: String,
+    /// Index into the filtered list.
+    selected: usize,
     /// Asks for the keyboard focus after opening.
     focus: bool,
 }
@@ -162,6 +248,8 @@ struct Shell {
     images: editor::images::Images,
     /// The find bar.
     find: Find,
+    /// The command palette.
+    palette: Palette,
     /// Whether the page shows the Markdown source instead of the styled text.
     source: bool,
 }
@@ -198,6 +286,7 @@ impl Shell {
             titled: None,
             images: editor::images::Images::default(),
             find: Find::default(),
+            palette: Palette::default(),
             source: false,
         };
         shell.open_arguments();
@@ -600,6 +689,7 @@ impl Shell {
             find,
             source,
             replace,
+            palette,
         ) = ctx.input_mut(|input| {
             (
                 input.consume_key(cmd | Modifiers::SHIFT, Key::S),
@@ -616,6 +706,7 @@ impl Shell {
                 input.consume_key(cmd, Key::F),
                 input.consume_key(cmd, Key::Slash),
                 input.consume_key(cmd, Key::H),
+                input.consume_key(cmd | Modifiers::SHIFT, Key::P),
             )
         });
         if save_as {
@@ -660,9 +751,19 @@ impl Shell {
         if replace {
             self.open_replace();
         }
+        if palette {
+            self.open_palette();
+        }
         if ctx.input_mut(|input| input.consume_key(cmd, Key::Comma)) {
             self.settings = true;
         }
+    }
+
+    fn open_palette(&mut self) {
+        self.palette.open = true;
+        self.palette.focus = true;
+        self.palette.query.clear();
+        self.palette.selected = 0;
     }
 
     fn open_find(&mut self) {
@@ -822,6 +923,12 @@ impl Shell {
         let source = self.source;
         if check_item(ui, &tokens, source, s.item_source_mode) {
             self.source = !source;
+        }
+        if ui
+            .add(menu_item(s.command_palette, "Ctrl+Shift+P"))
+            .clicked()
+        {
+            self.open_palette();
         }
     }
 
@@ -1589,78 +1696,114 @@ impl Shell {
             self.settings = open && !close;
         }
     }
-}
+    // ── Command palette ───────────────────────────────────────────────
 
-impl eframe::App for Shell {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.sync_theme(ctx);
-        self.close_request(ctx);
-        if self.prompt.is_some() && self.prompted().is_none() {
-            self.resolve_prompt(ctx);
+    /// The command palette: a query field over the filtered commands.
+    fn palette(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        if !self.palette.open {
+            return;
         }
-        self.check_external_change(ctx);
-        self.shortcuts(ctx);
-        if self.focus && ctx.input(|input| input.focused) {
-            if let Some(tab) = self.active_tab() {
-                let id = editor::edit_id(tab.id);
-                ctx.memory_mut(|memory| memory.request_focus(id));
+        let s = strings(self.lang);
+        let (control, typography) = (&tokens.control, &tokens.typography);
+        let query = self.palette.query.to_lowercase();
+        let matches: Vec<Command> = Command::ALL
+            .into_iter()
+            .filter(|command| command.label(self.lang).to_lowercase().contains(&query))
+            .collect();
+        let last = matches.len().saturating_sub(1);
+        // The arrows move the selection before the list is drawn.
+        ctx.input_mut(|input| {
+            if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                self.palette.selected = (self.palette.selected + 1).min(last);
             }
-            self.focus = false;
+            if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                self.palette.selected = self.palette.selected.saturating_sub(1);
+            }
+        });
+        self.palette.selected = self.palette.selected.min(last);
+        let mut run = None;
+        let width = tokens.layout.palette_width;
+        egui::Area::new(egui::Id::new("command palette"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_TOP, egui::vec2(0.0, typography.h1 * 2.0))
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    ui.set_width(width);
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut self.palette.query)
+                            .id(egui::Id::new("palette query"))
+                            .hint_text(s.palette_hint)
+                            .desired_width(width),
+                    );
+                    if std::mem::take(&mut self.palette.focus) {
+                        field.request_focus();
+                    }
+                    if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                        run = matches.get(self.palette.selected).copied();
+                    }
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .max_height(control.menu_item_height * 8.0)
+                        .show(ui, |ui| {
+                            // Rows read as one list, not as spaced paragraphs.
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for (index, command) in matches.iter().enumerate() {
+                                let selected = index == self.palette.selected;
+                                if palette_row(ui, tokens, command.label(self.lang), selected)
+                                    .clicked()
+                                {
+                                    run = Some(*command);
+                                }
+                            }
+                        });
+                });
+            });
+        if ctx.input(|input| input.key_pressed(Key::Escape)) {
+            self.close_palette(ctx);
+            return;
         }
-
-        let tokens = self.tokens();
-        let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
-        let border = Stroke::new(control.border_width, style::color(colors.border));
-
-        egui::TopBottomPanel::top("menubar")
-            .exact_height(layout.menubar_height)
-            .frame(egui::Frame::none().fill(style::color(colors.surface)))
-            .show(ctx, |ui| {
-                bottom_rule(ui, border);
-                let rect = ui.max_rect();
-                let mut bar = ui.new_child(
-                    UiBuilder::new()
-                        .id_salt("menu items")
-                        .max_rect(Rect::from_min_max(
-                            egui::pos2(rect.left() + control.space_sm, rect.top()),
-                            rect.max,
-                        ))
-                        .layout(Layout::left_to_right(Align::Center)),
-                );
-                egui::menu::bar(&mut bar, |ui| self.menu_bar(ui));
-            });
-
-        egui::TopBottomPanel::top("tab row")
-            .exact_height(layout.tab_height)
-            .frame(egui::Frame::none().fill(style::color(colors.bg)))
-            .show(ctx, |ui| {
-                self.tab_row(ui, &tokens);
-                bottom_rule(ui, border);
-            });
-
-        egui::TopBottomPanel::bottom("footer")
-            .exact_height(layout.statusbar_height)
-            .frame(egui::Frame::none().fill(style::color(colors.surface)))
-            .show(ctx, |ui| {
-                top_rule(ui, border);
-                self.footer(ui, &tokens);
-            });
-
-        if self.sidebar_visible {
-            let panel = egui::SidePanel::left("sidebar")
-                .default_width(layout.sidebar_width)
-                .width_range(layout.sidebar_min_width..=layout.sidebar_max_width)
-                .frame(egui::Frame::none().fill(style::color(colors.surface)))
-                .show(ctx, |ui| self.sidebar(ui, &tokens));
-            self.sidebar_width = panel.response.rect.width();
+        if let Some(command) = run {
+            self.close_palette(ctx);
+            self.run_command(command, ctx);
         }
+    }
 
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(style::color(colors.bg)))
-            .show(ctx, |ui| self.content(ui, &tokens));
+    /// Closes the palette and gives the keyboard back to the editor.
+    fn close_palette(&mut self, ctx: &egui::Context) {
+        self.palette.open = false;
+        self.palette.focus = false;
+        if let Some(tab) = self.active_tab() {
+            ctx.memory_mut(|memory| memory.request_focus(editor::edit_id(tab.id)));
+        }
+    }
 
-        self.dialogs(ctx, &tokens);
-        self.sync_title(ctx);
+    /// Runs a palette command; the menus offer the same actions.
+    fn run_command(&mut self, command: Command, ctx: &egui::Context) {
+        match command {
+            Command::New => self.new_file(),
+            Command::Open => self.pick_file(),
+            Command::OpenFolder => self.pick_folder(),
+            Command::Save => self.save(),
+            Command::SaveAs => self.save_as_active(),
+            Command::ExportHtml => self.export_html(),
+            Command::Find => self.open_find(),
+            Command::Replace => self.open_replace(),
+            Command::SourceMode => self.source = !self.source,
+            Command::ToggleSidebar => self.set_sidebar(!self.sidebar_visible),
+            Command::Settings => self.settings = true,
+            Command::About => self.about = true,
+            Command::ZoomIn => self.zoom(1.0),
+            Command::ZoomOut => self.zoom(-1.0),
+            Command::ZoomReset => self.reset_zoom(),
+            Command::Fullscreen => toggle_fullscreen(ctx),
+            Command::LightTheme => self.set_dark(false),
+            Command::DarkTheme => self.set_dark(true),
+            Command::CloseTab => {
+                if let Some(index) = self.active {
+                    self.close_tab(index);
+                }
+            }
+        }
     }
 }
 
@@ -1669,6 +1812,35 @@ impl eframe::App for Shell {
 /// A flat menu entry with its shortcut right-aligned.
 fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> egui::Button<'a> {
     egui::Button::new(label).shortcut_text(shortcut)
+}
+
+/// A full-width row of the command palette.
+fn palette_row(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool) -> Response {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let size = egui::vec2(ui.available_width(), control.menu_item_height);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    if selected || response.hovered() {
+        let fill = if selected {
+            colors.accent_soft
+        } else {
+            colors.accent_soft_hover
+        };
+        ui.painter()
+            .rect_filled(rect, control.radius_small, style::color(fill));
+    }
+    let color = if selected {
+        colors.accent_text
+    } else {
+        colors.text
+    };
+    ui.painter().text(
+        rect.left_center() + egui::vec2(control.space_md, 0.0),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(typography.ui),
+        style::color(color),
+    );
+    response
 }
 
 /// A toggling menu entry: a plain check mark in the gutter when `checked`,
@@ -2147,4 +2319,78 @@ fn outline_row(ui: &mut Ui, heading: &Heading, tokens: &Tokens, active: bool) ->
         cell.add(egui::Label::new(label).truncate());
     }
     response
+}
+
+impl eframe::App for Shell {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.sync_theme(ctx);
+        self.close_request(ctx);
+        if self.prompt.is_some() && self.prompted().is_none() {
+            self.resolve_prompt(ctx);
+        }
+        self.check_external_change(ctx);
+        self.shortcuts(ctx);
+        if self.focus && ctx.input(|input| input.focused) {
+            if let Some(tab) = self.active_tab() {
+                let id = editor::edit_id(tab.id);
+                ctx.memory_mut(|memory| memory.request_focus(id));
+            }
+            self.focus = false;
+        }
+
+        let tokens = self.tokens();
+        let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
+        let border = Stroke::new(control.border_width, style::color(colors.border));
+
+        egui::TopBottomPanel::top("menubar")
+            .exact_height(layout.menubar_height)
+            .frame(egui::Frame::none().fill(style::color(colors.surface)))
+            .show(ctx, |ui| {
+                bottom_rule(ui, border);
+                let rect = ui.max_rect();
+                let mut bar = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt("menu items")
+                        .max_rect(Rect::from_min_max(
+                            egui::pos2(rect.left() + control.space_sm, rect.top()),
+                            rect.max,
+                        ))
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                egui::menu::bar(&mut bar, |ui| self.menu_bar(ui));
+            });
+
+        egui::TopBottomPanel::top("tab row")
+            .exact_height(layout.tab_height)
+            .frame(egui::Frame::none().fill(style::color(colors.bg)))
+            .show(ctx, |ui| {
+                self.tab_row(ui, &tokens);
+                bottom_rule(ui, border);
+            });
+
+        egui::TopBottomPanel::bottom("footer")
+            .exact_height(layout.statusbar_height)
+            .frame(egui::Frame::none().fill(style::color(colors.surface)))
+            .show(ctx, |ui| {
+                top_rule(ui, border);
+                self.footer(ui, &tokens);
+            });
+
+        if self.sidebar_visible {
+            let panel = egui::SidePanel::left("sidebar")
+                .default_width(layout.sidebar_width)
+                .width_range(layout.sidebar_min_width..=layout.sidebar_max_width)
+                .frame(egui::Frame::none().fill(style::color(colors.surface)))
+                .show(ctx, |ui| self.sidebar(ui, &tokens));
+            self.sidebar_width = panel.response.rect.width();
+        }
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(style::color(colors.bg)))
+            .show(ctx, |ui| self.content(ui, &tokens));
+
+        self.dialogs(ctx, &tokens);
+        self.palette(ctx, &tokens);
+        self.sync_title(ctx);
+    }
 }
