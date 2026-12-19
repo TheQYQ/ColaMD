@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use colamd_theme::Tokens;
-use eframe::egui::text::{LayoutJob, TextFormat};
+use eframe::egui::text::{LayoutJob, LayoutSection, TextFormat};
 use eframe::egui::{Color32, FontFamily, FontId, Stroke};
 
 use super::markdown::{Span, Style};
@@ -65,7 +65,58 @@ pub fn job_revealing(
         }
         job.append(piece, 0.0, format);
     }
+    shrink_blank_rows(&mut job, text, spans, tokens);
     job
+}
+
+/// A blank line is source structure, not content: its row shrinks to the
+/// spacing between blocks, so paragraphs read as spaced text instead of rows
+/// of nothing. Blank lines inside a code block are content and keep their
+/// height.
+fn shrink_blank_rows(job: &mut LayoutJob, text: &str, spans: &[Span], tokens: &Tokens) {
+    let bytes = text.as_bytes();
+    let mut sections = Vec::with_capacity(job.sections.len());
+    for section in job.sections.drain(..) {
+        let mut edges = vec![section.byte_range.start, section.byte_range.end];
+        for at in section.byte_range.clone() {
+            let blank = bytes[at] == b'\n' && (at == 0 || bytes[at - 1] == b'\n');
+            let code = spans
+                .iter()
+                .any(|span| span.style.code_block && span.range.contains(&at));
+            if blank && !code {
+                edges.push(at);
+                edges.push(at + 1);
+            }
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        for pair in edges.windows(2) {
+            let (start, end) = (pair[0], pair[1]);
+            if start == end {
+                continue;
+            }
+            let mut format = section.format.clone();
+            if bytes[start] == b'\n' && end == start + 1 {
+                // A heading gets more air above it than a paragraph.
+                let next = spans.iter().find(|span| span.range.contains(&(start + 1)));
+                let height = match next {
+                    Some(span) if span.style.heading.is_some() => tokens.control.space_xl,
+                    _ => tokens.control.space_lg,
+                };
+                format.line_height = Some(height);
+            }
+            sections.push(LayoutSection {
+                leading_space: if start == section.byte_range.start {
+                    section.leading_space
+                } else {
+                    0.0
+                },
+                byte_range: start..end,
+                format,
+            });
+        }
+    }
+    job.sections = sections;
 }
 
 /// A bullet list's `-` is drawn as a dot by the decorations: its glyphs
@@ -203,6 +254,69 @@ mod tests {
         let laid_out = job(text, &[span(0..text.len(), style)], &tokens(), 16.0, 300.0);
         assert_eq!(laid_out.sections.len(), 1);
         laid_out.sections[0].format.clone()
+    }
+
+    #[test]
+    fn blank_rows_shrink_but_code_keeps_theirs() {
+        let theme = tokens();
+        let laid_out = job("first\n\nsecond", &[], &theme, 16.0, 300.0);
+        // The second newline ends the blank row; the first ends the paragraph.
+        let blank = laid_out
+            .sections
+            .iter()
+            .find(|section| section.byte_range == (6..7))
+            .expect("the blank row's newline");
+        assert_eq!(blank.format.line_height, Some(theme.control.space_lg));
+        // A heading after the blank row gets more air.
+        let heading = job(
+            "first\n\n# head",
+            &[span(
+                7..13,
+                Style {
+                    heading: Some(1),
+                    ..Style::default()
+                },
+            )],
+            &theme,
+            16.0,
+            300.0,
+        );
+        let before = heading
+            .sections
+            .iter()
+            .find(|section| section.byte_range == (6..7))
+            .expect("the blank row before the heading");
+        assert_eq!(before.format.line_height, Some(theme.control.space_xl));
+        let body = laid_out
+            .sections
+            .iter()
+            .find(|section| section.byte_range.contains(&5))
+            .expect("the paragraph's newline");
+        assert_eq!(
+            body.format.line_height,
+            Some(theme.typography.body * theme.typography.line_height_body)
+        );
+
+        let text = "```\na\n\nb\n```";
+        let code = job(
+            text,
+            &[span(
+                0..text.len(),
+                Style {
+                    code_block: true,
+                    ..Style::default()
+                },
+            )],
+            &theme,
+            16.0,
+            300.0,
+        );
+        let inside = code
+            .sections
+            .iter()
+            .find(|section| section.byte_range.contains(&6))
+            .expect("the code block's blank row");
+        assert_ne!(inside.format.line_height, Some(theme.control.space_lg));
     }
 
     #[test]
