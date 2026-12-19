@@ -20,6 +20,8 @@ pub enum Kind {
     BlockQuote,
     ThematicBreak,
     TableHeader,
+    TableRule,
+    TableColumn,
     ListBullet,
 }
 
@@ -45,7 +47,95 @@ pub fn bands(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
             }
         }
     }
+    bands.extend(table(galley, spans, width));
     bands
+}
+
+/// A table's chrome: the rule under its header and the lines between its
+/// columns, which the layout has already aligned.
+fn table(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
+    // Rows in text order: their rect, whether they are header, and where
+    // their `|` sit.
+    let mut rows: Vec<(Rect, bool, Vec<f32>)> = Vec::new();
+    for span in spans {
+        if !(span.style.table_header || span.style.table_cell) {
+            continue;
+        }
+        let Some(rect) = span_rect(galley, span.range.clone(), width) else {
+            continue;
+        };
+        if span.style.marker && !span.style.table_cell && span.range.len() == 1 {
+            let x = pos_of(galley, span.range.start);
+            if let Some(row) = rows.last_mut() {
+                row.2.push(x);
+            }
+            continue;
+        }
+        match rows.last_mut() {
+            Some((row, header, _)) if (row.top() - rect.top()).abs() < 0.5 => {
+                row.max.y = row.max.y.max(rect.bottom());
+                *header |= span.style.table_header;
+            }
+            _ => rows.push((rect, span.style.table_header, Vec::new())),
+        }
+    }
+
+    // Rows of one table are contiguous; a blank line between them splits.
+    let mut bands = Vec::new();
+    let mut group: Vec<&(Rect, bool, Vec<f32>)> = Vec::new();
+    for row in &rows {
+        if let Some(last) = group.last()
+            && row.0.top() > last.0.bottom() + 0.5
+        {
+            table_chrome(&mut bands, &group);
+            group.clear();
+        }
+        group.push(row);
+    }
+    table_chrome(&mut bands, &group);
+    bands
+}
+
+/// One table's rule and column lines, from its rows.
+fn table_chrome(bands: &mut Vec<Band>, rows: &[&(Rect, bool, Vec<f32>)]) {
+    let Some(first) = rows.first() else {
+        return;
+    };
+    let top = first.0.top();
+    let bottom = rows.last().map_or(top, |row| row.0.bottom());
+    // The header closes with a rule under its delimiter row.
+    for (index, row) in rows.iter().enumerate() {
+        let next_is_header = rows.get(index + 1).is_some_and(|next| next.1);
+        if row.1 && !next_is_header {
+            bands.push(Band {
+                kind: Kind::TableRule,
+                rect: Rect::from_min_max(
+                    Pos2::new(0.0, row.0.top()),
+                    Pos2::new(row.0.right(), row.0.bottom()),
+                ),
+            });
+        }
+    }
+    // Column lines: the header's `|` between cells, not the outer ones.
+    let mut pipes = first.2.clone();
+    pipes.pop();
+    pipes.dedup_by(|a, b| (*a - *b).abs() < 2.0);
+    for x in pipes {
+        bands.push(Band {
+            kind: Kind::TableColumn,
+            rect: Rect::from_min_max(Pos2::new(x, top), Pos2::new(x, bottom)),
+        });
+    }
+}
+
+/// The x where `at` starts, in galley space.
+fn pos_of(galley: &Galley, at: usize) -> f32 {
+    let Some(text) = galley.text().get(..at) else {
+        return 0.0;
+    };
+    galley
+        .pos_from_ccursor(CCursor::new(text.chars().count()))
+        .left()
 }
 
 /// The dot of a bullet list marker, at the start of its text. Ordered list
@@ -97,6 +187,23 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens) {
             }
             Kind::TableHeader => {
                 painter.rect_filled(rect, Rounding::ZERO, style::color(colors.table_header));
+            }
+            Kind::TableRule => {
+                painter.hline(
+                    rect.x_range(),
+                    rect.bottom(),
+                    Stroke::new(
+                        tokens.control.border_width,
+                        style::color(colors.border_strong),
+                    ),
+                );
+            }
+            Kind::TableColumn => {
+                painter.vline(
+                    rect.left(),
+                    rect.y_range(),
+                    Stroke::new(tokens.control.border_width, style::color(colors.border)),
+                );
             }
             Kind::ListBullet => {
                 // The layout reserves `space_lg` for the marker's room; the
@@ -273,7 +380,11 @@ mod tests {
         };
         let bands = bands(&galley(text), &[span, header], WIDTH);
         let kinds: Vec<Kind> = bands.iter().map(|band| band.kind).collect();
-        assert_eq!(kinds, [Kind::ThematicBreak, Kind::TableHeader]);
+        // The header's row also closes with a rule.
+        assert_eq!(
+            kinds,
+            [Kind::ThematicBreak, Kind::TableHeader, Kind::TableRule]
+        );
     }
 
     #[test]
