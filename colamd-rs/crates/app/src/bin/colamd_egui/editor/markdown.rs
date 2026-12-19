@@ -32,7 +32,8 @@ pub struct Style {
     pub list_marker: bool,
     /// A thematic break line (`---`, `***`, `___`).
     pub thematic_break: bool,
-    /// A GFM table's header row; the delimiter row is not included.
+    /// A GFM table's header row. The delimiter row is a marker that carries it
+    /// too, so the header's band covers the hidden row.
     pub table_header: bool,
     /// A Markdown delimiter that is not content, like `#`, `**`, a backtick.
     pub marker: bool,
@@ -82,6 +83,15 @@ pub fn spans(text: &str) -> Vec<Span> {
                 if block {
                     // Block ranges end after the line break that closes them.
                     push_trimmed(text, &mut raw, whole.clone(), frame.open.style());
+                }
+                // The delimiter row has no events of its own: hide it and let
+                // the header's band cover it.
+                if matches!(end, TagEnd::TableHead)
+                    && let Some(range) = delimiter_row(text, whole.end)
+                {
+                    let mut style = frame.open.style();
+                    style.marker = true;
+                    raw.push((range, style));
                 }
                 if frame.open.marks_delimiters() {
                     push_markers(text, &mut raw, &frame, &whole, &frames);
@@ -392,6 +402,26 @@ fn list_marker(text: &str, start: usize) -> Option<Range<usize>> {
         at += 1;
     }
     Some(start..at)
+}
+
+/// The GFM delimiter row that follows a table's header row, if `start` is at one.
+fn delimiter_row(text: &str, start: usize) -> Option<Range<usize>> {
+    let line = text.get(start..)?.split_inclusive('\n').next()?;
+    let body = line.trim_end_matches(['\r', '\n']);
+    let cells = body.trim();
+    let cells = cells.strip_prefix('|').unwrap_or(cells);
+    let cells = cells.strip_suffix('|').unwrap_or(cells);
+    let mut count = 0;
+    for cell in cells.split('|') {
+        let cell = cell.trim();
+        let cell = cell.strip_prefix(':').unwrap_or(cell);
+        let cell = cell.strip_suffix(':').unwrap_or(cell);
+        if cell.is_empty() || !cell.bytes().all(|byte| byte == b'-') {
+            return None;
+        }
+        count += 1;
+    }
+    (count > 0).then(|| start..start + body.len())
 }
 
 /// Splits the raw ranges at every boundary, ORs the styles covering each
@@ -836,7 +866,13 @@ mod tests {
     fn table_header_covers_the_header_row_only() {
         assert_spans(
             "| a | b |\n|---|---|\n| 1 | 2 |\n",
-            &[styled(0..9, |style| style.table_header = true)],
+            &[
+                styled(0..9, |style| style.table_header = true),
+                styled(10..19, |style| {
+                    style.table_header = true;
+                    style.marker = true;
+                }),
+            ],
         );
     }
 }
