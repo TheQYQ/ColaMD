@@ -1524,29 +1524,26 @@ impl Shell {
 
     // ── Row under the menu bar ────────────────────────────────────────
 
-    /// The row under the menu bar: open documents, with new-tab pinned right.
+    /// The strip above the document pane: open documents, then the new-tab
+    /// button, so a lone document does not strand it at the far right edge.
     fn tab_row(&mut self, ui: &mut Ui, tokens: &Tokens) {
         let s = strings(self.lang);
         let control = &tokens.control;
         let row = ui.max_rect();
 
-        // The "+" is pinned to the right edge; only the tabs scroll.
-        let plus = control.hit_min;
         let mut strip = ui.new_child(
             UiBuilder::new()
                 .id_salt("documents")
                 .max_rect(Rect::from_min_max(
                     egui::pos2(row.left() + control.space_md, row.top()),
-                    egui::pos2(
-                        row.right() - control.space_sm - plus - control.space_xs,
-                        row.bottom(),
-                    ),
+                    egui::pos2(row.right() - control.space_md, row.bottom()),
                 ))
                 .layout(Layout::left_to_right(Align::Center)),
         );
         strip.spacing_mut().item_spacing.x = control.space_xs;
         let (active, tabs) = (self.active, self.tabs.as_slice());
-        let (mut activated, mut closing): (Option<usize>, Option<usize>) = (None, None);
+        let (mut activated, mut closing, mut new): (Option<usize>, Option<usize>, bool) =
+            (None, None, false);
         ScrollArea::horizontal()
             .auto_shrink([false; 2])
             .show(&mut strip, |ui| {
@@ -1574,20 +1571,11 @@ impl Shell {
                             tab_chip.response.scroll_to_me(Some(Align::Center));
                         }
                     }
+                    new = icon_button(ui, tokens, plus_icon)
+                        .on_hover_text(s.item_new_file)
+                        .clicked();
                 });
             });
-        let mut corner = ui.new_child(
-            UiBuilder::new()
-                .id_salt("new tab")
-                .max_rect(Rect::from_min_max(
-                    egui::pos2(row.right() - control.space_sm - plus, row.top()),
-                    egui::pos2(row.right() - control.space_sm, row.bottom()),
-                ))
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        let new = icon_button(&mut corner, tokens, plus_icon)
-            .on_hover_text(s.item_new_file)
-            .clicked();
         if let Some(index) = closing {
             self.close_tab(index);
         }
@@ -4181,13 +4169,6 @@ impl eframe::App for Shell {
                 egui::menu::bar(&mut bar, |ui| self.menu_bar(ui));
             });
 
-        egui::TopBottomPanel::top("tab row")
-            .exact_height(layout.tab_height)
-            .frame(egui::Frame::none().fill(style::color(colors.surface)))
-            .show(ctx, |ui| {
-                self.tab_row(ui, &tokens);
-            });
-
         egui::TopBottomPanel::bottom("footer")
             .exact_height(layout.statusbar_height)
             .frame(egui::Frame::none().fill(style::color(colors.surface)))
@@ -4203,6 +4184,13 @@ impl eframe::App for Shell {
                 .show(ctx, |ui| self.sidebar(ui, &tokens));
             self.sidebar_width = panel.response.rect.width();
         }
+
+        egui::TopBottomPanel::top("tab row")
+            .exact_height(layout.tab_height)
+            .frame(egui::Frame::none().fill(style::color(colors.surface)))
+            .show(ctx, |ui| {
+                self.tab_row(ui, &tokens);
+            });
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(style::color(colors.surface)))
