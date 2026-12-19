@@ -142,26 +142,38 @@ pub fn link(text: &str, selection: Range<usize>) -> Outcome {
 pub fn indent(text: &str, selection: Range<usize>, width: usize) -> Outcome {
     let selection = clamped(text, selection);
     let (first, last) = touched(text, &selection);
-    edit_lines(text, first, last, |line| {
-        if line.is_empty() {
+    // A single empty line (the caret's) still takes the indent: that is how a
+    // new list level is started. Empty lines inside a range stay empty.
+    let single = first == last;
+    let mut out = edit_lines(text, first, last, |line| {
+        if line.is_empty() && !single {
             line.to_string()
         } else {
             format!("{}{line}", " ".repeat(width))
         }
-    })
+    });
+    // A caret stays a caret, past the added spaces, so typing follows them.
+    if selection.is_empty() {
+        out.selection = out.selection.end..out.selection.end;
+    }
+    out
 }
 
 /// Removes up to `width` leading spaces, or one tab, from the touched lines.
 pub fn outdent(text: &str, selection: Range<usize>, width: usize) -> Outcome {
     let selection = clamped(text, selection);
     let (first, last) = touched(text, &selection);
-    edit_lines(text, first, last, |line| {
+    let mut out = edit_lines(text, first, last, |line| {
         if let Some(rest) = line.strip_prefix('\t') {
             return rest.to_string();
         }
         let spaces = line.len() - line.trim_start_matches(' ').len();
         line[spaces.min(width)..].to_string()
-    })
+    });
+    if selection.is_empty() {
+        out.selection = out.selection.end..out.selection.end;
+    }
+    out
 }
 
 /// Inserts a 3-column GFM table skeleton at the caret, on its own lines, and
@@ -786,6 +798,13 @@ mod tests {
     fn indent_skips_empty_lines() {
         let out = indent("a\n\nb", 0..4, 2);
         assert_eq!(out.text, "  a\n\n  b");
+    }
+
+    #[test]
+    fn indent_on_an_empty_line_inserts_spaces() {
+        let out = indent("", 0..0, 2);
+        assert_eq!(out.text, "  ");
+        assert_eq!(out.selection, 2..2);
     }
 
     #[test]
