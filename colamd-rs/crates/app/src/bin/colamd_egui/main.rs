@@ -997,7 +997,8 @@ impl Shell {
             + gap
             + typography.ui * typography.line_height_ui
             + gap
-            + tokens.control.button_height;
+            + tokens.control.button_height * 2.0
+            + tokens.control.space_sm;
         let band = Rect::from_min_size(
             egui::pos2(left, ui.min_rect().top() + (available.y - height) / 2.0),
             egui::vec2(width, height),
@@ -1016,12 +1017,11 @@ impl Shell {
             RichText::new(s.empty_state_title).color(style::color(colors.text_secondary)),
         ));
         page.add_space(gap);
-        let (mut new, mut open) = (false, false);
-        page.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = tokens.control.space_md;
-            new = style::primary_button(ui, tokens, s.new_file).clicked();
-            open = ui.button(s.open_file).clicked();
-        });
+        // Stacked, not side by side: a horizontal layout fills the page's
+        // width and would sit on the left instead of under the title.
+        let new = style::primary_button(&mut page, tokens, s.new_file).clicked();
+        page.add_space(tokens.control.space_sm);
+        let open = page.button(s.open_file).clicked();
         if new {
             self.new_file();
         }
@@ -1522,11 +1522,10 @@ fn tree_row(ui: &mut Ui, entry: &TreeEntry, selected: bool, tokens: &Tokens) -> 
             egui::pos2(rect.right() - control.space_xs, rect.bottom()),
         );
         if selected {
-            painter.rect(
+            painter.rect_filled(
                 highlight,
                 control.radius_small,
                 style::color(colors.accent_soft),
-                Stroke::new(control.border_width, style::color(colors.accent)),
             );
         } else if response.hovered() {
             painter.rect_filled(
