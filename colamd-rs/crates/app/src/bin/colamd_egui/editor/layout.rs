@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use colamd_theme::Tokens;
 use eframe::egui::text::{LayoutJob, LayoutSection, TextFormat};
-use eframe::egui::{Color32, FontFamily, FontId, Stroke, Vec2};
+use eframe::egui::{Align, Color32, FontFamily, FontId, Stroke, Vec2};
 
 use super::markdown::{CodeToken, Span, Style};
 use crate::fonts::BOLD;
@@ -254,11 +254,28 @@ pub fn align_tables(
             starts.push(natural.max(floor) + pad);
             widths.push(widest);
         }
+        // GFM alignment markers: `:---` left, `---:` right, `:---:` center.
+        let aligns = delimiter_lines
+            .iter()
+            .find(|line| **line == row_lines[table[0]] + 1)
+            .map_or_else(Vec::new, |line| {
+                column_alignments(line_text(&job.text, *line))
+            });
         let mut pushed = vec![0.0_f32; table.len()];
         for column in 0..columns {
             for (position, &index) in table.iter().enumerate() {
-                if let Some((start, _)) = rows[index].get(column) {
-                    pads[index][column] = (starts[column] - (start + pushed[position])).max(0.0);
+                if let Some((start, width)) = rows[index].get(column) {
+                    let pad = match aligns.get(column) {
+                        Some(Align::Max) => {
+                            starts[column] + widths[column] - (start + width + pushed[position])
+                        }
+                        Some(Align::Center) => {
+                            starts[column] + widths[column] / 2.0
+                                - (start + width / 2.0 + pushed[position])
+                        }
+                        _ => starts[column] - (start + pushed[position]),
+                    };
+                    pads[index][column] = pad.max(0.0);
                     pushed[position] += pads[index][column];
                 }
             }
@@ -273,6 +290,27 @@ pub fn align_tables(
             next += 1;
         }
     }
+}
+
+/// The alignment of each column of a table, from its delimiter row.
+fn column_alignments(line: &str) -> Vec<Align> {
+    line.trim()
+        .trim_matches('|')
+        .split('|')
+        .map(|cell| {
+            let cell = cell.trim();
+            match (cell.starts_with(':'), cell.ends_with(':')) {
+                (true, true) => Align::Center,
+                (false, true) => Align::Max,
+                _ => Align::Min,
+            }
+        })
+        .collect()
+}
+
+/// The `line`th line of `text`, counting from 0, without its line break.
+fn line_text(text: &str, line: usize) -> &str {
+    text.split('\n').nth(line).unwrap_or_default()
 }
 
 /// A bullet list's `-` is drawn as a dot by the decorations: its glyphs
@@ -575,6 +613,14 @@ mod tests {
         let mut laid_out = job(text, &spans, &theme, 16.0, 400.0);
         align_tables(&mut laid_out, &spans, &theme, &measured);
 
+        let xs = cell_xs(&laid_out, &spans);
+        assert_eq!(xs.len(), 4, "two cells on each of two rows");
+        assert_eq!(xs[0], xs[2], "column 0 starts at one x");
+        assert_eq!(xs[1], xs[3], "column 1 starts at one x");
+    }
+
+    /// The x where each table cell starts, in text order, as drawn.
+    fn cell_xs(laid_out: &LayoutJob, spans: &[Span]) -> Vec<f32> {
         // A cell starts at the first span of a run of contiguous cell spans.
         let mut cells = Vec::new();
         let mut end = 0;
@@ -584,7 +630,6 @@ mod tests {
             }
             end = span.range.end;
         }
-        // Where those starts land, measured from the sections as drawn.
         let mut xs = Vec::new();
         let mut x = 0.0;
         for section in &laid_out.sections {
@@ -599,9 +644,7 @@ mod tests {
                 x += measured(piece, &section.format);
             }
         }
-        assert_eq!(xs.len(), 4, "two cells on each of two rows");
-        assert_eq!(xs[0], xs[2], "column 0 starts at one x");
-        assert_eq!(xs[1], xs[3], "column 1 starts at one x");
+        xs
     }
 
     #[test]
@@ -613,33 +656,30 @@ mod tests {
         let mut laid_out = job(text, &spans, &theme, 16.0, 600.0);
         align_tables(&mut laid_out, &spans, &theme, &measured);
 
-        let mut cells = Vec::new();
-        let mut end = 0;
-        for span in spans.iter().filter(|span| span.style.table_cell) {
-            if cells.is_empty() || span.range.start > end {
-                cells.push(span.range.start);
-            }
-            end = span.range.end;
-        }
-        let mut xs = Vec::new();
-        let mut x = 0.0;
-        for section in &laid_out.sections {
-            let piece = &laid_out.text[section.byte_range.clone()];
-            x += section.leading_space;
-            if cells.contains(&section.byte_range.start) {
-                xs.push(x);
-            }
-            if piece.contains('\n') {
-                x = 0.0;
-            } else {
-                x += measured(piece, &section.format);
-            }
-        }
+        let xs = cell_xs(&laid_out, &spans);
         assert_eq!(xs.len(), 8, "two cells on each of four rows");
         // The second table's column 1 follows its own short column 0 instead
         // of the first table's wide one.
         assert!(xs[5] < xs[1], "{} < {}", xs[5], xs[1]);
         assert!(xs[7] < xs[3], "{} < {}", xs[7], xs[3]);
+    }
+
+    #[test]
+    fn aligned_columns_follow_their_markers() {
+        let theme = tokens();
+        let text = "| left | right | center |\n| --- | ---: | :---: |\n| a | b | c |\n";
+        let spans = markdown::spans(text);
+        let mut laid_out = job(text, &spans, &theme, 16.0, 600.0);
+        align_tables(&mut laid_out, &spans, &theme, &measured);
+
+        // Header cells first, then the body's: ` b ` and ` c `.
+        let xs = cell_xs(&laid_out, &spans);
+        assert_eq!(xs.len(), 6);
+        // Left: the body starts where the header does. Right and center: the
+        // narrower body cell moves in, which a left-aligned column never does.
+        assert_eq!(xs[3], xs[0]);
+        assert!(xs[4] > xs[1], "{} > {}", xs[4], xs[1]);
+        assert!(xs[5] > xs[2], "{} > {}", xs[5], xs[2]);
     }
 
     /// A stand-in for the fonts: every character is 8px, a hidden marker 1px.
