@@ -1034,13 +1034,30 @@ impl Shell {
             hint(ui, tokens, strings(self.lang).outline_empty);
             return;
         }
+        // The section the caret is in: its heading is the last one above it.
+        let line = self.active_tab().map_or(0, |tab| {
+            TextEditState::load(ui.ctx(), editor::edit_id(tab.id))
+                .and_then(|state| state.cursor.char_range())
+                .map_or(0, |range| {
+                    tab.text
+                        .chars()
+                        .take(range.primary.index)
+                        .filter(|char| *char == '\n')
+                        .count()
+                })
+        });
+        let current = headings
+            .iter()
+            .rfind(|heading| heading.line <= line)
+            .map(|heading| heading.line);
         let mut jump: Option<editor::Jump> = None;
         ScrollArea::vertical()
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 for heading in headings {
-                    if outline_row(ui, heading, tokens).clicked() {
+                    let active = Some(heading.line) == current;
+                    if outline_row(ui, heading, tokens, active).clicked() {
                         jump = Some(editor::Jump::Line(heading.line));
                     }
                 }
@@ -1858,7 +1875,7 @@ fn tree_row(ui: &mut Ui, entry: &TreeEntry, selected: bool, tokens: &Tokens) -> 
 }
 
 /// One outline row: a dot and the heading, indented by its level.
-fn outline_row(ui: &mut Ui, heading: &Heading, tokens: &Tokens) -> Response {
+fn outline_row(ui: &mut Ui, heading: &Heading, tokens: &Tokens, active: bool) -> Response {
     let (control, colors) = (&tokens.control, &tokens.colors);
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), control.hit_min),
@@ -1866,7 +1883,7 @@ fn outline_row(ui: &mut Ui, heading: &Heading, tokens: &Tokens) -> Response {
     );
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        if response.hovered() {
+        if active || response.hovered() {
             let highlight = Rect::from_min_max(
                 egui::pos2(rect.left() + control.space_xs, rect.top()),
                 egui::pos2(rect.right() - control.space_xs, rect.bottom()),
@@ -1874,7 +1891,11 @@ fn outline_row(ui: &mut Ui, heading: &Heading, tokens: &Tokens) -> Response {
             painter.rect_filled(
                 highlight,
                 control.radius_small,
-                style::color(colors.surface_alt),
+                style::color(if active {
+                    colors.accent_soft
+                } else {
+                    colors.surface_alt
+                }),
             );
         }
         let indent = usize::from(heading.level.saturating_sub(1)) as f32;
@@ -1885,7 +1906,9 @@ fn outline_row(ui: &mut Ui, heading: &Heading, tokens: &Tokens) -> Response {
         painter.circle_filled(
             dot,
             control.border_width,
-            style::color(if heading.level == 1 {
+            style::color(if active {
+                colors.accent
+            } else if heading.level == 1 {
                 colors.text_secondary
             } else {
                 colors.text_tertiary
@@ -1901,7 +1924,9 @@ fn outline_row(ui: &mut Ui, heading: &Heading, tokens: &Tokens) -> Response {
                 .max_rect(text)
                 .layout(Layout::left_to_right(Align::Center)),
         );
-        let label = if heading.level == 1 {
+        let label = if active {
+            RichText::new(heading.title.as_str()).color(style::color(colors.accent_text))
+        } else if heading.level == 1 {
             RichText::new(heading.title.as_str())
         } else {
             RichText::new(heading.title.as_str()).color(style::color(colors.text_secondary))
