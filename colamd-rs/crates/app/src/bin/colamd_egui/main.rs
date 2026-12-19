@@ -3950,7 +3950,7 @@ fn chevron_pointing(painter: &Painter, center: Pos2, up: bool, stroke: Stroke) {
 
 /// The find bar's close button: a cross.
 fn close_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
-    let d = egui::vec2(3.5, 3.5);
+    let d = egui::vec2(4.0, 4.0);
     painter.line_segment([center - d, center + d], stroke);
     painter.line_segment(
         [
@@ -3968,6 +3968,9 @@ fn window_buttons(ui: &mut Ui, tokens: &Tokens, maximized: bool) {
     let colors = &tokens.colors;
     let width = tokens.layout.window_button_width;
     let height = ui.available_height();
+    // The marks carry the ink of the interface's own letters. A hairline is
+    // mostly antialiasing and reads as a scratch, not as a mark.
+    let ink = Stroke::new(control.glyph_weight, style::color(colors.text));
 
     // The row runs right to left, so the close button is allocated first.
     let (rect, close) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
@@ -3980,11 +3983,11 @@ fn window_buttons(ui: &mut Ui, tokens: &Tokens, maximized: bool) {
         ui.painter(),
         rect.center(),
         Stroke::new(
-            control.border_width,
+            control.glyph_weight,
             style::color(if over_close {
                 colors.on_accent
             } else {
-                colors.text_secondary
+                colors.text
             }),
         ),
     );
@@ -3993,15 +3996,20 @@ fn window_buttons(ui: &mut Ui, tokens: &Tokens, maximized: bool) {
     }
 
     let (rect, toggle) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
-    if toggle.hovered() {
+    let over_toggle = toggle.hovered();
+    if over_toggle {
         ui.painter()
             .rect_filled(rect, Rounding::ZERO, style::color(colors.surface_alt));
     }
-    let stroke = Stroke::new(control.border_width, style::color(colors.text_secondary));
-    if maximized {
-        restore_icon(ui.painter(), rect.center(), stroke);
+    let surface = if over_toggle {
+        colors.surface_alt
     } else {
-        maximize_icon(ui.painter(), rect.center(), stroke);
+        colors.surface
+    };
+    if maximized {
+        restore_icon(ui.painter(), rect.center(), ink, style::color(surface));
+    } else {
+        maximize_icon(ui.painter(), rect.center(), ink);
     }
     if toggle.clicked() {
         ui.ctx()
@@ -4013,11 +4021,7 @@ fn window_buttons(ui: &mut Ui, tokens: &Tokens, maximized: bool) {
         ui.painter()
             .rect_filled(rect, Rounding::ZERO, style::color(colors.surface_alt));
     }
-    minimize_icon(
-        ui.painter(),
-        rect.center(),
-        Stroke::new(control.border_width, style::color(colors.text_secondary)),
-    );
+    minimize_icon(ui.painter(), rect.center(), ink);
     if minimize.clicked() {
         ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
     }
@@ -4025,33 +4029,34 @@ fn window_buttons(ui: &mut Ui, tokens: &Tokens, maximized: bool) {
 
 /// The line of the minimize button.
 fn minimize_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
-    let across = egui::vec2(4.5, 0.0);
+    let across = egui::vec2(5.0, 0.0);
     painter.line_segment([center - across, center + across], stroke);
 }
 
 /// The square of the maximize button.
 fn maximize_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
-    let d = egui::vec2(4.5, 4.5);
+    let d = egui::vec2(5.0, 5.0);
     painter.rect_stroke(
         Rect::from_center_size(center, d * 2.0),
-        Rounding::ZERO,
+        Rounding::same(1.5),
         stroke,
     );
 }
 
-/// Two squares: the window fills the screen and can be put back.
-fn restore_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
-    let d = egui::vec2(4.0, 4.0);
+/// Two squares: the window fills the screen and can be put back. The one in
+/// front is filled with the button's own surface, so the pair reads as two
+/// squares rather than one tangled outline.
+fn restore_icon(painter: &Painter, center: Pos2, stroke: Stroke, fill: Color32) {
+    let d = egui::vec2(4.5, 4.5);
+    let off = egui::vec2(2.0, -2.0);
     painter.rect_stroke(
-        Rect::from_center_size(center + egui::vec2(1.5, -1.5), d * 2.0),
-        Rounding::ZERO,
+        Rect::from_center_size(center + off, d * 2.0),
+        Rounding::same(1.5),
         stroke,
     );
-    painter.rect_stroke(
-        Rect::from_center_size(center + egui::vec2(-1.5, 1.5), d * 2.0),
-        Rounding::ZERO,
-        stroke,
-    );
+    let front = Rect::from_center_size(center - off, d * 2.0);
+    painter.rect_filled(front, Rounding::same(1.5), fill);
+    painter.rect_stroke(front, Rounding::same(1.5), stroke);
 }
 
 /// The sidebar, with its divider.
