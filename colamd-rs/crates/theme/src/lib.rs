@@ -233,11 +233,19 @@ pub struct Colors {
     pub surface_alt: Rgba8,
     /// Menus, popovers and dialogs.
     pub overlay: Rgba8,
+    /// The desk the document page floats on: one step below `surface`, so
+    /// the page reads as a sheet rather than as more chrome.
+    pub canvas: Rgba8,
     /// The dimmer laid over the editor behind a modal dialog.
     pub scrim: Rgba8,
     pub border: Rgba8,
     /// Blockquote bar and heading rules.
     pub border_strong: Rgba8,
+    /// Hairline between the chrome and the canvas.
+    pub divider: Rgba8,
+    /// The ring around a focused field. Neutral, so the brand accent keeps
+    /// meaning "this is the app" and red keeps meaning "something is wrong".
+    pub focus_ring: Rgba8,
 
     pub text: Rgba8,
     /// Labels and secondary copy.
@@ -246,8 +254,9 @@ pub struct Colors {
     pub text_tertiary: Rgba8,
     pub text_disabled: Rgba8,
 
-    /// Accent for graphics: focus ring, toggles, active icons. Too low in
-    /// contrast to be text; links and accent labels use `accent_text`.
+    /// Accent for graphics: toggles, active icons, the filled primary
+    /// button's family. Too low in contrast to be text; links and accent
+    /// labels use `accent_text`.
     pub accent: Rgba8,
     pub accent_hover: Rgba8,
     pub accent_active: Rgba8,
@@ -288,26 +297,29 @@ impl Colors {
     pub const fn light() -> Self {
         Self {
             bg: Rgba8::hex(0xFFFEFB),
-            surface: Rgba8::hex(0xF6F4F0),
-            surface_alt: Rgba8::hex(0xECE9E3),
+            surface: Rgba8::hex(0xF5F3EE),
+            surface_alt: Rgba8::hex(0xE9E6DF),
             overlay: Rgba8::hex(0xFFFEFC),
+            canvas: Rgba8::hex(0xE7E4DD),
             scrim: Rgba8::hex_alpha(0x2A2018, 56),
             border: Rgba8::hex(0xE4E0D8),
             border_strong: Rgba8::hex(0xCFCAC1),
+            divider: Rgba8::hex(0xD2CEC5),
+            focus_ring: Rgba8::hex(0x6E6A63),
 
-            text: Rgba8::hex(0x23211E),           // 16.1 / 14.9 / 13.6
-            text_secondary: Rgba8::hex(0x5C5852), // 7.1 / 6.6 / 6.0
-            text_tertiary: Rgba8::hex(0x6C675F),  // 5.7 / 5.3 / 4.7
+            text: Rgba8::hex(0x23211E),           // 15.9 / 14.5 / 12.9
+            text_secondary: Rgba8::hex(0x5C5852), // 7.0 / 6.4 / 5.7
+            text_tertiary: Rgba8::hex(0x69645C),  // 5.8 / 5.3 / 4.7
             text_disabled: Rgba8::hex(0xA39D94),
 
             // The whole accent family stays on the cola-red hue (~3°).
-            accent: Rgba8::hex(0xCB3A32), // 5.1 / 4.7 / 4.2
+            accent: Rgba8::hex(0xCB3A32), // 5.0 / 4.5 / 4.0
             accent_hover: Rgba8::hex(0xD84A40),
             accent_active: Rgba8::hex(0xB9322B),
-            accent_text: Rgba8::hex(0xB3261E), // 6.6 / 6.1 / 5.5
+            accent_text: Rgba8::hex(0xB3261E), // 6.5 / 5.9 / 5.2
             accent_fill: Rgba8::hex(0xC5352D), // on_accent 5.4
-            accent_fill_hover: Rgba8::hex(0xB72B25), // on_accent 6.2
-            accent_fill_active: Rgba8::hex(0xA4231D), // on_accent 7.4
+            accent_fill_hover: Rgba8::hex(0xCE3B33), // on_accent 4.9
+            accent_fill_active: Rgba8::hex(0xB72B25), // on_accent 6.2
             accent_soft: Rgba8::hex(0xFBEAE7), // accent_text 5.6
             accent_soft_hover: Rgba8::hex(0xF7DDD8),
             on_accent: Rgba8::hex(0xFFFFFF),
@@ -319,12 +331,12 @@ impl Colors {
             error: Rgba8::hex(0xC94141),        // on_accent 4.9
             error_text: Rgba8::hex(0xBE3838),   // 5.5
 
-            code_bg: Rgba8::hex(0xF7F5F1),
-            inline_code_bg: Rgba8::hex(0xEFECE6),
+            code_bg: Rgba8::hex(0xEFEBE3),
+            inline_code_bg: Rgba8::hex(0xE7E3DB),
             table_header: Rgba8::hex(0xF3F0EB),
             selection: Rgba8::hex_alpha(0xCB3A32, 51), // text 11.9
-            find_highlight: Rgba8::hex_alpha(0xFFC400, 128), // text 12.8
-            find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 160), // text 9.5
+            find_highlight: Rgba8::hex_alpha(0xFFC400, 128), // text 12.5
+            find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 160), // text 9.2
             shadow: Rgba8::hex_alpha(0x2A2018, 32),
             shadow_blur: 16.0,
             shadow_offset: 4.0,
@@ -334,24 +346,27 @@ impl Colors {
     /// Dark appearance.
     pub const fn dark() -> Self {
         Self {
-            bg: Rgba8::hex(0x1E1E1E),
-            surface: Rgba8::hex(0x161616),
-            surface_alt: Rgba8::hex(0x252525),
-            overlay: Rgba8::hex(0x242424),
+            bg: Rgba8::hex(0x1F1F1F),
+            surface: Rgba8::hex(0x151515),
+            surface_alt: Rgba8::hex(0x242424),
+            overlay: Rgba8::hex(0x262626),
+            canvas: Rgba8::hex(0x0A0A0A),
             scrim: Rgba8::hex_alpha(0x000000, 112),
-            border: Rgba8::hex(0x333333),
+            border: Rgba8::hex(0x3C3C3C),
             border_strong: Rgba8::hex(0x4A4A4A),
+            divider: Rgba8::hex(0x383838),
+            focus_ring: Rgba8::hex(0xA8A39C),
 
-            text: Rgba8::hex(0xE9E6E0),           // 13.4 / 14.5 / 12.3
-            text_secondary: Rgba8::hex(0xB8B2AA), // 7.9 / 8.6 / 7.3
-            text_tertiary: Rgba8::hex(0x938D85),  // 5.1 / 5.5 / 4.7
+            text: Rgba8::hex(0xE9E6E0),           // 13.2 / 14.7 / 12.5
+            text_secondary: Rgba8::hex(0xB8B2AA), // 7.8 / 8.7 / 7.4
+            text_tertiary: Rgba8::hex(0x9A948C),  // 5.5 / 6.1 / 5.2
             text_disabled: Rgba8::hex(0x5F5B56),
 
             accent: Rgba8::hex(0xD35149), // 4.0 / 4.4 / 3.7
             accent_hover: Rgba8::hex(0xE26056),
             accent_active: Rgba8::hex(0xBE453D),
-            accent_text: Rgba8::hex(0xF49A91), // 7.8 / 8.5 / 7.2
-            accent_fill: Rgba8::hex(0xC83C34), // on_accent 5.1
+            accent_text: Rgba8::hex(0xF49A91), // 7.8 / 8.6 / 7.3
+            accent_fill: Rgba8::hex(0xC94037), // on_accent 4.9
             accent_fill_hover: Rgba8::hex(0xD1453C), // on_accent 4.5
             accent_fill_active: Rgba8::hex(0xB93029), // on_accent 6.0
             accent_soft: Rgba8::hex(0x3A211F), // accent_text 7.0
@@ -359,18 +374,18 @@ impl Colors {
             on_accent: Rgba8::hex(0xFFFFFF),
 
             success: Rgba8::hex(0x1C8648),
-            success_text: Rgba8::hex(0x5FC585), // 7.8
+            success_text: Rgba8::hex(0x5FC585), // 7.7
             warning: Rgba8::hex(0xA06A00),
-            warning_text: Rgba8::hex(0xE3B04B), // 8.4
+            warning_text: Rgba8::hex(0xE3B04B), // 8.3
             error: Rgba8::hex(0xC94141),
-            error_text: Rgba8::hex(0xF2756F), // 6.0
+            error_text: Rgba8::hex(0xF2756F), // 5.9
 
-            code_bg: Rgba8::hex(0x191919),
+            code_bg: Rgba8::hex(0x161616),
             inline_code_bg: Rgba8::hex(0x2B2B2B),
-            table_header: Rgba8::hex(0x262626),
-            selection: Rgba8::hex_alpha(0xD35149, 90), // text 8.7
+            table_header: Rgba8::hex(0x2E2E2E),
+            selection: Rgba8::hex_alpha(0xD35149, 90), // text 8.6
             find_highlight: Rgba8::hex_alpha(0xFFC400, 82), // text 5.9
-            find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 96), // text 6.3
+            find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 96), // text 6.4
             shadow: Rgba8::hex_alpha(0x000000, 140),
             shadow_blur: 24.0,
             shadow_offset: 6.0,
@@ -414,9 +429,9 @@ impl Typography {
     pub const DEFAULT: Self = Self {
         body: 16.0,
         code: 14.0,
-        ui: 13.0,
-        caption: 12.0,
-        title: 15.0,
+        ui: 14.0,
+        caption: 13.0,
+        title: 16.0,
         h1: 32.0,
         h2: 24.0,
         h3: 20.0,
@@ -451,6 +466,10 @@ pub struct Layout {
     pub menubar_height: f32,
     pub statusbar_height: f32,
     pub tab_height: f32,
+    /// Width of one window control (minimize, maximize, close).
+    pub window_button_width: f32,
+    /// The invisible grip along the window edge that resizes the window.
+    pub resize_edge: f32,
     /// A tab stops growing at this width; its name is cut with an ellipsis.
     pub tab_max_width: f32,
 }
@@ -468,6 +487,8 @@ impl Layout {
         menubar_height: 36.0,
         statusbar_height: 32.0,
         tab_height: 44.0,
+        window_button_width: 46.0,
+        resize_edge: 5.0,
         tab_max_width: 240.0,
     };
 }
@@ -490,6 +511,10 @@ pub struct Control {
     pub border_width: f32,
     pub focus_ring_width: f32,
     pub caret_width: f32,
+    /// Stroke of a drawn glyph. Window controls use the heavier weight: at
+    /// `border_width` a small shape is mostly antialiasing and reads as a
+    /// scratch rather than as a mark.
+    pub glyph_weight: f32,
     pub space_xs: f32,
     pub space_sm: f32,
     pub space_md: f32,
@@ -510,6 +535,7 @@ impl Control {
         border_width: 1.0,
         focus_ring_width: 2.0,
         caret_width: 2.0,
+        glyph_weight: 1.5,
         space_xs: 4.0,
         space_sm: 8.0,
         space_md: 12.0,
@@ -616,9 +642,9 @@ mod token_tests {
     }
 
     /// Every background a piece of chrome text can sit on.
-    fn surfaces(tokens: &Tokens) -> [Rgba8; 4] {
+    fn surfaces(tokens: &Tokens) -> [Rgba8; 5] {
         let c = &tokens.colors;
-        [c.bg, c.surface, c.surface_alt, c.overlay]
+        [c.bg, c.surface, c.surface_alt, c.overlay, c.canvas]
     }
 
     fn hue(color: Rgba8) -> f32 {
@@ -731,8 +757,11 @@ mod token_tests {
                 c.surface,
                 c.surface_alt,
                 c.overlay,
+                c.canvas,
                 c.border,
                 c.border_strong,
+                c.divider,
+                c.focus_ring,
                 c.text,
                 c.text_secondary,
                 c.text_tertiary,
@@ -765,14 +794,16 @@ mod token_tests {
     }
 
     /// The previous UI kept a light title bar in dark mode. Every surface
-    /// belongs to its appearance, so nothing can stay light.
+    /// belongs to its appearance, so nothing can stay light. The bands need
+    /// room to step apart, so the lines sit below full white and above full
+    /// black; the guard is "no theme leakage", not "one flat tone".
     #[test]
     fn every_surface_follows_its_appearance() {
         for surface in surfaces(&Tokens::light()) {
-            assert!(surface.luminance() > 0.8, "{surface:?} is too dark");
+            assert!(surface.luminance() > 0.75, "{surface:?} is too dark");
         }
         for surface in surfaces(&Tokens::dark()) {
-            assert!(surface.luminance() < 0.02, "{surface:?} is not dark");
+            assert!(surface.luminance() < 0.03, "{surface:?} is not dark");
         }
     }
 

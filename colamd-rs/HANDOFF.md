@@ -8,19 +8,30 @@
 > `crates/app/src/bin/colamd_egui/`（`cargo run --bin colamd_egui [文件夹] [文件…]`）。设计 token 在
 > `crates/theme/src/lib.rs` 的 `Tokens`（亮暗两套，带对比度测试），字体全部内嵌在 `assets/fonts/`（OFL）。
 > 已完成：
-> - 外壳与布局：纸张桌面式界面（品牌菜单栏；文档标签栏只占内容窗格，新建标签按钮紧随标签，标签过长省略；
+> - 外壳与布局：纸张桌面式界面（菜单栏只留菜单，最小化/最大化/关闭自绘在菜单栏右端；
+>   文档标签栏只占内容窗格，新建标签按钮紧随标签，标签过长省略；
 >   侧栏内自绘文件/大纲页签；
 >   居中圆角纸页与轻阴影；安静的底栏）、文件树与大纲整行可点自绘、统一勾选式菜单，亮暗切换与随主题
 >   变色的系统标题栏、窗口大小与上次会话恢复、设置对话框（Ctrl+,）、快捷键速查表。
+>   外壳分三层：菜单栏/标签栏/侧栏/底栏同色，文档画布深一档作桌面，纸页最亮，层间 1px 分隔线；
+>   品牌红用在主动作与选中态，光标与输入框焦点环用中性色，错误红只留给错误。
+>   窗口去掉系统边框（`with_decorations(false)`）：自绘窗口按钮，菜单栏空白处拖动窗口、双击最大化、
+>   四边与四角拖动缩放（`ViewportCommand::StartDrag` / `BeginResize`），窗口边缘自绘 1px 描边。
+>   代价：没有系统阴影和圆角，也不能靠拖到屏幕边缘吸附。
 > - 文档：多标签（新建/打开/保存/另存为/关闭、未保存提示、最近文件、编码与换行符保真、LF/CRLF 切换）、
 >   文件树与大纲侧栏、版本历史、外部修改保护、崩溃恢复（未保存缓冲区每 5 秒写入 `recovery/`）、拖放打开。
+>   空状态不再画纸页（整页白纸是块空地），改为直接落在桌面上；大纲行距收紧、层级缩进加大；
+>   命令面板补上与其他浮层一致的标题行。
 > - 编辑器：Markdown 语义着色与定界符隐藏（光标行恢复原文）、标题/列表/引用/代码块/表格/图片/脚注/
 >   front matter 排版、语法着色与语言标签、任务列表复选框（可点击）、表格（列对齐、表头底色与列线、
 >   Tab 跳格、增删行列、列对齐）、行内与独占图片（`editor/images.rs` 缓存纹理）、空行间距压缩、
 >   专注模式与打字机模式、源码模式。
+>   表格：表头只是一条贴着头部文字的底色带（分隔行不属于表头），列线从头贯到尾，头身一套画法；
+>   单元格里的行内代码只留等宽字形、不铺底色（底色会盖过列线，整列会读成一摞灰块）；
+>   代码块的语言标签改成带底色的小胶囊，不再是贴边的一行灰字。
 > - 命令：编辑/段落/格式菜单与文本命令（`commands.rs`）、命令面板（Ctrl+Shift+P）、查找替换
 >   （Ctrl+F / Ctrl+H）、跨文件搜索（Ctrl+Shift+F）。浮层统一为遮罩、强调色标题条、细分隔线与
->   共享 `text_input`/主按钮：设置、关于、快捷键、版本、恢复与确认对话框，以及命令面板和查找条；
+>   共享 `text_input`/按钮三档（主动作实心强调色、次要动作浅底描边、关闭为无填充文字）：设置、关于、快捷键、版本、恢复与确认对话框，以及命令面板和查找条；
 >   窄窗口下快捷键表可滚动、查找条收窄，结果与空态齐备；点击跨文件搜索结果随开随关，查找跳转
 >   不再抢走查询框焦点。
 > - 排版：标题按等级拉开上方留白并收紧与下文的距离，连续空行合并为一个间距，松散列表项更紧，
@@ -159,7 +170,7 @@ colamd-rs/
 5. **GFM 往返一致性 85.7%，有 96 个失败**
    - 位置：`crates/markdown/src/lib.rs` 的 `serialize()`
    - 失败模式：setext 标题多行文本、转义字符丢失、缩进代码块边界
-   - 语料：`crates/markdown/tests/fixtures/gfm-spec-0.29-gfm.json`（原版副本在 `acrhive/packages/muya/test/spec/fixtures/`）
+   - 语料：`crates/markdown/tests/fixtures/gfm-spec-0.29-gfm.json`（原版副本在 `D:\code\VibeCoding_Self\tmp\acrhive\packages\muya\test\spec\fixtures\`）
 
 6. **设置面板的 font_size/line_height 未持久化**
    - 位置：`crates/app/src/main.rs`，设置只在内存中
@@ -185,16 +196,17 @@ colamd-rs/
 
 ## 七、原版参考（别删）
 
-> 2026-12-19 起原版 TypeScript 项目整体移入 `D:\code\VibeCoding_Self\ColaMD\acrhive\`（不会删除）。
+> 原版 TypeScript 项目 2026-12-19 起收进 `ColaMD\acrhive\`，2026-12-20 再归档到仓库外的
+> `D:\code\VibeCoding_Self\tmp\acrhive\`（不会删除，构建与测试都不依赖它）。
 > 主题 CSS 与 GFM 语料已复制进本工程，构建不再依赖原版目录。
 
 | 路径 | 用途 |
 |---|---|
 | `assets/themes/*.theme.css` | 65 个主题 CSS（build.rs 解析用；已从原版复制进来） |
 | `crates/markdown/tests/fixtures/gfm-spec-0.29-gfm.json` | GFM 一致性语料（已从原版复制进来） |
-| `acrhive/packages/muya/test/spec/expected-failures.json` | 原版 muya 的回归锁清单 |
-| `acrhive/packages/desktop/static/` | 图标、locale、preference.json |
-| `acrhive/packages/muya/src/` | 原版 muya 引擎源码（行为参照） |
+| `D:\code\VibeCoding_Self\tmp\acrhive\packages\muya\test\spec\expected-failures.json` | 原版 muya 的回归锁清单 |
+| `D:\code\VibeCoding_Self\tmp\acrhive\packages\desktop\static\` | 图标、locale、preference.json |
+| `D:\code\VibeCoding_Self\tmp\acrhive\packages\muya\src\` | 原版 muya 引擎源码（行为参照） |
 
 ---
 
