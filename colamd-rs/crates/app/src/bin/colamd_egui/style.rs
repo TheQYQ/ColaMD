@@ -16,7 +16,12 @@ pub fn color(c: Rgba8) -> Color32 {
 }
 
 /// A button in the accent fill: the one action a dialog or page is about.
-pub fn primary_button(ui: &mut Ui, tokens: &Tokens, text: impl Into<WidgetText>) -> Response {
+pub fn primary_button(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    text: impl Into<WidgetText>,
+    min_size: egui::Vec2,
+) -> Response {
     let c = &tokens.colors;
     // Swapped for this button only.
     let plain = ui.visuals().clone();
@@ -31,7 +36,7 @@ pub fn primary_button(ui: &mut Ui, tokens: &Tokens, text: impl Into<WidgetText>)
         state.bg_stroke = Stroke::NONE;
         state.fg_stroke = Stroke::new(1.0_f32, color(c.on_accent));
     }
-    let response = ui.add(egui::Button::new(text));
+    let response = ui.add(egui::Button::new(text).min_size(min_size));
     *ui.visuals_mut() = plain;
     response
 }

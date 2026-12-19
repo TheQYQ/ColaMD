@@ -32,8 +32,8 @@ use colamd_theme::Tokens;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::widgets::text_edit::TextEditState;
 use eframe::egui::{
-    self, Align, Align2, FontFamily, FontId, Key, Layout, Modifiers, Painter, Pos2, Rect, Response,
-    RichText, Rounding, ScrollArea, Sense, Stroke, TextStyle, Theme, Ui, UiBuilder,
+    self, Align, Align2, Color32, FontFamily, FontId, Key, Layout, Modifiers, Painter, Pos2, Rect,
+    Response, RichText, Rounding, ScrollArea, Sense, Stroke, TextStyle, Theme, Ui, UiBuilder,
     ViewportCommand,
 };
 use i18n::{Lang, strings};
@@ -1315,10 +1315,26 @@ impl Shell {
         ));
         page.add_space(gap);
         // Stacked, not side by side: a horizontal layout fills the page's
-        // width and would sit on the left instead of under the title.
-        let new = style::primary_button(&mut page, tokens, s.new_file).clicked();
+        // width and would sit on the left instead of under the title. Both
+        // buttons are as wide as the wider label, so they line up.
+        let font = FontId::new(typography.ui, FontFamily::Proportional);
+        let widest = [s.new_file, s.open_file]
+            .into_iter()
+            .map(|label| {
+                page.fonts(|fonts| {
+                    fonts
+                        .layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER)
+                        .size()
+                        .x
+                })
+            })
+            .fold(0.0_f32, f32::max);
+        let size = egui::vec2(widest + 2.0 * tokens.control.space_md, 0.0);
+        let new = style::primary_button(&mut page, tokens, s.new_file, size).clicked();
         page.add_space(tokens.control.space_sm);
-        let open = page.button(s.open_file).clicked();
+        let open = page
+            .add(egui::Button::new(s.open_file).min_size(size))
+            .clicked();
         if new {
             self.new_file();
         }
@@ -1352,6 +1368,22 @@ impl Shell {
             counts.add(count(&s.lines(tab.lines)));
             counts.add(count(&s.words(tab.words)));
             counts.add(count(tab.encoding_name()));
+            // Hovering the counts gives the rest of the numbers.
+            let chars = tab.text.chars().count();
+            let tight = tab.text.chars().filter(|c| !c.is_whitespace()).count();
+            let details = [
+                s.lines(tab.lines),
+                s.words(tab.words),
+                s.characters(chars),
+                s.characters_no_spaces(tight),
+            ]
+            .join("\n");
+            let response = counts.interact(
+                counts.min_rect(),
+                egui::Id::new("counts details"),
+                Sense::hover(),
+            );
+            response.on_hover_text(details);
         }
         let mut corner = ui.new_child(
             UiBuilder::new()
@@ -1395,7 +1427,7 @@ impl Shell {
                 ))));
                 ui.label(s.unsaved_body);
                 button_row(ui, tokens, |ui| {
-                    if style::primary_button(ui, tokens, s.save).clicked() {
+                    if style::primary_button(ui, tokens, s.save, egui::Vec2::ZERO).clicked() {
                         decision = Some(Decision::Save);
                     }
                     if ui.button(s.dont_save).clicked() {
