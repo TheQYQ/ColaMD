@@ -760,6 +760,10 @@ impl Shell {
 
     fn view_menu(&mut self, ui: &mut Ui) {
         let s = strings(self.lang);
+        let tokens = self.tokens();
+        // A gutter for the check marks, so a toggle and a plain entry keep
+        // their labels in one column (egui's checkbox pushes toggles right).
+        ui.spacing_mut().button_padding.x += tokens.control.space_lg;
         if ui.add(menu_item(s.item_zoom_in, "Ctrl+=")).clicked() {
             self.zoom(1.0);
         }
@@ -773,15 +777,17 @@ impl Shell {
             toggle_fullscreen(ui.ctx());
         }
         ui.separator();
-        let mut sidebar = self.sidebar_visible;
-        if ui.checkbox(&mut sidebar, s.item_toggle_sidebar).changed() {
-            self.set_sidebar(sidebar);
+        if check_item(ui, &tokens, self.sidebar_visible, s.item_toggle_sidebar) {
+            self.set_sidebar(!self.sidebar_visible);
         }
-        let mut outline = self.sidebar_visible && self.sidebar_tab == SidebarTab::Outline;
-        if ui.checkbox(&mut outline, s.outline).changed() {
+        let outline = self.sidebar_visible && self.sidebar_tab == SidebarTab::Outline;
+        if check_item(ui, &tokens, outline, s.outline) {
             self.toggle_outline();
         }
-        ui.checkbox(&mut self.source, s.item_source_mode);
+        let source = self.source;
+        if check_item(ui, &tokens, source, s.item_source_mode) {
+            self.source = !source;
+        }
     }
 
     fn edit_menu(&mut self, ui: &mut Ui) {
@@ -1597,6 +1603,31 @@ fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> egui::Button<'a> {
     egui::Button::new(label).shortcut_text(shortcut)
 }
 
+/// A toggling menu entry: a plain check mark in the gutter when `checked`,
+/// with no box around it. Returns whether it was clicked.
+fn check_item(ui: &mut Ui, tokens: &Tokens, checked: bool, label: &str) -> bool {
+    let response = ui.add(menu_item(label, ""));
+    if checked {
+        let center = egui::pos2(
+            response.rect.left() + tokens.control.space_md + tokens.control.space_lg / 2.0,
+            response.rect.center().y,
+        );
+        check_mark(
+            ui.painter(),
+            center,
+            Stroke::new(1.5_f32, style::color(tokens.colors.text)),
+        );
+    }
+    response.clicked()
+}
+
+/// A check mark centered on `center`: a short stroke down, a long one up.
+fn check_mark(painter: &Painter, center: Pos2, stroke: Stroke) {
+    let at = |x: f32, y: f32| center + egui::vec2(x, y);
+    painter.line_segment([at(-4.0, 0.0), at(-1.0, 3.0)], stroke);
+    painter.line_segment([at(-1.0, 3.0), at(4.0, -3.0)], stroke);
+}
+
 /// A dialog's button row, right-aligned: a bare right-to-left layout would
 /// take the rest of the dialog's height and stretch the window.
 fn button_row(ui: &mut Ui, tokens: &Tokens, buttons: impl FnOnce(&mut Ui)) {
@@ -1713,7 +1744,9 @@ fn chip(
     let close_room = if closable {
         (control.space_md + close_width + control.space_md).max(control.hit_min)
     } else {
-        0.0
+        // The text is inset on the left, so the chip needs the same inset on
+        // the right to keep it centered.
+        control.space_md
     };
     let size = egui::vec2(
         control.space_md + text_width + dot + close_room,
