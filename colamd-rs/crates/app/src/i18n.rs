@@ -155,6 +155,10 @@ pub struct Strings {
     /// Noun after the line count (`"12 lines"`); see [`Strings::lines`].
     pub line_count_suffix: &'static str,
     pub word_count_suffix: &'static str,
+    /// `1234 characters` / `1234 字符`.
+    pub character_count_suffix: &'static str,
+    /// `1100 without spaces` / `1100 不含空格`.
+    pub no_space_count_suffix: &'static str,
     pub encoding_utf8: &'static str,
 
     // ── Editor empty state ────────────────────────────────────────────
@@ -202,6 +206,20 @@ impl Strings {
             Lang::En => format!("{n} {}", self.word_count_suffix),
             Lang::Zh => format!("{n} {}", self.word_count_suffix),
         }
+    }
+
+    /// Status bar details: `1 character` / `12 characters` / `12 字符`.
+    pub fn characters(&self, n: usize) -> String {
+        match self.lang {
+            Lang::En if n == 1 => "1 character".to_string(),
+            Lang::En => format!("{n} {}", self.character_count_suffix),
+            Lang::Zh => format!("{n} {}", self.character_count_suffix),
+        }
+    }
+
+    /// Status bar details: `12 without spaces` / `12 不含空格`.
+    pub fn characters_no_spaces(&self, n: usize) -> String {
+        format!("{n} {}", self.no_space_count_suffix)
     }
 
     /// Settings row: `Current: Dark` / `当前：Dark`.
@@ -317,6 +335,8 @@ pub static EN: Strings = Strings {
 
     line_count_suffix: "lines",
     word_count_suffix: "words",
+    character_count_suffix: "characters",
+    no_space_count_suffix: "without spaces",
     encoding_utf8: "UTF-8",
 
     empty_state_title: "No document open",
@@ -426,6 +446,8 @@ pub static ZH: Strings = Strings {
 
     line_count_suffix: "行",
     word_count_suffix: "词",
+    character_count_suffix: "字符",
+    no_space_count_suffix: "不含空格",
     encoding_utf8: "UTF-8",
 
     empty_state_title: "没有打开的文档",
