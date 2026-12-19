@@ -62,6 +62,8 @@ pub struct Strings {
     pub replace_hint: &'static str,
     /// Edit menu: search every file of the open folder.
     pub item_search_folder: &'static str,
+    /// Empty state under the folder search field before anything is typed.
+    pub folder_search_prompt: &'static str,
     /// Shown in the search window when nothing matched.
     pub no_results: &'static str,
 
@@ -93,6 +95,8 @@ pub struct Strings {
 
     // ── View menu ─────────────────────────────────────────────────────
     pub item_toggle_sidebar: &'static str,
+    /// Settings: keep the outline and file tree visible.
+    pub show_sidebar: &'static str,
     pub item_source_mode: &'static str,
     pub item_focus_mode: &'static str,
     pub item_typewriter_mode: &'static str,
@@ -100,6 +104,12 @@ pub struct Strings {
     pub command_palette: &'static str,
     /// Placeholder of the palette's query field.
     pub palette_hint: &'static str,
+    /// Shown in the command palette when the query matches nothing.
+    pub palette_empty: &'static str,
+    /// Verb beside the arrow-key hint in the command palette footer.
+    pub palette_select: &'static str,
+    /// Verb beside the Enter hint in the command palette footer.
+    pub palette_run: &'static str,
     /// Shown while files are dragged over the window.
     pub drop_hint: &'static str,
     pub item_toggle_search: &'static str,
@@ -158,6 +168,7 @@ pub struct Strings {
     // ── About dialog / general ────────────────────────────────────────
     pub about_title: &'static str,
     pub about_subtitle: &'static str,
+    pub about_tagline: &'static str,
     /// Title of the dialog for a failed file operation (egui shell only, see above).
     #[allow(dead_code)]
     pub error_title: &'static str,
@@ -227,6 +238,15 @@ impl Strings {
         }
     }
 
+    /// Folder-search result count: `1 match`, `3 matches` / `3 处匹配`.
+    pub fn match_count(&self, n: usize) -> String {
+        match self.lang {
+            Lang::En if n == 1 => "1 match".to_string(),
+            Lang::En => format!("{n} matches"),
+            Lang::Zh => format!("{n} 处匹配"),
+        }
+    }
+
     /// Status bar: `1 word` / `12 words` / `12 词`.
     pub fn words(&self, n: usize) -> String {
         match self.lang {
@@ -287,6 +307,7 @@ pub static EN: Strings = Strings {
     item_replace: "Replace",
     replace_hint: "Replace with…",
     item_search_folder: "Search in Folder",
+    folder_search_prompt: "Search every text file in this folder.",
     no_results: "No results",
 
     menu_paragraph: "Paragraph",
@@ -315,11 +336,15 @@ pub static EN: Strings = Strings {
     item_link: "Link",
 
     item_toggle_sidebar: "Toggle Sidebar",
+    show_sidebar: "Show sidebar",
     item_source_mode: "Source Mode",
     item_focus_mode: "Focus Mode",
     item_typewriter_mode: "Typewriter Mode",
     command_palette: "Command Palette",
     palette_hint: "Type a command…",
+    palette_empty: "No matching commands",
+    palette_select: "Select",
+    palette_run: "Run",
     drop_hint: "Drop to open",
     item_toggle_search: "Toggle Search",
     item_zoom_in: "Zoom In",
@@ -366,6 +391,7 @@ pub static EN: Strings = Strings {
 
     about_title: "ColaMD",
     about_subtitle: "Pure Rust, no Electron",
+    about_tagline: "A calm, focused Markdown editor.",
     error_title: "Error",
     recovery_title: "Recover Unsaved Work",
     recovery_body: "These buffers were open when ColaMD ended unexpectedly:",
@@ -420,6 +446,7 @@ pub static ZH: Strings = Strings {
     item_replace: "替换",
     replace_hint: "替换为…",
     item_search_folder: "在文件夹中搜索",
+    folder_search_prompt: "搜索此文件夹中的全部文本文件。",
     no_results: "没有匹配项",
 
     menu_paragraph: "段落",
@@ -448,11 +475,15 @@ pub static ZH: Strings = Strings {
     item_link: "链接",
 
     item_toggle_sidebar: "切换侧边栏",
+    show_sidebar: "显示侧边栏",
     item_source_mode: "源码模式",
     item_focus_mode: "专注模式",
     item_typewriter_mode: "打字机模式",
     command_palette: "命令面板",
     palette_hint: "输入命令…",
+    palette_empty: "没有匹配的命令",
+    palette_select: "选择",
+    palette_run: "执行",
     drop_hint: "松开以打开",
     item_toggle_search: "切换搜索",
     item_zoom_in: "放大",
@@ -499,6 +530,7 @@ pub static ZH: Strings = Strings {
 
     about_title: "ColaMD",
     about_subtitle: "纯 Rust，不含 Electron",
+    about_tagline: "安静、专注的 Markdown 编辑器。",
     error_title: "错误",
     recovery_title: "恢复未保存的内容",
     recovery_body: "上次 ColaMD 意外退出时，这些内容还没保存：",

@@ -12,7 +12,7 @@ mod markdown;
 mod syntax;
 mod view;
 
-pub use view::{Found, Jump, Page, edit_id, feed_undo, show};
+pub use view::{Found, Jump, Page, edit_id, feed_undo, page_padding, show};
 
 #[cfg(test)]
 mod tests {

@@ -233,6 +233,8 @@ pub struct Colors {
     pub surface_alt: Rgba8,
     /// Menus, popovers and dialogs.
     pub overlay: Rgba8,
+    /// The dimmer laid over the editor behind a modal dialog.
+    pub scrim: Rgba8,
     pub border: Rgba8,
     /// Blockquote bar and heading rules.
     pub border_strong: Rgba8,
@@ -285,44 +287,45 @@ impl Colors {
     /// Light appearance, the default.
     pub const fn light() -> Self {
         Self {
-            bg: Rgba8::hex(0xFFFFFF),
-            surface: Rgba8::hex(0xF7F7F7),
-            surface_alt: Rgba8::hex(0xEFEFEF),
-            overlay: Rgba8::hex(0xFFFFFF),
-            border: Rgba8::hex(0xE2E2E2),
-            border_strong: Rgba8::hex(0xC9C9C9),
+            bg: Rgba8::hex(0xFFFEFB),
+            surface: Rgba8::hex(0xF6F4F0),
+            surface_alt: Rgba8::hex(0xECE9E3),
+            overlay: Rgba8::hex(0xFFFEFC),
+            scrim: Rgba8::hex_alpha(0x2A2018, 56),
+            border: Rgba8::hex(0xE4E0D8),
+            border_strong: Rgba8::hex(0xCFCAC1),
 
-            text: Rgba8::hex(0x1F1F1F),           // 16.5 / 15.4 / 14.3
-            text_secondary: Rgba8::hex(0x575757), // 7.2 / 6.8 / 6.3
-            text_tertiary: Rgba8::hex(0x666666),  // 5.7 / 5.4 / 5.0
-            text_disabled: Rgba8::hex(0x9A9A9A),
+            text: Rgba8::hex(0x23211E),           // 16.1 / 14.9 / 13.6
+            text_secondary: Rgba8::hex(0x5C5852), // 7.1 / 6.6 / 6.0
+            text_tertiary: Rgba8::hex(0x6C675F),  // 5.7 / 5.3 / 4.7
+            text_disabled: Rgba8::hex(0xA39D94),
 
-            // The whole accent family stays on one hue (247°).
-            accent: Rgba8::hex(0x7C6CF0), // 4.0 / 3.7 / 3.5
-            accent_hover: Rgba8::hex(0x8D7EF3),
-            accent_active: Rgba8::hex(0x6F5FE6),
-            accent_text: Rgba8::hex(0x5F4FD6), // 5.9 / 5.5 / 5.1
-            accent_fill: Rgba8::hex(0x6353D9), // on_accent 5.6
-            accent_fill_hover: Rgba8::hex(0x5848CC), // on_accent 6.5
-            accent_fill_active: Rgba8::hex(0x4D3EBF), // on_accent 7.6
-            accent_soft: Rgba8::hex(0xEDEAFD), // accent_text 5.0
-            accent_soft_hover: Rgba8::hex(0xE1DCFB),
+            // The whole accent family stays on the cola-red hue (~3°).
+            accent: Rgba8::hex(0xCB3A32), // 5.1 / 4.7 / 4.2
+            accent_hover: Rgba8::hex(0xD84A40),
+            accent_active: Rgba8::hex(0xB9322B),
+            accent_text: Rgba8::hex(0xB3261E), // 6.6 / 6.1 / 5.5
+            accent_fill: Rgba8::hex(0xC5352D), // on_accent 5.4
+            accent_fill_hover: Rgba8::hex(0xB72B25), // on_accent 6.2
+            accent_fill_active: Rgba8::hex(0xA4231D), // on_accent 7.4
+            accent_soft: Rgba8::hex(0xFBEAE7), // accent_text 5.6
+            accent_soft_hover: Rgba8::hex(0xF7DDD8),
             on_accent: Rgba8::hex(0xFFFFFF),
 
             success: Rgba8::hex(0x1C8648),      // on_accent 4.6
             success_text: Rgba8::hex(0x1C8648), // 4.6
             warning: Rgba8::hex(0xA06A00),      // on_accent 4.6
-            warning_text: Rgba8::hex(0xA06A00), // 4.6
+            warning_text: Rgba8::hex(0x8A5A00), // 5.9
             error: Rgba8::hex(0xC94141),        // on_accent 4.9
-            error_text: Rgba8::hex(0xC94141),   // 4.9
+            error_text: Rgba8::hex(0xBE3838),   // 5.5
 
-            code_bg: Rgba8::hex(0xF4F4F4),
-            inline_code_bg: Rgba8::hex(0xEFEFEF),
-            table_header: Rgba8::hex(0xF4F4F4),
-            selection: Rgba8::hex_alpha(0x7C6CF0, 51), // text 13.0
+            code_bg: Rgba8::hex(0xF7F5F1),
+            inline_code_bg: Rgba8::hex(0xEFECE6),
+            table_header: Rgba8::hex(0xF3F0EB),
+            selection: Rgba8::hex_alpha(0xCB3A32, 51), // text 11.9
             find_highlight: Rgba8::hex_alpha(0xFFC400, 128), // text 12.8
             find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 160), // text 9.5
-            shadow: Rgba8::hex_alpha(0x000000, 36),
+            shadow: Rgba8::hex_alpha(0x2A2018, 32),
             shadow_blur: 16.0,
             shadow_offset: 4.0,
         }
@@ -332,26 +335,27 @@ impl Colors {
     pub const fn dark() -> Self {
         Self {
             bg: Rgba8::hex(0x1E1E1E),
-            surface: Rgba8::hex(0x181818),
-            surface_alt: Rgba8::hex(0x262626),
+            surface: Rgba8::hex(0x161616),
+            surface_alt: Rgba8::hex(0x252525),
             overlay: Rgba8::hex(0x242424),
-            border: Rgba8::hex(0x343434),
+            scrim: Rgba8::hex_alpha(0x000000, 112),
+            border: Rgba8::hex(0x333333),
             border_strong: Rgba8::hex(0x4A4A4A),
 
-            text: Rgba8::hex(0xE4E4E4),           // 13.1 / 14.0 / 11.9
-            text_secondary: Rgba8::hex(0xABABAB), // 7.3 / 7.7 / 6.6
-            text_tertiary: Rgba8::hex(0x909090),  // 5.2 / 5.6 / 4.7
-            text_disabled: Rgba8::hex(0x5C5C5C),
+            text: Rgba8::hex(0xE9E6E0),           // 13.4 / 14.5 / 12.3
+            text_secondary: Rgba8::hex(0xB8B2AA), // 7.9 / 8.6 / 7.3
+            text_tertiary: Rgba8::hex(0x938D85),  // 5.1 / 5.5 / 4.7
+            text_disabled: Rgba8::hex(0x5F5B56),
 
-            accent: Rgba8::hex(0x7C6CF0), // 4.2 / 4.5 / 3.8
-            accent_hover: Rgba8::hex(0x8D7EF3),
-            accent_active: Rgba8::hex(0x6F5FE6),
-            accent_text: Rgba8::hex(0xA79BFA), // 6.9 / 7.4 / 6.3
-            accent_fill: Rgba8::hex(0x6F5FE6), // on_accent 4.7
-            accent_fill_hover: Rgba8::hex(0x7161E9), // on_accent 4.6
-            accent_fill_active: Rgba8::hex(0x6757D9), // on_accent 5.3
-            accent_soft: Rgba8::hex(0x2D2849), // accent_text 5.8
-            accent_soft_hover: Rgba8::hex(0x38315C),
+            accent: Rgba8::hex(0xD35149), // 4.0 / 4.4 / 3.7
+            accent_hover: Rgba8::hex(0xE26056),
+            accent_active: Rgba8::hex(0xBE453D),
+            accent_text: Rgba8::hex(0xF49A91), // 7.8 / 8.5 / 7.2
+            accent_fill: Rgba8::hex(0xC83C34), // on_accent 5.1
+            accent_fill_hover: Rgba8::hex(0xD1453C), // on_accent 4.5
+            accent_fill_active: Rgba8::hex(0xB93029), // on_accent 6.0
+            accent_soft: Rgba8::hex(0x3A211F), // accent_text 7.0
+            accent_soft_hover: Rgba8::hex(0x4A2825),
             on_accent: Rgba8::hex(0xFFFFFF),
 
             success: Rgba8::hex(0x1C8648),
@@ -361,10 +365,10 @@ impl Colors {
             error: Rgba8::hex(0xC94141),
             error_text: Rgba8::hex(0xF2756F), // 6.0
 
-            code_bg: Rgba8::hex(0x161616),
+            code_bg: Rgba8::hex(0x191919),
             inline_code_bg: Rgba8::hex(0x2B2B2B),
             table_header: Rgba8::hex(0x262626),
-            selection: Rgba8::hex_alpha(0x7C6CF0, 90), // text 8.2
+            selection: Rgba8::hex_alpha(0xD35149, 90), // text 8.7
             find_highlight: Rgba8::hex_alpha(0xFFC400, 82), // text 5.9
             find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 96), // text 6.3
             shadow: Rgba8::hex_alpha(0x000000, 140),
@@ -454,17 +458,17 @@ pub struct Layout {
 impl Layout {
     pub const DEFAULT: Self = Self {
         content_max_width: 820.0,
-        content_pad_x: 32.0,
-        content_pad_top: 40.0,
-        content_pad_bottom: 96.0,
-        sidebar_width: 250.0,
-        sidebar_min_width: 180.0,
+        content_pad_x: 40.0,
+        content_pad_top: 44.0,
+        content_pad_bottom: 104.0,
+        sidebar_width: 252.0,
+        sidebar_min_width: 200.0,
         sidebar_max_width: 480.0,
         palette_width: 560.0,
-        menubar_height: 30.0,
-        statusbar_height: 28.0,
-        tab_height: 30.0,
-        tab_max_width: 220.0,
+        menubar_height: 36.0,
+        statusbar_height: 32.0,
+        tab_height: 44.0,
+        tab_max_width: 240.0,
     };
 }
 
@@ -495,14 +499,14 @@ pub struct Control {
 
 impl Control {
     pub const DEFAULT: Self = Self {
-        hit_min: 28.0,
-        button_height: 30.0,
-        button_height_small: 28.0,
-        input_height: 30.0,
-        menu_item_height: 30.0,
-        radius_small: 4.0,
-        radius_medium: 6.0,
-        radius_large: 8.0,
+        hit_min: 32.0,
+        button_height: 34.0,
+        button_height_small: 32.0,
+        input_height: 34.0,
+        menu_item_height: 32.0,
+        radius_small: 6.0,
+        radius_medium: 8.0,
+        radius_large: 10.0,
         border_width: 1.0,
         focus_ring_width: 2.0,
         caret_width: 2.0,
@@ -698,11 +702,11 @@ mod token_tests {
         }
     }
 
-    /// The product allows a single hue: everything colored is either neutral
-    /// or on the accent hue. success/warning/error are the only exceptions.
+    /// Everything colored is either a warm paper/ink neutral or on the red
+    /// accent hue. success/warning/error are the only exceptions.
     #[test]
     fn only_the_accent_hue_is_used() {
-        let accent_hue = hue(Rgba8::hex(0x7C6CF0));
+        let accent_hue = hue(Rgba8::hex(0xCB3A32));
         for tokens in [Tokens::light(), Tokens::dark()] {
             let c = tokens.colors;
             for color in [
@@ -737,9 +741,10 @@ mod token_tests {
                 c.inline_code_bg,
                 c.table_header,
             ] {
+                let warm_neutral = hue(color) >= 20.0 && hue(color) <= 50.0;
                 assert!(
-                    saturation(color) <= 0.02,
-                    "{}: {color:?} is not neutral",
+                    saturation(color) <= 0.02 || (warm_neutral && saturation(color) <= 0.16),
+                    "{}: {color:?} is not a warm neutral",
                     tokens.name
                 );
             }

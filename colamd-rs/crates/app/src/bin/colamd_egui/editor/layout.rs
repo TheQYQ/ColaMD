@@ -72,32 +72,70 @@ pub fn job_revealing(
 }
 
 /// A blank line is source structure, not content: its row shrinks to the
-/// spacing between blocks, so paragraphs read as spaced text instead of rows
-/// of nothing. Blank lines inside a code block are content and keep their
-/// height.
+/// spacing between the blocks around it, so paragraphs read as spaced text
+/// instead of rows of nothing. Blank lines inside a code block are content and
+/// keep their height.
 fn shrink_blank_rows(job: &mut LayoutJob, text: &str, spans: &[Span], tokens: &Tokens) {
     let bytes = text.as_bytes();
-    // The code block ranges, walked alongside the bytes: asking every span
-    // about every byte is quadratic on a large document.
+    // The newline that opens an empty paragraph: the previous byte is a
+    // newline too. The code block ranges are walked alongside the bytes;
+    // asking every span about every byte is quadratic on a large document.
     let code: Vec<Range<usize>> = spans
         .iter()
         .filter(|span| span.style.code_block)
         .map(|span| span.range.clone())
         .collect();
+    let mut blank = Vec::new();
     let mut inside = 0;
+    for (at, &byte) in bytes.iter().enumerate() {
+        while inside < code.len() && code[inside].end <= at {
+            inside += 1;
+        }
+        let in_code = code.get(inside).is_some_and(|range| range.start <= at);
+        if byte == b'\n' && (at == 0 || bytes[at - 1] == b'\n') && !in_code {
+            blank.push(at);
+        }
+    }
+
+    // Consecutive blank lines are one gap, shared between their rows: a
+    // second empty line does not stack another full gap into the page.
+    let mut rows: Vec<(usize, f32)> = Vec::with_capacity(blank.len());
+    let mut first = 0;
+    while first < blank.len() {
+        let mut last = first;
+        while last + 1 < blank.len() && blank[last + 1] == blank[last] + 1 {
+            last += 1;
+        }
+        let start = blank[first];
+        let end = blank[last] + 1;
+        // A run that reaches either edge of the document is not between two
+        // blocks; it keeps a row the caret can be put on.
+        let prev = (start > 0).then(|| {
+            let line_end = start - 1;
+            let line_start = text[..line_end].rfind('\n').map_or(0, |at| at + 1);
+            block_at(spans, line_start..line_end)
+        });
+        let next = (end < bytes.len()).then(|| {
+            let line_end = text[end..].find('\n').map_or(bytes.len(), |at| end + at);
+            block_at(spans, end..line_end)
+        });
+        let gap = gap_between(prev, next, tokens);
+        let each = (gap / (last - first + 1) as f32).max(tokens.control.space_xs);
+        for &at in &blank[first..=last] {
+            rows.push((at, each));
+        }
+        first = last + 1;
+    }
+
     let mut sections = Vec::with_capacity(job.sections.len());
+    let mut row = 0;
     for section in job.sections.drain(..) {
         let mut edges = vec![section.byte_range.start, section.byte_range.end];
-        for at in section.byte_range.clone() {
-            while inside < code.len() && code[inside].end <= at {
-                inside += 1;
-            }
-            let in_code = code.get(inside).is_some_and(|range| range.start <= at);
-            let blank = bytes[at] == b'\n' && (at == 0 || bytes[at - 1] == b'\n');
-            if blank && !in_code {
-                edges.push(at);
-                edges.push(at + 1);
-            }
+        let from = rows.partition_point(|&(at, _)| at < section.byte_range.start);
+        let to = rows.partition_point(|&(at, _)| at < section.byte_range.end);
+        for &(at, _) in &rows[from..to] {
+            edges.push(at);
+            edges.push(at + 1);
         }
         edges.sort_unstable();
         edges.dedup();
@@ -107,14 +145,12 @@ fn shrink_blank_rows(job: &mut LayoutJob, text: &str, spans: &[Span], tokens: &T
                 continue;
             }
             let mut format = section.format.clone();
-            if bytes[start] == b'\n' && end == start + 1 {
-                // A heading gets more air above it than a paragraph.
-                let next = span_at(spans, start + 1);
-                let height = match next {
-                    Some(span) if span.style.heading.is_some() => tokens.control.space_xl,
-                    _ => tokens.control.space_lg,
-                };
-                format.line_height = Some(height);
+            while row < rows.len() && rows[row].0 < start {
+                row += 1;
+            }
+            if row < rows.len() && rows[row].0 == start && end == start + 1 {
+                format.line_height = Some(rows[row].1);
+                row += 1;
             }
             sections.push(LayoutSection {
                 leading_space: if start == section.byte_range.start {
@@ -130,13 +166,74 @@ fn shrink_blank_rows(job: &mut LayoutJob, text: &str, spans: &[Span], tokens: &T
     job.sections = sections;
 }
 
-/// The span covering `at`, by binary search: spans are sorted and do not
-/// overlap, so there is at most one.
-fn span_at(spans: &[Span], at: usize) -> Option<&Span> {
-    let index = spans.partition_point(|span| span.range.start <= at);
-    spans
-        .get(index.checked_sub(1)?)
-        .filter(|span| span.range.end > at)
+/// The kind of block a line belongs to, as far as the blank lines around it
+/// are concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Block {
+    Heading(u8),
+    Item,
+    Other,
+}
+
+/// The kind of block `line` is, from the spans covering it. Spans are sorted
+/// and do not overlap, so one forward scan from the first overlapping span is
+/// enough.
+fn block_at(spans: &[Span], line: Range<usize>) -> Block {
+    let mut index = spans.partition_point(|span| span.range.end <= line.start);
+    let mut item = false;
+    while let Some(span) = spans.get(index) {
+        if span.range.start >= line.end {
+            break;
+        }
+        if let Some(level) = span.style.heading {
+            return Block::Heading(level);
+        }
+        if span.style.list_marker || span.style.task.is_some() {
+            item = true;
+        }
+        index += 1;
+    }
+    if item { Block::Item } else { Block::Other }
+}
+
+/// The gap a run of blank lines leaves between the blocks before and after
+/// it. Headings are set off the text above them by their rank and sit close
+/// to what they introduce; loose list items keep less distance than
+/// paragraphs do.
+fn gap_between(prev: Option<Block>, next: Option<Block>, tokens: &Tokens) -> f32 {
+    let space = &tokens.control;
+    match (prev, next) {
+        (None, _) | (_, None) => space.space_lg,
+        (_, Some(Block::Heading(level))) => above_heading(level, tokens),
+        (Some(Block::Heading(level)), _) => below_heading(level, tokens),
+        (Some(Block::Item), Some(Block::Item)) => space.space_md,
+        _ => space.space_lg,
+    }
+}
+
+/// Air above a heading, stepping down with the headline: the big titles get
+/// room to open a section, the small ones read as labels.
+fn above_heading(level: u8, tokens: &Tokens) -> f32 {
+    let space = &tokens.control;
+    match level {
+        1 => space.space_xl + space.space_lg,
+        2 => space.space_xl + space.space_sm,
+        3 => space.space_xl,
+        4 => space.space_lg + space.space_xs,
+        5 => space.space_lg,
+        _ => space.space_md,
+    }
+}
+
+/// A heading belongs to the text it introduces: h1/h2 keep a short breath,
+/// deeper headings sit tight.
+fn below_heading(level: u8, tokens: &Tokens) -> f32 {
+    let space = &tokens.control;
+    if level <= 2 {
+        space.space_sm
+    } else {
+        space.space_xs
+    }
 }
 
 /// Pads every table cell so that a column starts at the same x on every row.
@@ -466,9 +563,10 @@ pub fn image_rows(job: &mut LayoutJob, rows: &[Reserve]) {
     job.sections = sections;
 }
 
-/// Pads ordered list markers so that an item's text starts at the same x
-/// whether its number is `1.` or `10.`. Bullets are drawn as dots, so they
-/// already align.
+/// Right-aligns ordered list markers so that an item's text starts at the same
+/// x whether its number is `1.` or `10.`. The padding sits in front of the
+/// number instead of between its glyphs, so the numbers line up and keep their
+/// natural spacing. Bullets are drawn as dots, so they already align.
 pub fn align_markers(
     job: &mut LayoutJob,
     spans: &[Span],
@@ -492,27 +590,20 @@ pub fn align_markers(
     if ordered.is_empty() {
         return;
     }
-    let widths: Vec<(usize, f32, f32)> = ordered
+    let widths: Vec<(usize, f32)> = ordered
         .iter()
         .map(|index| {
             let section = &job.sections[*index];
             let piece = &job.text[section.byte_range.clone()];
-            (
-                *index,
-                measure(piece, &section.format),
-                piece.chars().count() as f32,
-            )
+            (*index, measure(piece, &section.format))
         })
         .collect();
     let room = widths
         .iter()
-        .map(|(_, width, _)| *width)
+        .map(|(_, width)| *width)
         .fold(0.0_f32, f32::max);
-    for (index, width, glyphs) in widths {
-        // Letter spacing is added between glyphs, not after the last one.
-        let gaps = (glyphs - 1.0).max(1.0);
-        let section = &mut job.sections[index];
-        section.format.extra_letter_spacing += ((room - width) / gaps).max(0.0);
+    for (index, width) in widths {
+        job.sections[index].leading_space += (room - width).max(0.0);
     }
 }
 
@@ -781,11 +872,28 @@ mod tests {
         let mut laid_out = job(text, &spans, &theme, 16.0, 400.0);
         align_markers(&mut laid_out, &spans, &measured);
 
+        // The short marker takes the padding; the wide one needs none.
+        let markers: Vec<&LayoutSection> = laid_out
+            .sections
+            .iter()
+            .filter(|section| {
+                let piece = &laid_out.text[section.byte_range.clone()];
+                piece.starts_with(|char: char| char.is_ascii_digit()) && piece.ends_with(' ')
+            })
+            .collect();
+        assert_eq!(markers.len(), 2, "one marker on each item");
+        assert_eq!(markers[0].leading_space, 8.0, "32px room minus 24px");
+        assert_eq!(markers[1].leading_space, 0.0);
+        for marker in &markers {
+            assert_eq!(marker.format.extra_letter_spacing, 0.0, "digits stay tight");
+        }
+
         // Where each item's content starts, as drawn.
         let mut xs = Vec::new();
         let mut x = 0.0;
         for section in &laid_out.sections {
             let piece = &laid_out.text[section.byte_range.clone()];
+            x += section.leading_space;
             x += drawn(piece, &section.format);
             if piece.starts_with(|char: char| char.is_ascii_digit()) && piece.ends_with(' ') {
                 xs.push(x);
@@ -794,7 +902,6 @@ mod tests {
                 x = 0.0;
             }
         }
-        assert_eq!(xs.len(), 2, "one marker on each item");
         assert_eq!(xs[0], xs[1], "content starts at one x");
     }
 
@@ -828,7 +935,10 @@ mod tests {
             .iter()
             .find(|section| section.byte_range == (6..7))
             .expect("the blank row before the heading");
-        assert_eq!(before.format.line_height, Some(theme.control.space_xl));
+        assert_eq!(
+            before.format.line_height,
+            Some(theme.control.space_xl + theme.control.space_lg)
+        );
         let body = laid_out
             .sections
             .iter()
@@ -859,6 +969,131 @@ mod tests {
             .find(|section| section.byte_range.contains(&6))
             .expect("the code block's blank row");
         assert_ne!(inside.format.line_height, Some(theme.control.space_lg));
+    }
+
+    fn line_height_at(job: &LayoutJob, at: usize) -> f32 {
+        job.sections
+            .iter()
+            .find(|section| section.byte_range == (at..at + 1))
+            .unwrap_or_else(|| panic!("no section for byte {at}"))
+            .format
+            .line_height
+            .expect("blank rows carry an explicit line height")
+    }
+
+    /// Offsets of the newlines that open empty paragraphs.
+    fn blank_newlines(text: &str) -> Vec<usize> {
+        let bytes = text.as_bytes();
+        (0..bytes.len())
+            .filter(|&at| bytes[at] == b'\n' && (at == 0 || bytes[at - 1] == b'\n'))
+            .collect()
+    }
+
+    #[test]
+    fn heading_gaps_step_with_rank_and_stay_tight_below() {
+        let theme = tokens();
+        let space = &theme.control;
+        let above = [
+            space.space_xl + space.space_lg,
+            space.space_xl + space.space_sm,
+            space.space_xl,
+            space.space_lg + space.space_xs,
+            space.space_lg,
+            space.space_md,
+        ];
+        let below = [
+            space.space_sm,
+            space.space_sm,
+            space.space_xs,
+            space.space_xs,
+            space.space_xs,
+            space.space_xs,
+        ];
+        for level in 1..=6 {
+            let hashes = "#".repeat(level);
+            let text = format!("intro\n\n{hashes} head\n\nafter\n");
+            let spans = markdown::spans(&text);
+            let laid_out = job(&text, &spans, &theme, 16.0, 600.0);
+            let blank = blank_newlines(&text);
+            assert_eq!(blank.len(), 2, "{text:?}");
+            assert_eq!(
+                line_height_at(&laid_out, blank[0]),
+                above[level - 1],
+                "h{level} above"
+            );
+            assert_eq!(
+                line_height_at(&laid_out, blank[1]),
+                below[level - 1],
+                "h{level} below"
+            );
+        }
+    }
+
+    #[test]
+    fn blank_runs_share_one_gap_and_lists_sit_closer() {
+        let theme = tokens();
+        let space = &theme.control;
+        let paragraph = job("one\n\ntwo\n", &[], &theme, 16.0, 600.0);
+        assert_eq!(line_height_at(&paragraph, 4), space.space_lg);
+
+        // Two empty lines share the paragraph gap instead of doubling it.
+        let text = "one\n\n\n\ntwo\n";
+        let laid_out = job(text, &[], &theme, 16.0, 600.0);
+        let blank = blank_newlines(text);
+        assert_eq!(blank, [4, 5, 6]);
+        let heights: Vec<f32> = blank
+            .iter()
+            .map(|&at| line_height_at(&laid_out, at))
+            .collect();
+        assert!((heights.iter().sum::<f32>() - space.space_lg).abs() < 0.01);
+        assert!(heights.iter().all(|&height| height >= space.space_xs));
+
+        // Below h1 the heading gap is shared the same way.
+        let text = "intro\n\n\n\n# head\n\nafter\n";
+        let spans = markdown::spans(text);
+        let laid_out = job(text, &spans, &theme, 16.0, 600.0);
+        let blank = blank_newlines(text);
+        let heights: Vec<f32> = blank[..3]
+            .iter()
+            .map(|&at| line_height_at(&laid_out, at))
+            .collect();
+        assert!((heights.iter().sum::<f32>() - (space.space_xl + space.space_lg)).abs() < 0.01);
+        assert_eq!(line_height_at(&laid_out, blank[3]), space.space_sm);
+
+        // Leading and trailing blank lines still leave a caret row.
+        let leading = job("\n\ntext\n", &[], &theme, 16.0, 600.0);
+        let blank = blank_newlines("\n\ntext\n");
+        assert_eq!(blank, [0, 1]);
+        let sum: f32 = blank.iter().map(|&at| line_height_at(&leading, at)).sum();
+        assert!((sum - space.space_lg).abs() < 0.01);
+        let text = "text\n\n\n";
+        let trailing = job(text, &[], &theme, 16.0, 600.0);
+        for at in blank_newlines(text) {
+            assert!(line_height_at(&trailing, at) >= space.space_xs);
+        }
+
+        // Loose list items are closer than paragraphs, while the gaps around
+        // the list still open up.
+        let text = "intro\n\n- one\n\n- two\n\nafter\n";
+        let spans = markdown::spans(text);
+        let laid_out = job(text, &spans, &theme, 16.0, 600.0);
+        let blank = blank_newlines(text);
+        assert_eq!(blank.len(), 3);
+        assert_eq!(
+            line_height_at(&laid_out, blank[0]),
+            space.space_lg,
+            "paragraph to list"
+        );
+        assert_eq!(
+            line_height_at(&laid_out, blank[1]),
+            space.space_md,
+            "item to item"
+        );
+        assert_eq!(
+            line_height_at(&laid_out, blank[2]),
+            space.space_lg,
+            "list to paragraph"
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use colamd_theme::Tokens;
+use eframe::egui::style::ScrollStyle;
 use eframe::egui::text::{CCursor, LayoutJob};
 use eframe::egui::text_selection::CCursorRange;
 use eframe::egui::widgets::text_edit::TextEditState;
@@ -82,19 +83,77 @@ pub fn show(
             ))
             .layout(Layout::top_down(Align::Min)),
     );
+    let padding = page_padding(available, tokens);
+    // The floating bar is painted over the scroll area, not reserved beside
+    // it, so take its gutter out of the frame's right margin and the text's
+    // width below rather than letting it sit on the last characters. Keeping
+    // the gutter inside the padding also keeps the text block centered.
+    let gutter = scroll_gutter(&ui.spacing().scroll);
     let frame = Frame::none().inner_margin(Margin {
-        left: layout.content_pad_x,
-        right: layout.content_pad_x,
-        top: layout.content_pad_top,
-        bottom: layout.content_pad_bottom,
+        left: padding.left,
+        right: (padding.right - gutter).max(0.0),
+        top: padding.top,
+        bottom: padding.bottom,
     });
     frame.show(&mut column, |ui| {
         ScrollArea::vertical()
             // Each tab keeps its own scroll position.
             .id_salt(("editor scroll", tab.id))
             .auto_shrink([false; 2])
-            .show(ui, |ui| text_view(ui, tab, tokens, font_size, page, images));
+            .show(ui, |ui| {
+                // `text_view` and `TextEdit` both take their width from
+                // `ui.available_width()`, so constrain this one and they
+                // cannot disagree about where a line wraps.
+                let width = ui.available_width() - gutter;
+                ui.set_max_width(width.max(1.0));
+                text_view(ui, tab, tokens, font_size, page, images);
+            });
     });
+}
+
+/// The spacing around the text for a page whose sheet is `available` big.
+///
+/// Wide pages keep the layout tokens. Below `content_max_width` the side
+/// padding eases to `space_xl` so narrow windows, with or without
+/// the sidebar open, give the extra width to the text instead of the margins.
+/// Short windows do the same vertically: they keep about six body lines of
+/// viewing room in place of a tall page's generous top and bottom rest.
+pub fn page_padding(available: Vec2, tokens: &Tokens) -> Margin {
+    let (layout, control) = (&tokens.layout, &tokens.control);
+    let side = egui::remap_clamp(
+        available.x,
+        layout.content_max_width * 0.5..=layout.content_max_width,
+        control.space_xl..=layout.content_pad_x,
+    );
+    let line = tokens.typography.body * tokens.typography.line_height_body;
+    let rest = layout.content_pad_top + layout.content_pad_bottom;
+    let air = egui::remap_clamp(
+        available.y,
+        (rest + 6.0 * line)..=(rest + 14.0 * line),
+        0.0..=1.0,
+    );
+    Margin {
+        left: side,
+        right: side,
+        top: egui::lerp(control.space_xl..=layout.content_pad_top, air),
+        bottom: egui::lerp((control.space_xl * 2.0)..=layout.content_pad_bottom, air),
+    }
+}
+
+/// Horizontal room the vertical scroll bar needs on top of what `ScrollArea`
+/// already takes out of its content width.
+///
+/// A solid bar is part of the scroll area's allocated width, but a floating
+/// bar only accounts for `floating_allocated_width` (zero in the shell style)
+/// and is otherwise painted over the content's right edge. Reserving the
+/// difference here keeps text, tables and images clear of it without changing
+/// the shell's floating bar look.
+fn scroll_gutter(scroll: &ScrollStyle) -> f32 {
+    if scroll.floating {
+        (scroll.bar_width + scroll.bar_inner_margin - scroll.floating_allocated_width).max(0.0)
+    } else {
+        0.0
+    }
 }
 
 fn text_view(
@@ -525,9 +584,70 @@ fn draw_pictures(
 
 #[cfg(test)]
 mod tests {
-    use super::{fitted, line_at, resolve};
+    use super::{fitted, line_at, page_padding, resolve, scroll_gutter};
+    use colamd_theme::Tokens;
     use eframe::egui::Vec2;
+    use eframe::egui::style::ScrollStyle;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn page_padding_breathes_out_and_gives_narrow_sheets_the_room() {
+        let tokens = Tokens::light();
+        let layout = &tokens.layout;
+        let wide = page_padding(Vec2::new(layout.content_max_width, 900.0), &tokens);
+        assert_eq!(wide.left, layout.content_pad_x);
+        assert_eq!(wide.right, layout.content_pad_x);
+        assert_eq!(wide.top, layout.content_pad_top);
+        assert_eq!(wide.bottom, layout.content_pad_bottom);
+
+        // The shortest window with the sidebar open.
+        let narrow = page_padding(Vec2::new(356.0, 264.0), &tokens);
+        assert_eq!(narrow.left, narrow.right);
+        assert_eq!(narrow.left, tokens.control.space_xl);
+        assert_eq!(narrow.top, tokens.control.space_xl);
+        assert_eq!(narrow.bottom, tokens.control.space_xl * 2.0);
+
+        // The side padding only rises as the sheet widens, and never past
+        // the token.
+        let mut last = 0.0;
+        for width in [356.0, 480.0, 608.0, 700.0, 820.0] {
+            let padding = page_padding(Vec2::new(width, 704.0), &tokens);
+            assert_eq!(padding.left, padding.right);
+            assert!(padding.left >= last, "{width}");
+            assert!(padding.left <= layout.content_pad_x, "{width}");
+            last = padding.left;
+        }
+        // 608 is a 640-wide window without the sidebar: the text is wider
+        // than the fixed 2 * content_pad_x it used to get.
+        let window = page_padding(Vec2::new(608.0, 704.0), &tokens);
+        assert!(608.0 - window.left - window.right > 608.0 - 2.0 * layout.content_pad_x);
+        // A short window trims the top and bottom rest, down to space_xl.
+        let short = page_padding(Vec2::new(608.0, 264.0), &tokens);
+        assert!(short.top >= tokens.control.space_xl && short.top < layout.content_pad_top);
+        assert!(
+            short.bottom >= tokens.control.space_xl * 2.0
+                && short.bottom < layout.content_pad_bottom
+        );
+    }
+
+    #[test]
+    fn scroll_bar_gutter_is_reserved_only_for_a_floating_bar() {
+        let floating = ScrollStyle {
+            floating: true,
+            bar_width: 8.0,
+            bar_inner_margin: 4.0,
+            floating_allocated_width: 0.0,
+            ..ScrollStyle::floating()
+        };
+        assert_eq!(scroll_gutter(&floating), 12.0);
+        // What egui already withholds is not reserved twice.
+        let partly = ScrollStyle {
+            floating_allocated_width: 5.0,
+            ..floating
+        };
+        assert_eq!(scroll_gutter(&partly), 7.0);
+        assert_eq!(scroll_gutter(&ScrollStyle::solid()), 0.0);
+    }
 
     #[test]
     fn line_at_holds_the_whole_line_of_a_character() {

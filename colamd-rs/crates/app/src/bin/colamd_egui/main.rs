@@ -3,9 +3,9 @@
 //! It is built module by module next to the iced binary in `src/main.rs`,
 //! which remains the default `colamd` until this one reaches feature parity.
 //!
-//! The layout follows Typora: a menu bar; one row with the sidebar's tabs on
-//! the left and the open documents on the right; the sidebar and the centered
-//! page column; and a thin footer.
+//! The layout follows a paper desk: a menu bar, an independent strip of open
+//! documents, a sidebar with its own tabs and a centered sheet floating over
+//! the desk, above a quiet footer.
 
 mod commands;
 mod editor;
@@ -38,13 +38,10 @@ use eframe::egui::widgets::text_edit::TextEditState;
 use eframe::egui::{
     self, Align, Align2, Color32, FontFamily, FontId, Key, Layout, Modifiers, Painter, Pos2, Rect,
     Response, RichText, Rounding, ScrollArea, Sense, Stroke, TextFormat, TextStyle, Theme, Ui,
-    UiBuilder, ViewportCommand,
+    UiBuilder, ViewportCommand, Widget,
 };
 use i18n::{Lang, strings};
 use tabs::{Tab, TreeEntry};
-
-/// The close glyph of a tab.
-const CLOSE: &str = "\u{00D7}";
 
 /// Hits the folder-wide search stops at.
 const SEARCH_HITS: usize = 200;
@@ -271,7 +268,7 @@ struct FolderSearch {
     focus: bool,
 }
 
-/// A chip's parts: the whole chip and, when closable, its close button.
+/// A document tab's parts: the whole tab and its close button.
 struct Chip {
     response: Response,
     close: Option<Response>,
@@ -1069,20 +1066,44 @@ impl Shell {
             return;
         }
         let s = strings(self.lang);
-        let mut open = true;
-        let (mut run, mut opened) = (false, None);
-        egui::Window::new(s.item_search_folder)
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_min_width(tokens.layout.sidebar_width * 2.0);
+        let (mut run, mut opened, mut close) = (false, None, false);
+        let shown = overlay_dialog(
+            ctx,
+            tokens,
+            "folder search",
+            s.item_search_folder,
+            s.close,
+            tokens.layout.sidebar_width * 2.2,
+            |ui| {
+                let (control, colors, typography) =
+                    (&tokens.control, &tokens.colors, &tokens.typography);
                 ui.horizontal(|ui| {
-                    let field = ui.add(
-                        egui::TextEdit::singleline(&mut self.search.query)
-                            .hint_text(s.search_placeholder),
+                    let gap = ui.spacing().item_spacing.x;
+                    let button_text_width = ui
+                        .painter()
+                        .layout_no_wrap(
+                            s.item_find.to_owned(),
+                            FontId::new(typography.ui, FontFamily::Proportional),
+                            style::color(colors.on_accent),
+                        )
+                        .size()
+                        .x;
+                    let button_width =
+                        (button_text_width + 2.0 * control.space_md).max(control.space_xl * 2.5);
+                    let field_width =
+                        (ui.available_width() - button_width - gap - 2.0 * control.space_md)
+                            .max(control.hit_min * 3.0);
+                    let field = text_input(
+                        ui,
+                        tokens,
+                        &mut self.search.query,
+                        TextInputOptions {
+                            id: "folder search query",
+                            hint: s.search_placeholder,
+                            width: field_width,
+                            font_size: typography.ui,
+                            leading: Some(search_icon),
+                        },
                     );
                     if self.search.focus {
                         field.request_focus();
@@ -1090,34 +1111,74 @@ impl Shell {
                     }
                     if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
                         run = true;
+                        field.request_focus();
                     }
-                    if ui.button(s.item_find).clicked() {
+                    if style::primary_button(
+                        ui,
+                        tokens,
+                        s.item_find,
+                        egui::vec2(button_width, control.button_height),
+                    )
+                    .clicked()
+                    {
                         run = true;
                     }
                 });
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .max_height(tokens.layout.sidebar_width * 2.0)
-                    .show(ui, |ui| {
-                        if self.search.hits.is_empty() {
-                            ui.label(s.no_results);
-                        }
-                        for (path, line, text) in &self.search.hits {
-                            let name = path.file_name().map_or_else(String::new, |name| {
-                                name.to_string_lossy().into_owned()
-                            });
-                            let label = format!("{}:{}  {text}", name, line + 1);
-                            if ui.selectable_label(false, label).clicked() {
-                                opened = Some((path.clone(), *line));
-                            }
-                        }
+                ui.add_space(control.space_sm);
+                if self.search.query.trim().is_empty() {
+                    ui.add_space(control.space_xl);
+                    ui.vertical_centered(|ui| {
+                        dialog_copy(ui, tokens, s.folder_search_prompt);
                     });
-            });
-        self.search.open = open;
+                    ui.add_space(control.space_xl);
+                } else if self.search.hits.is_empty() {
+                    ui.add_space(control.space_xl);
+                    ui.vertical_centered(|ui| {
+                        dialog_copy(ui, tokens, s.no_results);
+                    });
+                    ui.add_space(control.space_xl);
+                } else {
+                    ui.label(
+                        RichText::new(s.match_count(self.search.hits.len()))
+                            .font(FontId::proportional(typography.caption))
+                            .color(style::color(colors.text_tertiary)),
+                    );
+                    egui::ScrollArea::vertical()
+                        .id_salt("folder search results")
+                        .max_height(tokens.layout.sidebar_width * 1.65)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = control.space_xs;
+                            for (path, line, text) in &self.search.hits {
+                                let name = path.file_name().map_or_else(
+                                    || String::from("?"),
+                                    |name| name.to_string_lossy().into_owned(),
+                                );
+                                if search_result_row(ui, tokens, &name, *line, text).clicked() {
+                                    opened = Some((path.clone(), *line));
+                                }
+                            }
+                        });
+                }
+                dialog_footer(ui, tokens, |ui| {
+                    if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                        close = true;
+                    }
+                });
+            },
+        );
+        if shown.is_some_and(|(_, closed)| closed)
+            || ctx.input(|input| input.key_pressed(Key::Escape))
+        {
+            close = true;
+        }
+        if close {
+            self.search.open = false;
+        }
         if run {
             self.run_search();
         }
         if let Some((path, line)) = opened {
+            self.search.open = false;
             self.open_file(path);
             self.jump = Some(editor::Jump::Line(line));
         }
@@ -1441,10 +1502,12 @@ impl Shell {
 
     fn theme_menu(&mut self, ui: &mut Ui) {
         let s = strings(self.lang);
-        if ui.radio(!self.dark, s.light).clicked() {
+        let tokens = self.tokens();
+        ui.spacing_mut().button_padding.x += tokens.control.space_lg;
+        if check_item(ui, &tokens, !self.dark, s.light, "") {
             self.set_dark(false);
         }
-        if ui.radio(self.dark, s.dark).clicked() {
+        if check_item(ui, &tokens, self.dark, s.dark, "") {
             self.set_dark(true);
         }
     }
@@ -1461,46 +1524,11 @@ impl Shell {
 
     // ── Row under the menu bar ────────────────────────────────────────
 
-    /// The row under the menu bar: the sidebar's tabs over the sidebar's
-    /// width, then the open documents.
+    /// The row under the menu bar: open documents, with new-tab pinned right.
     fn tab_row(&mut self, ui: &mut Ui, tokens: &Tokens) {
         let s = strings(self.lang);
         let control = &tokens.control;
         let row = ui.max_rect();
-        let sidebar = if self.sidebar_visible {
-            self.sidebar_width
-        } else {
-            0.0
-        };
-
-        if sidebar > 0.0 {
-            let mut tabs = ui.new_child(
-                UiBuilder::new()
-                    .id_salt("sidebar tabs")
-                    .max_rect(Rect::from_min_size(
-                        egui::pos2(row.left() + control.space_sm, row.top()),
-                        egui::vec2(sidebar - 2.0 * control.space_sm, row.height()),
-                    ))
-                    .layout(Layout::left_to_right(Align::Center)),
-            );
-            let mut switch = None;
-            for (tab, label) in [
-                (SidebarTab::Files, s.menu_file),
-                (SidebarTab::Outline, s.outline),
-            ] {
-                let selected = self.sidebar_tab == tab;
-                if chip(&mut tabs, label, selected, false, false, tokens)
-                    .response
-                    .clicked()
-                {
-                    switch = Some(tab);
-                }
-                tabs.add_space(control.space_xs);
-            }
-            if let Some(tab) = switch {
-                self.sidebar_tab = tab;
-            }
-        }
 
         // The "+" is pinned to the right edge; only the tabs scroll.
         let plus = control.hit_min;
@@ -1508,7 +1536,7 @@ impl Shell {
             UiBuilder::new()
                 .id_salt("documents")
                 .max_rect(Rect::from_min_max(
-                    egui::pos2(row.left() + sidebar + control.space_sm, row.top()),
+                    egui::pos2(row.left() + control.space_md, row.top()),
                     egui::pos2(
                         row.right() - control.space_sm - plus - control.space_xs,
                         row.bottom(),
@@ -1516,6 +1544,7 @@ impl Shell {
                 ))
                 .layout(Layout::left_to_right(Align::Center)),
         );
+        strip.spacing_mut().item_spacing.x = control.space_xs;
         let (active, tabs) = (self.active, self.tabs.as_slice());
         let (mut activated, mut closing): (Option<usize>, Option<usize>) = (None, None);
         ScrollArea::horizontal()
@@ -1523,12 +1552,11 @@ impl Shell {
             .show(&mut strip, |ui| {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     for (index, tab) in tabs.iter().enumerate() {
-                        let tab_chip = chip(
+                        let tab_chip = document_tab(
                             ui,
                             tab.name(s.untitled),
                             Some(index) == active,
                             tab.is_dirty(),
-                            true,
                             tokens,
                         );
                         if tab_chip.close.is_some_and(|close| close.clicked()) {
@@ -1545,7 +1573,6 @@ impl Shell {
                         {
                             tab_chip.response.scroll_to_me(Some(Align::Center));
                         }
-                        ui.add_space(control.space_xs);
                     }
                 });
             });
@@ -1574,22 +1601,42 @@ impl Shell {
 
     // ── Sidebar ───────────────────────────────────────────────────────
 
+    /// The sidebar's own view switches, kept under the document strip.
+    fn sidebar_tabs(&mut self, ui: &mut Ui, tokens: &Tokens) {
+        let s = strings(self.lang);
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), tokens.layout.tab_height),
+            Sense::hover(),
+        );
+        let mut tabs = ui.new_child(
+            UiBuilder::new()
+                .id_salt("sidebar tabs")
+                .max_rect(rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let mut switch = None;
+        for (tab, label) in [
+            (SidebarTab::Files, s.menu_file),
+            (SidebarTab::Outline, s.outline),
+        ] {
+            if sidebar_tab(&mut tabs, label, self.sidebar_tab == tab, tokens).clicked() {
+                switch = Some(tab);
+            }
+        }
+        if let Some(tab) = switch {
+            self.sidebar_tab = tab;
+        }
+    }
+
     fn sidebar(&mut self, ui: &mut Ui, tokens: &Tokens) {
-        ui.add_space(tokens.control.space_xs);
+        self.sidebar_tabs(ui, tokens);
+        ui.add_space(tokens.control.space_sm);
         match self.sidebar_tab {
             SidebarTab::Files => self.file_tree(ui, tokens),
             SidebarTab::Outline => self.outline(ui, tokens),
         }
-        // The separator against the page.
-        let rect = ui.max_rect();
         // Keep the panel as wide as it was given, however short the list is.
-        ui.expand_to_include_rect(rect);
-        let stroke = Stroke::new(
-            tokens.control.border_width,
-            style::color(tokens.colors.border),
-        );
-        ui.painter()
-            .vline(rect.right() - stroke.width * 0.5, rect.y_range(), stroke);
+        ui.expand_to_include_rect(ui.max_rect());
     }
 
     fn file_tree(&mut self, ui: &mut Ui, tokens: &Tokens) {
@@ -1668,6 +1715,35 @@ impl Shell {
     // ── Page and footer ───────────────────────────────────────────────
 
     fn content(&mut self, ui: &mut Ui, tokens: &Tokens) {
+        let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
+        // A single sheet of paper floats over the desk. Its width is readable,
+        // never a full-width pane, and its height fills the shelf below the docs.
+        let area = ui.max_rect();
+        let margin_y = control.space_md;
+        let sheet_width = (area.width() - 2.0 * control.space_lg)
+            .max(1.0)
+            .min(layout.content_max_width);
+        let sheet = Rect::from_min_size(
+            egui::pos2(area.center().x - sheet_width / 2.0, area.top() + margin_y),
+            egui::vec2(sheet_width, (area.height() - 2.0 * margin_y).max(1.0)),
+        );
+        let frame = egui::Frame::none()
+            .fill(style::color(colors.bg))
+            .stroke(Stroke::new(
+                control.border_width,
+                style::color(colors.border),
+            ))
+            .rounding(Rounding::same(control.radius_large))
+            .shadow(style::shadow(tokens));
+        ui.painter().add(frame.paint(sheet));
+        let mut sheet_ui = ui.new_child(
+            UiBuilder::new()
+                .id_salt("page sheet")
+                .max_rect(sheet)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        sheet_ui.set_clip_rect(sheet);
+
         let (jump, font_size) = (self.jump.take(), self.font_size);
         let found = if self.find.open {
             self.active_tab().map(|tab| {
@@ -1681,8 +1757,10 @@ impl Shell {
         };
         let tab = self.active.and_then(|index| self.tabs.get_mut(index));
         if let Some(tab) = tab {
-            if jump.is_some() {
-                ui.ctx()
+            // Find matches jump while the query field keeps the keyboard.
+            if jump.is_some() && !self.find.open {
+                sheet_ui
+                    .ctx()
                     .memory_mut(|memory| memory.request_focus(editor::edit_id(tab.id)));
             }
             let page = editor::Page {
@@ -1692,11 +1770,18 @@ impl Shell {
                 focus: self.focus_mode,
                 typewriter: self.typewriter,
             };
-            editor::show(ui, tab, tokens, font_size, &page, &mut self.images);
-            self.find_bar(ui, tokens);
+            editor::show(
+                &mut sheet_ui,
+                tab,
+                tokens,
+                font_size,
+                &page,
+                &mut self.images,
+            );
+            self.find_bar(&mut sheet_ui, tokens);
             return;
         }
-        self.empty_state(ui, tokens);
+        self.empty_state(&mut sheet_ui, tokens);
     }
 
     /// The floating find bar at the top right of the page.
@@ -1715,22 +1800,55 @@ impl Shell {
         let replacement = &mut self.find.replace;
         let (mut next, mut prev, mut close, mut changed) = (false, false, false, false);
         let (mut once, mut every) = (false, false);
-        let muted = style::color(tokens.colors.text_tertiary);
-        // Just under the page's top edge, hugging the right side.
+        let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+        let muted = style::color(colors.text_tertiary);
+        let shown = if count == 0 {
+            0
+        } else {
+            current.min(count - 1) + 1
+        };
+        let counter = format!("{shown}/{count}");
+        let counter_width = ui
+            .painter()
+            .layout_no_wrap(
+                counter.clone(),
+                FontId::new(typography.caption, FontFamily::Monospace),
+                muted,
+            )
+            .size()
+            .x;
         let page = ui.max_rect();
-        let top = page.top() - ui.ctx().screen_rect().top() + tokens.control.space_sm;
+        let bar_width = (tokens.layout.sidebar_width * 1.65)
+            .min((page.width() - 2.0 * control.space_md).max(control.hit_min * 4.0));
+        let field_width = (bar_width
+            - 3.0 * control.hit_min
+            - counter_width
+            - 8.0 * control.space_xs
+            - control.border_width)
+            .max(control.hit_min * 4.0);
+        // Inside the paper's top-right corner.
+        let top = page.top() - ui.ctx().screen_rect().top() + control.space_sm;
+        let right = ui.ctx().screen_rect().right() - page.right() + control.space_md;
         egui::Area::new(egui::Id::new("find bar"))
             .order(egui::Order::Foreground)
-            .anchor(Align2::RIGHT_TOP, egui::vec2(-tokens.control.space_lg, top))
+            .anchor(Align2::RIGHT_TOP, egui::vec2(-right, top))
             .show(ui.ctx(), |ui| {
-                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                style::overlay_frame(tokens, control.space_md).show(ui, |ui| {
+                    ui.set_width(bar_width);
                     ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.x = control.space_xs;
                         ui.horizontal(|ui| {
-                            let field = ui.add(
-                                egui::TextEdit::singleline(query)
-                                    .id(egui::Id::new("find query"))
-                                    .hint_text(s.find_hint)
-                                    .desired_width(160.0),
+                            let field = text_input(
+                                ui,
+                                tokens,
+                                query,
+                                TextInputOptions {
+                                    id: "find query",
+                                    hint: s.find_hint,
+                                    width: field_width,
+                                    font_size: typography.ui,
+                                    leading: Some(search_icon),
+                                },
                             );
                             if focus {
                                 field.request_focus();
@@ -1745,12 +1863,18 @@ impl Shell {
                                 }
                                 field.request_focus();
                             }
-                            let shown = if count == 0 {
-                                0
+                            let counter_color = if count == 0 && !query.is_empty() {
+                                colors.error_text
                             } else {
-                                current.min(count - 1) + 1
+                                colors.text_tertiary
                             };
-                            ui.label(RichText::new(format!("{shown}/{count}")).color(muted));
+                            ui.add_space(control.space_xs);
+                            ui.label(
+                                RichText::new(counter)
+                                    .font(FontId::new(typography.caption, FontFamily::Monospace))
+                                    .color(style::color(counter_color)),
+                            );
+                            vertical_rule(ui, tokens);
                             if icon_button(ui, tokens, find_prev_icon).clicked() {
                                 prev = true;
                             }
@@ -1762,22 +1886,50 @@ impl Shell {
                             }
                         });
                         if replacing {
+                            ui.add_space(control.space_sm);
                             ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(replacement)
-                                        .id(egui::Id::new("replace text"))
-                                        .hint_text(s.replace_hint)
-                                        .desired_width(160.0),
+                                ui.spacing_mut().item_spacing.x = control.space_sm;
+                                text_input(
+                                    ui,
+                                    tokens,
+                                    replacement,
+                                    TextInputOptions {
+                                        id: "replace text",
+                                        hint: s.replace_hint,
+                                        width: field_width,
+                                        font_size: typography.ui,
+                                        leading: None,
+                                    },
                                 );
                                 let has = count > 0;
-                                if ui.add_enabled(has, egui::Button::new(s.replace)).clicked() {
-                                    once = true;
-                                }
                                 if ui
-                                    .add_enabled(has, egui::Button::new(s.replace_all))
+                                    .add_enabled(
+                                        has,
+                                        egui::Button::new(s.replace)
+                                            .frame(false)
+                                            .min_size(egui::vec2(0.0, control.button_height)),
+                                    )
                                     .clicked()
                                 {
-                                    every = true;
+                                    once = true;
+                                }
+                                if has {
+                                    if style::primary_button(
+                                        ui,
+                                        tokens,
+                                        s.replace_all,
+                                        egui::vec2(0.0, control.button_height),
+                                    )
+                                    .clicked()
+                                    {
+                                        every = true;
+                                    }
+                                } else {
+                                    ui.add_enabled(
+                                        false,
+                                        egui::Button::new(s.replace_all)
+                                            .min_size(egui::vec2(0.0, control.button_height)),
+                                    );
                                 }
                             });
                         }
@@ -1856,12 +2008,13 @@ impl Shell {
     fn empty_state(&mut self, ui: &mut Ui, tokens: &Tokens) {
         let s = strings(self.lang);
         let (layout, typography, colors) = (&tokens.layout, &tokens.typography, &tokens.colors);
-        // The same column the editor uses: at most `content_max_width` wide,
-        // centered, with `content_pad_x` of air on both sides.
+        // The same column and breathing room the editor uses, so switching
+        // between an open tab and this empty page does not move the text.
         let available = ui.available_size();
         let column = available.x.min(layout.content_max_width);
-        let left = ui.min_rect().left() + (available.x - column) / 2.0 + layout.content_pad_x;
-        let width = column - 2.0 * layout.content_pad_x;
+        let padding = editor::page_padding(available, tokens);
+        let left = ui.min_rect().left() + (available.x - column) / 2.0 + padding.left;
+        let width = column - padding.left - padding.right;
         // Title, caption and the buttons, stacked in the vertical middle.
         let gap = tokens.control.space_lg;
         let height = typography.h1 * typography.line_height_heading
@@ -1924,14 +2077,14 @@ impl Shell {
             UiBuilder::new()
                 .id_salt("counts")
                 .max_rect(Rect::from_min_max(
-                    egui::pos2(rect.left() + control.space_md, rect.top()),
+                    egui::pos2(rect.left() + control.space_lg, rect.top()),
                     egui::pos2(rect.center().x, rect.bottom()),
                 ))
                 .layout(Layout::left_to_right(Align::Center)),
         );
         counts.spacing_mut().item_spacing.x = control.space_lg;
         if let Some(tab) = self.active_tab() {
-            let muted = style::color(tokens.colors.text_secondary);
+            let muted = style::color(tokens.colors.text_tertiary);
             let count = |text: &str| {
                 egui::Label::new(
                     RichText::new(text)
@@ -1984,35 +2137,47 @@ impl Shell {
             return;
         }
         let s = strings(self.lang);
-        let mut open = true;
         let mut restore = None;
-        egui::Window::new(s.version_history)
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.set_min_width(tokens.layout.sidebar_width);
-                ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
+        let mut close = false;
+        let shown = overlay_dialog(
+            ctx,
+            tokens,
+            "version history",
+            s.version_history,
+            s.close,
+            tokens.layout.sidebar_width * 1.8,
+            |ui| {
                 if self.versions.is_empty() {
-                    ui.label(s.no_history);
-                }
-                let time_width = tokens.layout.sidebar_width - tokens.control.space_xl;
-                for entry in &self.versions {
-                    ui.horizontal(|ui| {
-                        ui.add_sized(
-                            [time_width, tokens.control.menu_item_height],
-                            egui::Label::new(time_ago(entry.timestamp, self.lang)),
-                        );
-                        ui.label(size(entry.bytes));
-                        if ui.button(s.restore).clicked() {
-                            restore = Some(entry.id.clone());
-                        }
+                    ui.add_space(tokens.control.space_lg);
+                    ui.vertical_centered(|ui| {
+                        dialog_copy(ui, tokens, s.no_history);
                     });
+                    ui.add_space(tokens.control.space_lg);
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("version list")
+                        .max_height(tokens.layout.sidebar_width * 1.7)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
+                            for entry in &self.versions {
+                                let when = time_ago(entry.timestamp, self.lang);
+                                if version_row(ui, tokens, &when, &size(entry.bytes), s.restore) {
+                                    restore = Some(entry.id.clone());
+                                }
+                            }
+                        });
                 }
-            });
-        self.versions_open = open;
+                dialog_footer(ui, tokens, |ui| {
+                    if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                        close = true;
+                    }
+                });
+            },
+        );
+        let header_closed = shown.is_some_and(|(_, closed)| closed);
+        if close || header_closed || ctx.input(|input| input.key_pressed(Key::Escape)) {
+            self.versions_open = false;
+        }
         if let Some(id) = restore {
             self.restore_version(&id, ctx);
         }
@@ -2054,14 +2219,19 @@ impl Shell {
 
     fn dialogs(&mut self, ctx: &egui::Context, tokens: &Tokens) {
         let s = strings(self.lang);
-        // Kept above menus and popups.
-        let dialog = |title: &'static str| {
-            egui::Window::new(title)
-                .order(egui::Order::Foreground)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        };
+        let any_modal = self.prompted().is_some()
+            || self.error.is_some()
+            || self.conflict.is_some()
+            || self.about
+            || self.shortcuts_help
+            || self.settings
+            || self.versions_open
+            || self.search.open
+            || !self.recovered.is_empty();
+        if any_modal {
+            modal_backdrop(ctx, tokens, "dialog backdrop");
+        }
+        let escape = ctx.input(|input| input.key_pressed(Key::Escape));
 
         if let Some(index) = self.prompted() {
             // Escape answers "cancel".
@@ -2069,24 +2239,44 @@ impl Shell {
                 .input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
                 .then_some(Decision::Cancel);
             let name = self.tabs[index].name(s.untitled).to_owned();
-            dialog(s.unsaved_title).show(ctx, |ui| {
-                ui.add(egui::Label::new(RichText::new(name).font(FontId::new(
-                    tokens.typography.ui,
-                    FontFamily::Name(fonts::BOLD.into()),
-                ))));
-                ui.label(s.unsaved_body);
-                button_row(ui, tokens, |ui| {
-                    if style::primary_button(ui, tokens, s.save, egui::Vec2::ZERO).clicked() {
-                        decision = Some(Decision::Save);
-                    }
-                    if ui.button(s.dont_save).clicked() {
-                        decision = Some(Decision::Discard);
-                    }
-                    if ui.button(s.cancel).clicked() {
-                        decision = Some(Decision::Cancel);
-                    }
-                });
-            });
+            let shown = overlay_dialog(
+                ctx,
+                tokens,
+                "unsaved changes",
+                s.unsaved_title,
+                s.close,
+                tokens.layout.sidebar_width * 1.6,
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(name.as_str())
+                                .font(FontId::new(
+                                    tokens.typography.body,
+                                    FontFamily::Name(fonts::BOLD.into()),
+                                ))
+                                .color(style::color(tokens.colors.text)),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(name.clone());
+                    ui.add_space(tokens.control.space_xs);
+                    dialog_copy(ui, tokens, s.unsaved_body);
+                    dialog_footer(ui, tokens, |ui| {
+                        if style::primary_button(ui, tokens, s.save, egui::Vec2::ZERO).clicked() {
+                            decision = Some(Decision::Save);
+                        }
+                        if ui.button(s.dont_save).clicked() {
+                            decision = Some(Decision::Discard);
+                        }
+                        if ui.button(s.cancel).clicked() {
+                            decision = Some(Decision::Cancel);
+                        }
+                    });
+                },
+            );
+            if shown.is_some_and(|(_, closed)| closed) {
+                decision = Some(Decision::Cancel);
+            }
             match decision {
                 Some(Decision::Cancel) => self.prompt = None,
                 Some(Decision::Discard) => {
@@ -2099,35 +2289,83 @@ impl Shell {
         }
 
         if let Some((path, error)) = &self.error {
-            let mut close = false;
-            dialog(s.error_title).show(ctx, |ui| {
-                ui.label(path.to_string_lossy().into_owned());
-                ui.label(error.as_str());
-                button_row(ui, tokens, |ui| {
-                    close = ui.button(s.close).clicked();
-                });
-            });
+            let mut close = escape;
+            let path = path.to_string_lossy().into_owned();
+            let shown = overlay_dialog(
+                ctx,
+                tokens,
+                "error",
+                s.error_title,
+                s.close,
+                tokens.layout.sidebar_width * 1.6,
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(path.as_str())
+                                .monospace()
+                                .color(style::color(tokens.colors.text_secondary)),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(tokens.control.space_xs);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(error.as_str())
+                                .font(FontId::proportional(tokens.typography.ui))
+                                .color(style::color(tokens.colors.error_text)),
+                        )
+                        .wrap(),
+                    );
+                    dialog_footer(ui, tokens, |ui| {
+                        if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                            close = true;
+                        }
+                    });
+                },
+            );
+            if shown.is_some_and(|(_, closed)| closed) {
+                close = true;
+            }
             if close {
                 self.error = None;
             }
         }
 
         if let Some(path) = self.conflict.clone() {
-            let mut open = true;
+            let mut dismiss = escape;
             let (mut reload, mut keep) = (false, false);
-            dialog(s.conflict_title).open(&mut open).show(ctx, |ui| {
-                ui.label(path.to_string_lossy().into_owned());
-                ui.label(s.conflict_body);
-                button_row(ui, tokens, |ui| {
-                    if style::primary_button(ui, tokens, s.reload, egui::Vec2::ZERO).clicked() {
-                        reload = true;
-                    }
-                    if ui.button(s.keep_mine).clicked() {
-                        keep = true;
-                    }
-                });
-            });
-            if reload || keep || !open {
+            let shown = overlay_dialog(
+                ctx,
+                tokens,
+                "file conflict",
+                s.conflict_title,
+                s.close,
+                tokens.layout.sidebar_width * 1.7,
+                |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(path.to_string_lossy().into_owned())
+                                .monospace()
+                                .color(style::color(tokens.colors.text_secondary)),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(tokens.control.space_xs);
+                    dialog_copy(ui, tokens, s.conflict_body);
+                    dialog_footer(ui, tokens, |ui| {
+                        if style::primary_button(ui, tokens, s.reload, egui::Vec2::ZERO).clicked() {
+                            reload = true;
+                        }
+                        if ui.button(s.keep_mine).clicked() {
+                            keep = true;
+                        }
+                    });
+                },
+            );
+            if shown.is_some_and(|(_, closed)| closed) {
+                dismiss = true;
+            }
+            if reload || keep || dismiss {
                 self.conflict = None;
                 if let Some(index) = self
                     .tabs
@@ -2145,91 +2383,191 @@ impl Shell {
         }
 
         if self.about {
-            let (mut open, mut close) = (true, false);
-            dialog(s.about_title).open(&mut open).show(ctx, |ui| {
-                ui.add(egui::Label::new(RichText::new(s.about_title).font(
-                    FontId::new(tokens.typography.h2, FontFamily::Name(fonts::BOLD.into())),
-                )));
-                ui.label(s.about_subtitle);
-                button_row(ui, tokens, |ui| {
-                    close = ui.button(s.close).clicked();
-                });
-            });
-            self.about = open && !close;
+            let mut close = escape;
+            let shown = overlay_dialog(
+                ctx,
+                tokens,
+                "about",
+                s.item_about,
+                s.close,
+                tokens.layout.sidebar_width * 1.5,
+                |ui| {
+                    ui.add_space(tokens.control.space_xs);
+                    ui.vertical_centered(|ui| {
+                        let side = tokens.control.space_xl * 2.0;
+                        let (mark, _) =
+                            ui.allocate_exact_size(egui::vec2(side, side), Sense::hover());
+                        let painter = ui.painter();
+                        painter.rect_filled(
+                            mark,
+                            Rounding::same(tokens.control.radius_large),
+                            style::color(tokens.colors.accent_fill),
+                        );
+                        painter.text(
+                            mark.center(),
+                            Align2::CENTER_CENTER,
+                            "C",
+                            FontId::new(tokens.typography.h2, FontFamily::Name(fonts::BOLD.into())),
+                            style::color(tokens.colors.on_accent),
+                        );
+                        ui.add_space(tokens.control.space_md);
+                        ui.label(
+                            RichText::new(s.about_title)
+                                .font(FontId::new(
+                                    tokens.typography.h2,
+                                    FontFamily::Name(fonts::BOLD.into()),
+                                ))
+                                .color(style::color(tokens.colors.text)),
+                        );
+                        ui.add_space(tokens.control.space_xs);
+                        ui.label(
+                            RichText::new(s.about_subtitle)
+                                .font(FontId::proportional(tokens.typography.ui))
+                                .color(style::color(tokens.colors.text_secondary)),
+                        );
+                        ui.add_space(tokens.control.space_lg);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(s.about_tagline)
+                                    .font(FontId::proportional(tokens.typography.body))
+                                    .color(style::color(tokens.colors.text_secondary)),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(tokens.control.space_sm);
+                        ui.label(
+                            RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                                .font(FontId::monospace(tokens.typography.caption))
+                                .color(style::color(tokens.colors.text_tertiary)),
+                        );
+                    });
+                    dialog_footer(ui, tokens, |ui| {
+                        if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                            close = true;
+                        }
+                    });
+                },
+            );
+            if shown.is_some_and(|(_, closed)| closed) {
+                close = true;
+            }
+            if close {
+                self.about = false;
+            }
         }
 
         if self.shortcuts_help {
-            let (mut open, mut close) = (true, false);
-            dialog(s.item_shortcuts).open(&mut open).show(ctx, |ui| {
-                let left = [
-                    (s.menu_file, ""),
-                    (s.new_file, "Ctrl+N"),
-                    (s.open_file, "Ctrl+O"),
-                    (s.save, "Ctrl+S"),
-                    (s.item_save_as, "Ctrl+Shift+S"),
-                    (s.item_export_html, "Ctrl+Shift+E"),
-                    (s.item_close_tab, "Ctrl+W"),
-                    (s.settings, "Ctrl+,"),
-                    (s.menu_edit, ""),
-                    (s.item_find, "Ctrl+F"),
-                    (s.replace, "Ctrl+H"),
-                    (s.item_search_folder, "Ctrl+Shift+F"),
-                    (s.command_palette, "Ctrl+Shift+P"),
-                    (s.item_undo, "Ctrl+Z"),
-                    (s.item_redo, "Ctrl+Y"),
-                ];
-                let right = [
-                    (s.menu_paragraph, ""),
-                    (s.item_indent, "Ctrl+]"),
-                    (s.item_outdent, "Ctrl+["),
-                    (s.menu_format, ""),
-                    (s.item_bold, "Ctrl+B"),
-                    (s.item_italic, "Ctrl+I"),
-                    (s.item_link, "Ctrl+K"),
-                    (s.menu_view, ""),
-                    (s.item_toggle_sidebar, "Ctrl+Shift+B"),
-                    (s.item_source_mode, "Ctrl+/"),
-                    (s.item_zoom_in, "Ctrl+="),
-                    (s.item_zoom_out, "Ctrl+-"),
-                    (s.item_zoom_reset, "Ctrl+0"),
-                    (s.item_fullscreen, "F11"),
-                ];
-                ui.horizontal_top(|ui| {
-                    shortcut_grid(ui, tokens, "shortcuts", &left);
-                    ui.add_space(tokens.control.space_xl);
-                    shortcut_grid(ui, tokens, "shortcuts right", &right);
-                });
-                button_row(ui, tokens, |ui| {
-                    close = ui.button(s.close).clicked();
-                });
-            });
-            self.shortcuts_help = open && !close;
+            let mut close = escape;
+            let list_max_height = (ctx.screen_rect().height()
+                - tokens.control.space_xl * 5.0
+                - tokens.typography.h4 * 2.0
+                - tokens.control.button_height)
+                .max(tokens.control.space_xl * 6.0);
+            let shown = overlay_dialog(
+                ctx,
+                tokens,
+                "shortcuts",
+                s.item_shortcuts,
+                s.close,
+                tokens.layout.sidebar_width * 2.2,
+                |ui| {
+                    let left = [
+                        (s.menu_file, ""),
+                        (s.new_file, "Ctrl+N"),
+                        (s.open_file, "Ctrl+O"),
+                        (s.save, "Ctrl+S"),
+                        (s.item_save_as, "Ctrl+Shift+S"),
+                        (s.item_export_html, "Ctrl+Shift+E"),
+                        (s.item_close_tab, "Ctrl+W"),
+                        (s.settings, "Ctrl+,"),
+                        (s.menu_edit, ""),
+                        (s.item_find, "Ctrl+F"),
+                        (s.replace, "Ctrl+H"),
+                        (s.item_search_folder, "Ctrl+Shift+F"),
+                        (s.command_palette, "Ctrl+Shift+P"),
+                        (s.item_undo, "Ctrl+Z"),
+                        (s.item_redo, "Ctrl+Y"),
+                    ];
+                    let right = [
+                        (s.menu_paragraph, ""),
+                        (s.item_indent, "Ctrl+]"),
+                        (s.item_outdent, "Ctrl+["),
+                        (s.menu_format, ""),
+                        (s.item_bold, "Ctrl+B"),
+                        (s.item_italic, "Ctrl+I"),
+                        (s.item_link, "Ctrl+K"),
+                        (s.menu_view, ""),
+                        (s.item_toggle_sidebar, "Ctrl+Shift+B"),
+                        (s.item_source_mode, "Ctrl+/"),
+                        (s.item_zoom_in, "Ctrl+="),
+                        (s.item_zoom_out, "Ctrl+-"),
+                        (s.item_zoom_reset, "Ctrl+0"),
+                        (s.item_fullscreen, "F11"),
+                    ];
+                    egui::ScrollArea::vertical()
+                        .id_salt("shortcut list")
+                        .max_height(list_max_height)
+                        .show(ui, |ui| {
+                            ui.horizontal_top(|ui| {
+                                shortcut_grid(ui, tokens, "shortcuts", &left);
+                                ui.add_space(tokens.control.space_xl);
+                                shortcut_grid(ui, tokens, "shortcuts right", &right);
+                            });
+                        });
+                    dialog_footer(ui, tokens, |ui| {
+                        if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                            close = true;
+                        }
+                    });
+                },
+            );
+            if shown.is_some_and(|(_, closed)| closed) {
+                close = true;
+            }
+            if close {
+                self.shortcuts_help = false;
+            }
         }
 
         if self.settings {
-            let (mut open, mut close) = (true, false);
             let (mut lang, mut dark, mut sidebar) = (self.lang, self.dark, self.sidebar_visible);
-            dialog(s.settings).open(&mut open).show(ctx, |ui| {
-                ui.label(s.language);
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut lang, Lang::Zh, Lang::Zh.native_name());
-                    ui.add_space(tokens.control.space_md);
-                    ui.radio_value(&mut lang, Lang::En, Lang::En.native_name());
-                });
-                ui.add_space(tokens.control.space_sm);
-                ui.label(s.theme);
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut dark, false, s.light);
-                    ui.add_space(tokens.control.space_md);
-                    ui.radio_value(&mut dark, true, s.dark);
-                });
-                ui.add_space(tokens.control.space_sm);
-                ui.checkbox(&mut sidebar, s.item_toggle_sidebar);
-                ui.add_space(tokens.control.space_sm);
-                button_row(ui, tokens, |ui| {
-                    close = ui.button(s.close).clicked();
-                });
-            });
+            let mut close = escape;
+            let shown = overlay_dialog(
+                ctx,
+                tokens,
+                "settings",
+                s.settings,
+                s.close,
+                tokens.layout.sidebar_width * 1.65,
+                |ui| {
+                    settings_label(ui, tokens, s.language);
+                    if let Some(index) = segmented(
+                        ui,
+                        tokens,
+                        &[Lang::Zh.native_name(), Lang::En.native_name()],
+                        usize::from(lang != Lang::Zh),
+                    ) {
+                        lang = if index == 0 { Lang::Zh } else { Lang::En };
+                    }
+                    ui.add_space(tokens.control.space_lg);
+                    settings_label(ui, tokens, s.theme);
+                    if let Some(index) =
+                        segmented(ui, tokens, &[s.light, s.dark], usize::from(dark))
+                    {
+                        dark = index == 1;
+                    }
+                    ui.add_space(tokens.control.space_lg);
+                    switch_row(ui, tokens, s.show_sidebar, &mut sidebar);
+                    dialog_footer(ui, tokens, |ui| {
+                        if style::primary_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                            close = true;
+                        }
+                    });
+                },
+            );
+            if shown.is_some_and(|(_, closed)| closed) {
+                close = true;
+            }
             if lang != self.lang {
                 self.set_lang(lang);
             }
@@ -2239,31 +2577,56 @@ impl Shell {
             if sidebar != self.sidebar_visible {
                 self.set_sidebar(sidebar);
             }
-            self.settings = open && !close;
+            if close {
+                self.settings = false;
+            }
         }
         self.versions(ctx, tokens);
         self.folder_search(ctx, tokens);
 
         if !self.recovered.is_empty() {
             let (mut restore, mut discard) = (false, false);
-            dialog(s.recovery_title).show(ctx, |ui| {
-                ui.label(s.recovery_body);
-                for entry in &self.recovered {
-                    let name = entry.path.as_ref().map_or_else(
-                        || entry.name.clone(),
-                        |path| path.to_string_lossy().into_owned(),
-                    );
-                    ui.add(egui::Label::new(name).truncate());
-                }
-                button_row(ui, tokens, |ui| {
-                    if style::primary_button(ui, tokens, s.restore, egui::Vec2::ZERO).clicked() {
-                        restore = true;
-                    }
-                    if ui.button(s.discard).clicked() {
-                        discard = true;
-                    }
-                });
-            });
+            overlay_dialog(
+                ctx,
+                tokens,
+                "recovery",
+                s.recovery_title,
+                "",
+                tokens.layout.sidebar_width * 2.0,
+                |ui| {
+                    dialog_copy(ui, tokens, s.recovery_body);
+                    ui.add_space(tokens.control.space_sm);
+                    egui::ScrollArea::vertical()
+                        .id_salt("recovered files")
+                        .max_height(tokens.layout.sidebar_width * 0.9)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
+                            for entry in &self.recovered {
+                                let name = entry.path.as_ref().map_or_else(
+                                    || entry.name.clone(),
+                                    |path| path.to_string_lossy().into_owned(),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(name)
+                                            .font(FontId::monospace(tokens.typography.caption))
+                                            .color(style::color(tokens.colors.text_secondary)),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                        });
+                    dialog_footer(ui, tokens, |ui| {
+                        if style::primary_button(ui, tokens, s.restore, egui::Vec2::ZERO).clicked()
+                        {
+                            restore = true;
+                        }
+                        if ui.button(s.discard).clicked() {
+                            discard = true;
+                        }
+                    });
+                },
+            );
             if restore {
                 for entry in std::mem::take(&mut self.recovered) {
                     self.restore(entry);
@@ -2302,7 +2665,6 @@ impl Shell {
             return;
         }
         let s = strings(self.lang);
-        let (control, typography) = (&tokens.control, &tokens.typography);
         let query = self.palette.query.to_lowercase();
         let matches: Vec<Command> = Command::ALL
             .into_iter()
@@ -2320,18 +2682,30 @@ impl Shell {
         });
         self.palette.selected = self.palette.selected.min(last);
         let mut run = None;
-        let width = tokens.layout.palette_width;
+        let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+        let screen = ctx.screen_rect();
+        let padding = control.space_lg;
+        let width = tokens.layout.palette_width.min(
+            (screen.width() - 2.0 * (control.space_lg + padding)).max(control.space_xl * 12.0),
+        );
+        let outside = modal_backdrop(ctx, tokens, "palette backdrop").clicked();
         egui::Area::new(egui::Id::new("command palette"))
             .order(egui::Order::Foreground)
-            .anchor(Align2::CENTER_TOP, egui::vec2(0.0, typography.h1 * 2.0))
+            .anchor(Align2::CENTER_TOP, egui::vec2(0.0, typography.h1 * 1.8))
             .show(ctx, |ui| {
-                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                style::overlay_frame(tokens, padding).show(ui, |ui| {
                     ui.set_width(width);
-                    let field = ui.add(
-                        egui::TextEdit::singleline(&mut self.palette.query)
-                            .id(egui::Id::new("palette query"))
-                            .hint_text(s.palette_hint)
-                            .desired_width(width),
+                    let field = text_input(
+                        ui,
+                        tokens,
+                        &mut self.palette.query,
+                        TextInputOptions {
+                            id: "palette query",
+                            hint: s.palette_hint,
+                            width: width - 2.0 * control.space_md,
+                            font_size: typography.h4,
+                            leading: Some(search_icon),
+                        },
                     );
                     if std::mem::take(&mut self.palette.focus) {
                         field.request_focus();
@@ -2339,24 +2713,64 @@ impl Shell {
                     if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
                         run = matches.get(self.palette.selected).copied();
                     }
-                    ui.separator();
-                    egui::ScrollArea::vertical()
-                        .max_height(control.menu_item_height * 8.0)
-                        .show(ui, |ui| {
-                            // Rows read as one list, not as spaced paragraphs.
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            for (index, command) in matches.iter().enumerate() {
-                                let selected = index == self.palette.selected;
-                                if palette_row(ui, tokens, command.label(self.lang), selected)
-                                    .clicked()
-                                {
-                                    run = Some(*command);
-                                }
-                            }
+                    ui.add_space(control.space_sm);
+                    if matches.is_empty() {
+                        ui.add_space(control.space_xl);
+                        ui.vertical_centered(|ui| {
+                            dialog_copy(ui, tokens, s.palette_empty);
                         });
+                        ui.add_space(control.space_xl);
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt("palette matches")
+                            .max_height(control.button_height * 8.0 + control.space_xs * 16.0)
+                            .show(ui, |ui| {
+                                // Rows read as one list, not as spaced paragraphs.
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                for (index, command) in matches.iter().enumerate() {
+                                    let selected = index == self.palette.selected;
+                                    if palette_row(ui, tokens, command.label(self.lang), selected)
+                                        .clicked()
+                                    {
+                                        run = Some(*command);
+                                    }
+                                }
+                            });
+                    }
+                    ui.add_space(control.space_sm);
+                    let (rule, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), control.border_width),
+                        Sense::hover(),
+                    );
+                    ui.painter()
+                        .rect_filled(rule, Rounding::ZERO, style::color(colors.border));
+                    ui.add_space(control.space_sm);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = control.space_xs;
+                        kbd(ui, tokens, "↑↓");
+                        ui.label(
+                            RichText::new(s.palette_select)
+                                .font(FontId::proportional(typography.caption))
+                                .color(style::color(colors.text_tertiary)),
+                        );
+                        ui.add_space(control.space_sm);
+                        kbd(ui, tokens, "Enter");
+                        ui.label(
+                            RichText::new(s.palette_run)
+                                .font(FontId::proportional(typography.caption))
+                                .color(style::color(colors.text_tertiary)),
+                        );
+                        ui.add_space(control.space_sm);
+                        kbd(ui, tokens, "Esc");
+                        ui.label(
+                            RichText::new(s.close)
+                                .font(FontId::proportional(typography.caption))
+                                .color(style::color(colors.text_tertiary)),
+                        );
+                    });
                 });
             });
-        if ctx.input(|input| input.key_pressed(Key::Escape)) {
+        if outside || ctx.input(|input| input.key_pressed(Key::Escape)) {
             self.close_palette(ctx);
             return;
         }
@@ -2427,15 +2841,126 @@ impl Shell {
 // ── Small parts ────────────────────────────────────────────────────────
 
 /// A flat menu entry with its shortcut right-aligned.
-fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> egui::Button<'a> {
-    egui::Button::new(label).shortcut_text(shortcut)
+struct MenuItem<'a> {
+    label: &'a str,
+    shortcut: &'a str,
+}
+
+impl Widget for MenuItem<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let response = ui.add(egui::Button::new(self.label).shortcut_text(self.shortcut));
+        if response.clicked() {
+            ui.close_menu();
+        }
+        response
+    }
+}
+
+fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> MenuItem<'a> {
+    MenuItem { label, shortcut }
+}
+
+/// A hairline that separates groups inside a horizontal toolbar.
+fn vertical_rule(ui: &mut Ui, tokens: &Tokens) {
+    let height = tokens.typography.ui + tokens.control.space_sm;
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(tokens.control.border_width, height),
+        Sense::hover(),
+    );
+    ui.painter()
+        .rect_filled(rect, Rounding::ZERO, style::color(tokens.colors.border));
+}
+
+/// One hit of the folder search: a bold file name, its line number and a
+/// muted snippet on one line. Hover lifts only the text, never a border.
+fn search_result_row(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    name: &str,
+    line: usize,
+    snippet: &str,
+) -> Response {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(
+            ui.available_width(),
+            control.button_height + control.space_sm,
+        ),
+        Sense::click(),
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    if response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            Rounding::same(control.radius_small),
+            style::inset(tokens),
+        );
+    }
+    let inner_width = rect.width() - 2.0 * control.space_md;
+    let name_color = style::color(if response.hovered() {
+        colors.accent_text
+    } else {
+        colors.text
+    });
+    let file = row_text(
+        ui,
+        name,
+        FontId::new(typography.ui, FontFamily::Name(fonts::BOLD.into())),
+        name_color,
+        inner_width * 0.48,
+    );
+    let number = row_text(
+        ui,
+        &format!(":{}", line + 1),
+        FontId::new(typography.caption, FontFamily::Monospace),
+        style::color(colors.text_tertiary),
+        inner_width * 0.2,
+    );
+    let prefix = file.size().x + control.space_xs + number.size().x;
+    let snippet = row_text(
+        ui,
+        snippet.trim(),
+        FontId::proportional(typography.ui),
+        style::color(colors.text_secondary),
+        (inner_width - prefix - control.space_md).max(control.space_xl),
+    );
+    let painter = ui.painter();
+    let left = rect.left() + control.space_md;
+    let middle = rect.center().y;
+    painter.galley(
+        egui::pos2(left, middle - file.size().y / 2.0),
+        file.clone(),
+        name_color,
+    );
+    let number_x = left + file.size().x + control.space_xs;
+    painter.galley(
+        egui::pos2(number_x, middle - number.size().y / 2.0),
+        number.clone(),
+        style::color(colors.text_tertiary),
+    );
+    painter.galley(
+        egui::pos2(
+            number_x + number.size().x + control.space_md,
+            middle - snippet.size().y / 2.0,
+        ),
+        snippet,
+        style::color(colors.text_secondary),
+    );
+    response
 }
 
 /// A full-width row of the command palette.
 fn palette_row(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool) -> Response {
     let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
-    let size = egui::vec2(ui.available_width(), control.menu_item_height);
+    let size = egui::vec2(
+        ui.available_width(),
+        control.button_height + control.space_xs,
+    );
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if selected || response.hovered() {
         let fill = if selected {
             colors.accent_soft
@@ -2444,17 +2969,37 @@ fn palette_row(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool) -> Res
         };
         ui.painter()
             .rect_filled(rect, control.radius_small, style::color(fill));
+        if selected {
+            let left = rect.left();
+            let bar_rect = egui::Rect::from_min_size(
+                egui::pos2(left, rect.top() + control.space_sm),
+                egui::vec2(
+                    control.border_width * 2.0,
+                    rect.height() - 2.0 * control.space_sm,
+                ),
+            );
+            ui.painter().rect_filled(
+                bar_rect,
+                Rounding::same(control.border_width),
+                style::color(colors.accent),
+            );
+        }
     }
     let color = if selected {
         colors.accent_text
     } else {
         colors.text
     };
+    let font = if selected {
+        FontId::new(typography.ui, FontFamily::Name(fonts::BOLD.into()))
+    } else {
+        FontId::proportional(typography.ui)
+    };
     ui.painter().text(
         rect.left_center() + egui::vec2(control.space_md, 0.0),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(typography.ui),
+        font,
         style::color(color),
     );
     response
@@ -2465,10 +3010,8 @@ fn palette_row(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool) -> Res
 fn check_item(ui: &mut Ui, tokens: &Tokens, checked: bool, label: &str, shortcut: &str) -> bool {
     let response = ui.add(menu_item(label, shortcut));
     if checked {
-        let center = egui::pos2(
-            response.rect.left() + tokens.control.space_md + tokens.control.space_lg / 2.0,
-            response.rect.center().y,
-        );
+        let gutter = ui.spacing().button_padding.x - tokens.control.space_lg / 2.0;
+        let center = egui::pos2(response.rect.left() + gutter, response.rect.center().y);
         check_mark(
             ui.painter(),
             center,
@@ -2492,10 +3035,412 @@ fn button_row(ui: &mut Ui, tokens: &Tokens, buttons: impl FnOnce(&mut Ui)) {
     ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), buttons);
 }
 
+/// Dims the shell and takes its pointer input while a modal surface is up.
+fn modal_backdrop(ctx: &egui::Context, tokens: &Tokens, id: &str) -> Response {
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new(id))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .movable(false)
+        .interactable(true)
+        .constrain(false)
+        .show(ctx, |ui| {
+            let (rect, response) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter()
+                .rect_filled(rect, Rounding::ZERO, style::color(tokens.colors.scrim));
+            response
+        })
+        .inner
+}
+
+/// A borderless title bar: an accent tick for identity, the dialog title, and
+/// one quiet close button. Returns whether that button was clicked.
+fn overlay_header(ui: &mut Ui, tokens: &Tokens, title: &str, close_hint: &str) -> bool {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let mut close = false;
+    ui.horizontal(|ui| {
+        let height = typography.h4 * typography.line_height_heading;
+        let (mark, _) = ui.allocate_exact_size(
+            egui::vec2(control.focus_ring_width + control.space_xs, height),
+            Sense::hover(),
+        );
+        ui.painter().rect_filled(
+            Rect::from_center_size(
+                mark.center(),
+                egui::vec2(control.focus_ring_width, height * 0.78),
+            ),
+            Rounding::same(control.focus_ring_width / 2.0),
+            style::color(colors.accent),
+        );
+        ui.add(egui::Label::new(
+            RichText::new(title)
+                .font(FontId::new(
+                    typography.h4,
+                    FontFamily::Name(fonts::BOLD.into()),
+                ))
+                .color(style::color(colors.text)),
+        ));
+        if !close_hint.is_empty() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                close = icon_button(ui, tokens, close_icon)
+                    .on_hover_text(close_hint)
+                    .clicked();
+            });
+        }
+    });
+    close
+}
+
+/// The shared modal window: no egui title bar, the floating overlay surface,
+/// centered, and clamped so a narrow window keeps it on screen.
+fn overlay_dialog<R>(
+    ctx: &egui::Context,
+    tokens: &Tokens,
+    id: &str,
+    title: &str,
+    close_hint: &str,
+    width: f32,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<(R, bool)> {
+    let control = &tokens.control;
+    let max_width = (ctx.screen_rect().width() - 2.0 * (control.space_xl + control.space_lg))
+        .max(control.space_xl * 8.0);
+    egui::Window::new(title)
+        .id(egui::Id::new(id))
+        .title_bar(false)
+        .order(egui::Order::Foreground)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .frame(style::overlay_frame(tokens, control.space_xl))
+        .show(ctx, |ui| {
+            let width = width.min(max_width);
+            ui.set_width(width);
+            let close = overlay_header(ui, tokens, title, close_hint);
+            ui.add_space(control.space_md);
+            let result = add_contents(ui);
+            (result, close)
+        })
+        .and_then(|inner| inner.inner)
+}
+
+/// A hairline and the right-aligned actions that close every dialog.
+fn dialog_footer(ui: &mut Ui, tokens: &Tokens, buttons: impl FnOnce(&mut Ui)) {
+    let control = &tokens.control;
+    ui.add_space(control.space_lg);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), control.border_width),
+        Sense::hover(),
+    );
+    ui.painter()
+        .rect_filled(rect, Rounding::ZERO, style::color(tokens.colors.border));
+    ui.add_space(control.space_md);
+    button_row(ui, tokens, buttons);
+}
+
+/// Secondary explanatory copy inside a dialog.
+fn dialog_copy(ui: &mut Ui, tokens: &Tokens, text: &str) {
+    ui.add(
+        egui::Label::new(
+            RichText::new(text)
+                .font(FontId::proportional(tokens.typography.ui))
+                .color(style::color(tokens.colors.text_secondary)),
+        )
+        .wrap(),
+    );
+}
+
+/// A quiet input surface shared by the find bar, folder search and palette:
+/// a tinted field without an outline until it owns the keyboard.
+struct TextInputOptions<'a> {
+    id: &'a str,
+    hint: &'a str,
+    width: f32,
+    font_size: f32,
+    leading: Option<fn(&Painter, Pos2, Stroke)>,
+}
+
+fn text_input(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    text: &mut String,
+    options: TextInputOptions<'_>,
+) -> Response {
+    let TextInputOptions {
+        id,
+        hint,
+        width,
+        font_size,
+        leading,
+    } = options;
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let mut response = None;
+    let output = egui::Frame::none()
+        .fill(style::inset(tokens))
+        .rounding(Rounding::same(control.radius_medium))
+        .inner_margin(egui::Margin::symmetric(control.space_md, control.space_xs))
+        .show(ui, |ui| {
+            ui.set_width(width);
+            ui.horizontal(|ui| {
+                if let Some(icon) = leading {
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(control.space_lg, typography.body),
+                        Sense::hover(),
+                    );
+                    icon(
+                        ui.painter(),
+                        rect.center(),
+                        Stroke::new(control.border_width, style::color(colors.text_tertiary)),
+                    );
+                }
+                let field = ui.add(
+                    egui::TextEdit::singleline(text)
+                        .id(egui::Id::new(id))
+                        .frame(false)
+                        .desired_width(ui.available_width())
+                        .hint_text(hint)
+                        .font(FontId::proportional(font_size))
+                        .margin(egui::Margin::symmetric(0.0, control.space_xs)),
+                );
+                response = Some(field);
+            });
+        });
+    let focused = response.as_ref().is_some_and(Response::has_focus);
+    if focused {
+        ui.painter().rect_stroke(
+            output.response.rect,
+            Rounding::same(control.radius_medium),
+            Stroke::new(control.border_width, style::color(colors.accent)),
+        );
+    }
+    response.expect("the input is always drawn")
+}
+
+/// One side of a segmented control. The selected segment gets the surface
+/// color, an accent label and the bold face; the others stay quiet.
+fn choice_button(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    label: &str,
+    selected: bool,
+    width: f32,
+) -> Response {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width.max(control.hit_min), control.button_height),
+        Sense::click(),
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let rounding = Rounding::same(control.radius_small);
+    if selected {
+        ui.painter()
+            .rect_filled(rect, rounding, style::color(colors.overlay));
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, rounding, style::color(colors.border));
+    }
+    let family = if selected {
+        FontFamily::Name(fonts::BOLD.into())
+    } else {
+        FontFamily::Proportional
+    };
+    let color = if selected {
+        colors.accent_text
+    } else if response.hovered() {
+        colors.text
+    } else {
+        colors.text_secondary
+    };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::new(typography.ui, family),
+        style::color(color),
+    );
+    response
+}
+
+/// A segmented choice: equal-width options inside one rounded surface.
+/// Returns the newly clicked index, if any.
+fn segmented(ui: &mut Ui, tokens: &Tokens, labels: &[&str], selected: usize) -> Option<usize> {
+    let control = &tokens.control;
+    let margin = control.space_xs;
+    let gap = control.space_xs;
+    let width = ui.available_width() - 2.0 * margin;
+    let mut clicked = None;
+    egui::Frame::none()
+        .fill(style::inset(tokens))
+        .rounding(Rounding::same(control.radius_medium))
+        .inner_margin(egui::Margin::same(margin))
+        .show(ui, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.horizontal(|ui| {
+                let count = labels.len().max(1) as f32;
+                let each = (width - gap * (count - 1.0)) / count;
+                ui.set_width(width);
+                for (index, label) in labels.iter().enumerate() {
+                    if choice_button(ui, tokens, label, index == selected, each).clicked() {
+                        clicked = Some(index);
+                    }
+                }
+            });
+        });
+    clicked
+}
+
+/// A compact on/off switch; the whole 40-point row is clickable.
+fn toggle_switch(ui: &mut Ui, tokens: &Tokens, on: bool) -> Response {
+    let control = &tokens.control;
+    let track = egui::vec2(
+        control.hit_min + control.space_sm,
+        control.space_xl - control.space_xs,
+    );
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(track.x, control.hit_min), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let track_rect = Rect::from_center_size(rect.center(), track);
+    let color = if on {
+        tokens.colors.accent_fill
+    } else {
+        tokens.colors.border_strong
+    };
+    ui.painter().rect_filled(
+        track_rect,
+        Rounding::same(track.y / 2.0),
+        style::color(color),
+    );
+    let radius = (track.y - control.space_xs) / 2.0;
+    let travel = track.x / 2.0 - track.y / 2.0;
+    let x = rect.center().x + if on { travel } else { -travel };
+    ui.painter().circle_filled(
+        egui::pos2(x, rect.center().y),
+        radius,
+        style::color(tokens.colors.on_accent),
+    );
+    response
+}
+
+/// A small keycap. Used for shortcut hints in the palette and shortcut sheet.
+fn kbd(ui: &mut Ui, tokens: &Tokens, label: &str) {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        FontId::new(typography.caption, FontFamily::Monospace),
+        style::color(colors.text_secondary),
+    );
+    let padding = egui::vec2(control.space_xs + 1.0, control.space_xs / 2.0);
+    let (rect, _) = ui.allocate_exact_size(galley.size() + 2.0 * padding, Sense::hover());
+    let rounding = Rounding::same(control.radius_small);
+    let painter = ui.painter();
+    painter.rect_filled(rect, rounding, style::inset(tokens));
+    painter.rect_stroke(
+        rect,
+        rounding,
+        Stroke::new(control.border_width, style::color(colors.border)),
+    );
+    painter.galley(
+        rect.center() - galley.size() / 2.0,
+        galley,
+        style::color(colors.text_secondary),
+    );
+}
+
+/// One saved version: age and size on the left, a quiet accent action on the
+/// right. The row gets a soft wash on hover instead of a surrounding box.
+fn version_row(ui: &mut Ui, tokens: &Tokens, age: &str, bytes: &str, restore: &str) -> bool {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(
+            ui.available_width(),
+            control.button_height + control.space_sm,
+        ),
+        Sense::hover(),
+    );
+    if response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            Rounding::same(control.radius_small),
+            style::inset(tokens),
+        );
+    }
+    let inner = rect.shrink2(egui::vec2(control.space_md, 0.0));
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    child.add(egui::Label::new(
+        RichText::new(age)
+            .font(FontId::proportional(typography.ui))
+            .color(style::color(colors.text)),
+    ));
+    child.add_space(control.space_sm);
+    child.add(egui::Label::new(
+        RichText::new(bytes)
+            .font(FontId::new(typography.caption, FontFamily::Monospace))
+            .color(style::color(colors.text_tertiary)),
+    ));
+    let mut clicked = false;
+    child.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        clicked = ui
+            .add(
+                egui::Button::new(
+                    RichText::new(restore)
+                        .font(FontId::proportional(typography.ui))
+                        .color(style::color(colors.accent_text)),
+                )
+                .frame(false),
+            )
+            .clicked();
+    });
+    clicked
+}
+
+/// Small bold label above a settings control.
+fn settings_label(ui: &mut Ui, tokens: &Tokens, label: &str) {
+    ui.add(egui::Label::new(
+        RichText::new(label)
+            .font(FontId::new(
+                tokens.typography.ui,
+                FontFamily::Name(fonts::BOLD.into()),
+            ))
+            .color(style::color(tokens.colors.text)),
+    ));
+}
+
+/// A settings row with its switch pushed to the trailing edge.
+fn switch_row(ui: &mut Ui, tokens: &Tokens, label: &str, on: &mut bool) {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, control.button_height),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.add(egui::Label::new(
+                RichText::new(label)
+                    .font(FontId::proportional(typography.ui))
+                    .color(style::color(colors.text)),
+            ));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if toggle_switch(ui, tokens, *on).clicked() {
+                    *on = !*on;
+                }
+            });
+        },
+    );
+}
+
 /// One column of the shortcut sheet: a section name, then its actions.
 fn shortcut_grid(ui: &mut Ui, tokens: &Tokens, id: &str, rows: &[(&str, &str)]) {
     let bold = FontId::new(tokens.typography.ui, FontFamily::Name(fonts::BOLD.into()));
-    let muted = style::color(tokens.colors.text_secondary);
     egui::Grid::new(id)
         .num_columns(2)
         .spacing([tokens.control.space_xl, tokens.control.space_xs])
@@ -2505,7 +3450,7 @@ fn shortcut_grid(ui: &mut Ui, tokens: &Tokens, id: &str, rows: &[(&str, &str)]) 
                     ui.label(RichText::new(*label).font(bold.clone()));
                 } else {
                     ui.label(*label);
-                    ui.label(RichText::new(*keys).monospace().color(muted));
+                    kbd(ui, tokens, keys);
                 }
                 ui.end_row();
             }
@@ -2631,112 +3576,221 @@ fn hint(ui: &mut Ui, tokens: &Tokens, text: &str) {
     });
 }
 
-/// A hairline along an edge of `ui`, drawn just inside it so the panel's
-/// clip keeps all of it.
-fn bottom_rule(ui: &Ui, stroke: Stroke) {
-    let rect = ui.max_rect();
-    ui.painter()
-        .hline(rect.x_range(), rect.bottom() - stroke.width * 0.5, stroke);
-}
-
-fn top_rule(ui: &Ui, stroke: Stroke) {
-    let rect = ui.max_rect();
-    ui.painter()
-        .hline(rect.x_range(), rect.top() + stroke.width * 0.5, stroke);
-}
-
-/// A rounded text chip, the shape Typora gives its tabs: the sidebar's and
-/// the documents'. A closable chip's close button reaches at least `hit_min`
-/// in both directions.
-fn chip(
-    ui: &mut Ui,
-    label: &str,
-    selected: bool,
-    dirty: bool,
-    closable: bool,
-    tokens: &Tokens,
-) -> Chip {
+/// The mark in the menu bar: a small red tile plus the wordmark, ending in a
+/// hairline that separates identity from controls without a full-width rule.
+fn brand(ui: &mut Ui, tokens: &Tokens) {
     let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let wordmark = ui.painter().layout_no_wrap(
+        "ColaMD".to_owned(),
+        FontId::new(typography.title, FontFamily::Name(fonts::BOLD.into())),
+        style::color(colors.text),
+    );
+    let glyph = ui.painter().layout_no_wrap(
+        "C".to_owned(),
+        FontId::new(typography.ui, FontFamily::Name(fonts::BOLD.into())),
+        style::color(colors.on_accent),
+    );
+    let mark_size = control.space_xl - control.space_xs;
+    let gap = control.space_sm;
+    let width = mark_size + gap + wordmark.size().x + control.space_md + control.border_width;
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(width, ui.available_height()), Sense::hover());
+    let mark = Rect::from_center_size(
+        egui::pos2(rect.left() + mark_size / 2.0, rect.center().y),
+        egui::vec2(mark_size, mark_size),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(
+        mark,
+        Rounding::same(control.radius_small),
+        style::color(colors.accent_fill),
+    );
+    painter.galley(
+        mark.center() - glyph.size() / 2.0,
+        glyph,
+        style::color(colors.on_accent),
+    );
+    painter.galley(
+        egui::pos2(
+            mark.right() + gap,
+            rect.center().y - wordmark.size().y / 2.0,
+        ),
+        wordmark,
+        style::color(colors.text),
+    );
+    painter.vline(
+        rect.right() - control.border_width * 0.5,
+        (rect.center().y - control.space_sm)..=(rect.center().y + control.space_sm),
+        Stroke::new(control.border_width, style::color(colors.border_strong)),
+    );
+}
+
+/// A sidebar view switch: a quiet text label with a short accent underline
+/// while it is the selected view.
+fn sidebar_tab(ui: &mut Ui, label: &str, active: bool, tokens: &Tokens) -> Response {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let family = if active {
+        FontFamily::Name(fonts::BOLD.into())
+    } else {
+        FontFamily::Proportional
+    };
+    let font = FontId::new(typography.ui, family);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(
+            galley.size().x + 2.0 * control.space_md,
+            ui.available_height(),
+        ),
+        Sense::click(),
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let painter = ui.painter();
+    let color = style::color(if active || response.hovered() {
+        colors.text
+    } else {
+        colors.text_secondary
+    });
+    painter.galley(
+        egui::pos2(
+            rect.center().x - galley.size().x / 2.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley.clone(),
+        color,
+    );
+    if active {
+        let indicator = Rect::from_center_size(
+            egui::pos2(rect.center().x, rect.bottom() - control.space_xs),
+            egui::vec2(galley.size().x + control.space_sm, control.focus_ring_width),
+        );
+        painter.rect_filled(
+            indicator,
+            Rounding::same(control.focus_ring_width / 2.0),
+            style::color(colors.accent),
+        );
+    }
+    response
+}
+
+/// One line of text cut with an ellipsis at `max_width`; no wrapping, so the
+/// row can paint it itself and still know exactly where it ends.
+fn row_text(
+    ui: &Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_width: f32,
+) -> Arc<egui::Galley> {
+    let mut job = LayoutJob {
+        wrap: TextWrapping {
+            max_width: max_width.max(1.0),
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        },
+        ..Default::default()
+    };
+    job.append(
+        text,
+        0.0,
+        TextFormat {
+            font_id: font,
+            color,
+            ..Default::default()
+        },
+    );
+    ui.painter().layout_job(job)
+}
+
+/// The shared selected / hovered treatment for sidebar rows: a flush strip
+/// across the row and a short accent rule on its leading edge.
+fn row_surface(painter: &Painter, rect: Rect, active: bool, hovered: bool, tokens: &Tokens) {
+    let control = &tokens.control;
+    if active || hovered {
+        painter.rect_filled(
+            rect,
+            Rounding::ZERO,
+            style::color(tokens.colors.surface_alt),
+        );
+    }
+    if active {
+        let bar = Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top() + control.space_xs),
+            egui::pos2(
+                rect.left() + control.focus_ring_width,
+                rect.bottom() - control.space_xs,
+            ),
+        );
+        painter.rect_filled(
+            bar,
+            Rounding::same(control.focus_ring_width / 2.0),
+            style::color(tokens.colors.accent),
+        );
+    }
+}
+
+/// An open document tab, drawn as a plain label with its own close button:
+/// no box around it. Selection is carried by ink, weight and an underline.
+fn document_tab(ui: &mut Ui, label: &str, selected: bool, dirty: bool, tokens: &Tokens) -> Chip {
+    let (control, colors, typography, layout) = (
+        &tokens.control,
+        &tokens.colors,
+        &tokens.typography,
+        &tokens.layout,
+    );
     let text_color = style::color(if selected {
         colors.text
     } else {
         colors.text_secondary
     });
-    let close_text = {
-        let painter = ui.painter();
-        closable.then(|| {
-            painter.layout_no_wrap(
-                CLOSE.to_owned(),
-                FontId::new(typography.caption, FontFamily::Proportional),
-                style::color(colors.text_tertiary),
-            )
-        })
-    };
-    let close_width = close_text.as_ref().map_or(0.0, |galley| galley.size().x);
-    // The unsaved dot, between the name and the close button.
     let dot = if dirty {
         typography.caption / 2.0 + control.space_xs
     } else {
         0.0
     };
-    // Gap, glyph, padding.
-    let close_room = if closable {
-        (control.space_md + close_width + control.space_md).max(control.hit_min)
-    } else {
-        // The text is inset on the left, so the chip needs the same inset on
-        // the right to keep it centered.
-        control.space_md
-    };
-    // A long name is cut with an ellipsis instead of stretching the chip.
-    let text = {
-        let mut job = LayoutJob {
-            wrap: TextWrapping {
-                max_width: (tokens.layout.tab_max_width - control.space_md - dot - close_room)
-                    .max(control.space_lg),
-                max_rows: 1,
-                break_anywhere: true,
-                overflow_character: Some('…'),
-            },
-            ..Default::default()
-        };
-        job.append(
-            label,
-            0.0,
-            TextFormat {
-                font_id: FontId::new(typography.ui, FontFamily::Proportional),
-                color: text_color,
-                ..Default::default()
-            },
-        );
-        ui.painter().layout_job(job)
-    };
-    let text_width = text.size().x;
-    let size = egui::vec2(
-        control.space_md + text_width + dot + close_room,
-        typography.ui * typography.line_height_ui + 2.0 * control.space_xs,
+    let close_width = control.hit_min;
+    let left_pad = control.space_lg;
+    let max_text = (layout.tab_max_width - left_pad - dot - close_width).max(control.space_lg);
+    let text = row_text(
+        ui,
+        label,
+        FontId::new(typography.ui, FontFamily::Proportional),
+        text_color,
+        max_text,
     );
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let text_width = text.size().x;
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(left_pad + text_width + dot + close_width, layout.tab_height),
+        Sense::click(),
+    );
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let mut close = None;
     if !ui.is_rect_visible(rect) {
         return Chip { response, close };
     }
 
     let painter = ui.painter();
-    let (fill, stroke) = if selected {
-        (
-            style::color(colors.bg),
-            Stroke::new(control.border_width, style::color(colors.border_strong)),
-        )
-    } else if response.hovered() {
-        (style::color(colors.surface_alt), Stroke::NONE)
-    } else {
-        (egui::Color32::TRANSPARENT, Stroke::NONE)
-    };
-    painter.rect(rect, control.radius_small, fill, stroke);
+    if !selected && response.hovered() {
+        let hover = Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top() + control.space_sm),
+            egui::pos2(rect.right(), rect.bottom() - control.space_sm),
+        );
+        painter.rect_filled(
+            hover,
+            Rounding::same(control.radius_small),
+            style::color(colors.surface_alt),
+        );
+    }
     let text_pos = egui::pos2(
-        rect.left() + control.space_md,
+        rect.left() + left_pad,
         rect.center().y - text.size().y / 2.0,
     );
+    let elided = text.elided;
     painter.galley(text_pos, text, text_color);
     if dirty {
         let radius = typography.caption / 4.0;
@@ -2749,44 +3803,55 @@ fn chip(
             style::color(colors.accent),
         );
     }
-
-    if let Some(close_text) = close_text {
-        // Spread past the chip so the hit area is `hit_min` tall like every button.
-        let pad_y = (control.hit_min - rect.height()) / 2.0;
-        let close_rect = Rect::from_min_max(
-            egui::pos2(text_pos.x + text_width + dot, rect.top() - pad_y),
-            egui::pos2(rect.right(), rect.bottom() + pad_y),
+    if selected {
+        let width = text_width.max(control.space_xl);
+        let indicator = Rect::from_center_size(
+            egui::pos2(text_pos.x + width / 2.0, rect.bottom() - control.space_xs),
+            egui::vec2(width, control.focus_ring_width),
         );
-        let close_response = ui.interact(close_rect, response.id.with("close"), Sense::click());
-        let hovered = close_response.hovered();
-        if hovered {
-            // Inside the chip only, with the chip's own corner.
-            let inside = Rect::from_min_max(
-                egui::pos2(close_rect.left(), rect.top() + control.border_width),
-                egui::pos2(
-                    rect.right() - control.border_width,
-                    rect.bottom() - control.border_width,
-                ),
-            );
-            painter.rect_filled(
-                inside,
-                Rounding {
-                    nw: 0.0,
-                    sw: 0.0,
-                    ..control.radius_small.into()
-                },
-                style::color(colors.accent_soft),
-            );
-        }
-        let close_color = style::color(if hovered {
-            colors.accent_text
-        } else {
-            colors.text_tertiary
-        });
-        let close_pos = close_rect.center() - close_text.size() / 2.0;
-        painter.galley(close_pos, close_text, close_color);
-        close = Some(close_response);
+        painter.rect_filled(
+            indicator,
+            Rounding::same(control.focus_ring_width / 2.0),
+            style::color(colors.accent),
+        );
     }
+
+    let close_rect = Rect::from_min_size(
+        egui::pos2(text_pos.x + text_width + dot, rect.top()),
+        egui::vec2(close_width, rect.height()),
+    );
+    let close_response = ui.interact(close_rect, response.id.with("close"), Sense::click());
+    let close_response = close_response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hovered = close_response.hovered();
+    if hovered {
+        let hit = Rect::from_center_size(
+            close_rect.center(),
+            egui::vec2(control.space_xl, control.space_xl),
+        );
+        painter.rect_filled(
+            hit,
+            Rounding::same(control.radius_small),
+            style::color(colors.surface_alt),
+        );
+    }
+    let icon_color = style::color(if hovered {
+        colors.text
+    } else if selected {
+        colors.text_secondary
+    } else {
+        colors.text_tertiary
+    });
+    close_icon(
+        painter,
+        close_rect.center(),
+        Stroke::new(control.border_width, icon_color),
+    );
+    close = Some(close_response);
+    let response = if elided {
+        response.on_hover_text(label.to_owned())
+    } else {
+        response
+    };
     Chip { response, close }
 }
 
@@ -2796,11 +3861,8 @@ fn icon_button(ui: &mut Ui, tokens: &Tokens, icon: fn(&Painter, Pos2, Stroke)) -
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(control.hit_min, control.hit_min), Sense::click());
     if response.hovered() {
-        ui.painter().rect_filled(
-            rect,
-            control.radius_small,
-            style::color(tokens.colors.surface_alt),
-        );
+        ui.painter()
+            .rect_filled(rect, control.radius_small, style::inset(tokens));
     }
     let color = style::color(if response.hovered() {
         tokens.colors.text
@@ -2816,6 +3878,16 @@ fn icon_button(ui: &mut Ui, tokens: &Tokens, icon: fn(&Painter, Pos2, Stroke)) -
 }
 
 // The numbers below are the icons' own geometry, in points.
+
+/// A magnifier: the quiet leading mark of every search field.
+fn search_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
+    let lens = center + egui::vec2(-1.0, -1.0);
+    painter.circle_stroke(lens, 4.0, stroke);
+    painter.line_segment(
+        [lens + egui::vec2(3.0, 3.0), center + egui::vec2(5.0, 5.0)],
+        stroke,
+    );
+}
 
 /// New tab.
 fn plus_icon(painter: &Painter, center: Pos2, stroke: Stroke) {
@@ -2927,121 +3999,129 @@ fn page_icon(painter: &Painter, at: Pos2, stroke: Stroke) {
 
 /// One file-tree row: a chevron for a folder, a page for a document.
 fn tree_row(ui: &mut Ui, entry: &TreeEntry, selected: bool, tokens: &Tokens) -> Response {
-    let (control, colors) = (&tokens.control, &tokens.colors);
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), control.hit_min),
         Sense::click(),
     );
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        // Inset so the highlight does not touch the panel's edges.
-        let highlight = Rect::from_min_max(
-            egui::pos2(rect.left() + control.space_xs, rect.top()),
-            egui::pos2(rect.right() - control.space_xs, rect.bottom()),
-        );
-        if selected {
-            painter.rect_filled(
-                highlight,
-                control.radius_small,
-                style::color(colors.accent_soft),
-            );
-        } else if response.hovered() {
-            painter.rect_filled(
-                highlight,
-                control.radius_small,
-                style::color(colors.surface_alt),
-            );
-        }
-        let glyph = egui::pos2(
-            highlight.left() + control.space_xs + entry.depth as f32 * control.space_lg,
-            rect.center().y,
-        );
-        let stroke = Stroke::new(control.border_width, style::color(colors.text_secondary));
-        if entry.dir {
-            chevron_icon(painter, glyph, entry.expanded, stroke);
-        } else {
-            page_icon(painter, glyph, stroke);
-        }
-        let name = entry
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy())
-            .unwrap_or_default();
-        let text = Rect::from_min_max(
-            egui::pos2(glyph.x + control.space_lg, rect.top()),
-            egui::pos2(highlight.right() - control.space_xs, rect.bottom()),
-        );
-        let mut cell = ui.new_child(
-            UiBuilder::new()
-                .id_salt(&entry.path)
-                .max_rect(text)
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        cell.add(egui::Label::new(name).truncate());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !ui.is_rect_visible(rect) {
+        return response;
     }
-    response
+    let hovered = response.hovered();
+    let painter = ui.painter();
+    row_surface(painter, rect, selected, hovered, tokens);
+    let glyph = egui::pos2(
+        rect.left() + control.space_lg + entry.depth as f32 * control.space_lg,
+        rect.center().y,
+    );
+    let icon_color = style::color(if selected || hovered {
+        colors.text
+    } else {
+        colors.text_secondary
+    });
+    let stroke = Stroke::new(control.border_width, icon_color);
+    if entry.dir {
+        chevron_icon(painter, glyph, entry.expanded, stroke);
+    } else {
+        page_icon(painter, glyph, stroke);
+    }
+    let name = entry
+        .path
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default();
+    let text_left = glyph.x + control.space_md;
+    let text_color = style::color(if selected || hovered {
+        colors.text
+    } else {
+        colors.text_secondary
+    });
+    let galley = row_text(
+        ui,
+        &name,
+        FontId::new(typography.ui, FontFamily::Proportional),
+        text_color,
+        rect.right() - control.space_lg - text_left,
+    );
+    let elided = galley.elided;
+    painter.galley(
+        egui::pos2(text_left, rect.center().y - galley.size().y / 2.0),
+        galley,
+        text_color,
+    );
+    if elided {
+        response.on_hover_text(name.into_owned())
+    } else {
+        response
+    }
 }
 
-/// One outline row: a dot and the heading, indented by its level.
+/// One outline row: just the heading, stepped in by its level. Weight and ink
+/// carry the hierarchy; selection gets an accent rule instead of a pill.
 fn outline_row(ui: &mut Ui, heading: &Heading, tokens: &Tokens, active: bool) -> Response {
-    let (control, colors) = (&tokens.control, &tokens.colors);
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), control.hit_min),
         Sense::click(),
     );
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        if active || response.hovered() {
-            let highlight = Rect::from_min_max(
-                egui::pos2(rect.left() + control.space_xs, rect.top()),
-                egui::pos2(rect.right() - control.space_xs, rect.bottom()),
-            );
-            painter.rect_filled(
-                highlight,
-                control.radius_small,
-                style::color(if active {
-                    colors.accent_soft
-                } else {
-                    colors.surface_alt
-                }),
-            );
-        }
-        let indent = usize::from(heading.level.saturating_sub(1)) as f32;
-        let dot = egui::pos2(
-            rect.left() + control.space_md + indent * control.space_lg,
-            rect.center().y,
-        );
-        painter.circle_filled(
-            dot,
-            control.border_width,
-            style::color(if active {
-                colors.accent
-            } else if heading.level == 1 {
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let hovered = response.hovered();
+    let painter = ui.painter();
+    row_surface(painter, rect, active, hovered, tokens);
+    let level = heading.level.max(1);
+    let indent = control.space_lg
+        + control.space_xs
+        + usize::from(level.saturating_sub(1)) as f32 * control.space_md;
+    let text_left = rect.left() + indent;
+    let bold = active || level == 1;
+    let family = if bold {
+        FontFamily::Name(fonts::BOLD.into())
+    } else {
+        FontFamily::Proportional
+    };
+    let (size, color) = if active || level == 1 {
+        (typography.ui, colors.text)
+    } else if level == 2 {
+        (
+            typography.ui,
+            if hovered {
+                colors.text
+            } else {
                 colors.text_secondary
+            },
+        )
+    } else {
+        (
+            typography.caption,
+            if hovered {
+                colors.text
             } else {
                 colors.text_tertiary
-            }),
-        );
-        let text = Rect::from_min_max(
-            egui::pos2(dot.x + control.space_sm, rect.top()),
-            egui::pos2(rect.right() - control.space_xs, rect.bottom()),
-        );
-        let mut cell = ui.new_child(
-            UiBuilder::new()
-                .id_salt(("outline", heading.line))
-                .max_rect(text)
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        let label = if active {
-            RichText::new(heading.title.as_str()).color(style::color(colors.accent_text))
-        } else if heading.level == 1 {
-            RichText::new(heading.title.as_str())
-        } else {
-            RichText::new(heading.title.as_str()).color(style::color(colors.text_secondary))
-        };
-        cell.add(egui::Label::new(label).truncate());
+            },
+        )
+    };
+    let galley = row_text(
+        ui,
+        heading.title.as_str(),
+        FontId::new(size, family),
+        style::color(color),
+        rect.right() - control.space_lg - text_left,
+    );
+    let elided = galley.elided;
+    painter.galley(
+        egui::pos2(text_left, rect.center().y - galley.size().y / 2.0),
+        galley,
+        style::color(color),
+    );
+    if elided {
+        response.on_hover_text(heading.title.clone())
+    } else {
+        response
     }
-    response
 }
 
 impl eframe::App for Shell {
@@ -3081,13 +4161,11 @@ impl eframe::App for Shell {
         let tokens = self.tokens();
         self.dropped_files(ctx, &tokens);
         let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
-        let border = Stroke::new(control.border_width, style::color(colors.border));
 
         egui::TopBottomPanel::top("menubar")
             .exact_height(layout.menubar_height)
             .frame(egui::Frame::none().fill(style::color(colors.surface)))
             .show(ctx, |ui| {
-                bottom_rule(ui, border);
                 let rect = ui.max_rect();
                 let mut bar = ui.new_child(
                     UiBuilder::new()
@@ -3098,22 +4176,22 @@ impl eframe::App for Shell {
                         ))
                         .layout(Layout::left_to_right(Align::Center)),
                 );
+                bar.spacing_mut().button_padding = egui::vec2(control.space_sm, control.space_xs);
+                brand(&mut bar, &tokens);
                 egui::menu::bar(&mut bar, |ui| self.menu_bar(ui));
             });
 
         egui::TopBottomPanel::top("tab row")
             .exact_height(layout.tab_height)
-            .frame(egui::Frame::none().fill(style::color(colors.bg)))
+            .frame(egui::Frame::none().fill(style::color(colors.surface)))
             .show(ctx, |ui| {
                 self.tab_row(ui, &tokens);
-                bottom_rule(ui, border);
             });
 
         egui::TopBottomPanel::bottom("footer")
             .exact_height(layout.statusbar_height)
             .frame(egui::Frame::none().fill(style::color(colors.surface)))
             .show(ctx, |ui| {
-                top_rule(ui, border);
                 self.footer(ui, &tokens);
             });
 
@@ -3127,7 +4205,7 @@ impl eframe::App for Shell {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(style::color(colors.bg)))
+            .frame(egui::Frame::none().fill(style::color(colors.surface)))
             .show(ctx, |ui| self.content(ui, &tokens));
 
         self.dialogs(ctx, &tokens);

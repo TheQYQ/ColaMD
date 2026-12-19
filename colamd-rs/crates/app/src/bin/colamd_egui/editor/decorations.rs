@@ -37,15 +37,17 @@ pub struct Band {
 }
 
 /// The bands for the block spans in `spans`, in galley space: the text origin
-/// is (0, 0) and every band is `width` wide.
+/// is (0, 0). Code and quote bands use the left gutter beside the text, so
+/// their rects may begin left of 0; they stay inside the page padding.
 pub fn bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> Vec<Band> {
-    let mut bands = Vec::new();
+    let mut bands = code_bands(galley, spans, width, tokens);
     for span in spans {
         let Some(rect) = span_rect(galley, span.range.clone(), width) else {
             continue;
         };
         for kind in kinds(span.style).into_iter().flatten() {
             match kind {
+                Kind::CodeBlock | Kind::BlockQuote => {}
                 Kind::ListBullet => bands.extend(bullet(galley, &span.range, rect)),
                 Kind::TaskBox { checked } => {
                     bands.extend(task_box(galley, &span.range, rect, checked));
@@ -54,16 +56,167 @@ pub fn bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> Ve
             }
         }
     }
-    bands.extend(table(galley, spans, width, tokens));
+    bands.extend(quote_bands(galley, spans, width, tokens));
+    bands.extend(table(galley, spans, width));
     bands
+}
+
+/// The horizontal room block chrome may take from the page padding: the
+/// theme's gutter, capped so bands never paint outside the page.
+fn band_padding(tokens: &Tokens) -> f32 {
+    tokens.control.space_md.min(tokens.layout.content_pad_x)
+}
+
+/// The code block backdrops: every row of a block, widened into the gutter so
+/// the text is not flush with the background's sides. Syntax highlighting
+/// splits a block into many spans, so join their row rectangles into one
+/// band per block instead of letting every row round and scallop its edges.
+fn code_bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> Vec<Band> {
+    let pad = band_padding(tokens);
+    let mut rects: Vec<Rect> = spans
+        .iter()
+        .filter(|span| span.style.code_block)
+        .filter_map(|span| span_rect(galley, span.range.clone(), width))
+        .collect();
+    rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let mut bands: Vec<Band> = Vec::new();
+    for rect in rects {
+        if let Some(last) = bands
+            .last_mut()
+            .filter(|band| rect.top() <= band.rect.bottom() + 0.5)
+        {
+            last.rect.max.y = last.rect.max.y.max(rect.bottom());
+            continue;
+        }
+        bands.push(Band {
+            kind: Kind::CodeBlock,
+            rect: Rect::from_min_max(
+                Pos2::new(-pad, rect.top()),
+                Pos2::new(width + pad, rect.bottom()),
+            ),
+        });
+    }
+    bands
+}
+
+/// The bars of every block quote: one per nesting level, each in the left
+/// gutter, merged over consecutive rows. Deeper levels step further left;
+/// levels that would leave the page padding are skipped.
+fn quote_bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> Vec<Band> {
+    if !spans.iter().any(|span| span.style.block_quote) {
+        return Vec::new();
+    }
+    let mut quoted = vec![false; galley.rows.len()];
+    for span in spans.iter().filter(|span| span.style.block_quote) {
+        let Some(rect) = span_rect(galley, span.range.clone(), width) else {
+            continue;
+        };
+        for (index, row) in galley.rows.iter().enumerate() {
+            let center = row.rect.center().y;
+            if rect.top() <= center && center <= rect.bottom() {
+                quoted[index] = true;
+            }
+        }
+    }
+    // The visual rows and the source lines behind them: a wrapped row keeps
+    // its line's markers, and a lazy continuation keeps the depth above it.
+    let text = galley.text();
+    let line_depths = quote_line_depths(text, spans);
+    let mut chars = text.chars();
+    let mut line = 0usize;
+    let mut last = 0usize;
+    let mut depths = Vec::with_capacity(galley.rows.len());
+    for (index, row) in galley.rows.iter().enumerate() {
+        let depth = line_depths.get(line).copied().unwrap_or(0);
+        let depth = if quoted[index] {
+            let depth = if depth == 0 { last.max(1) } else { depth };
+            last = depth;
+            depth
+        } else {
+            last = 0;
+            0
+        };
+        depths.push(depth);
+        for _ in &row.glyphs {
+            chars.next();
+        }
+        if row.ends_with_newline {
+            for ch in chars.by_ref() {
+                if ch == '\n' {
+                    line += 1;
+                    break;
+                }
+            }
+        }
+    }
+
+    let bar = tokens.control.border_width * 3.0;
+    let step = bar + tokens.control.space_xs;
+    let gutter = band_padding(tokens);
+    let mut bands = Vec::new();
+    for level in 0usize.. {
+        let left = -(gutter + level as f32 * step);
+        if left < -tokens.layout.content_pad_x {
+            break;
+        }
+        let mut run: Option<(f32, f32)> = None;
+        for (index, depth) in depths.iter().enumerate() {
+            let row = &galley.rows[index].rect;
+            if *depth > level {
+                run = Some(match run {
+                    Some((top, _)) => (top, row.bottom()),
+                    None => (row.top(), row.bottom()),
+                });
+            } else if let Some((top, bottom)) = run.take() {
+                bands.push(Band {
+                    kind: Kind::BlockQuote,
+                    rect: Rect::from_min_max(Pos2::new(left, top), Pos2::new(width, bottom)),
+                });
+            }
+        }
+        if let Some((top, bottom)) = run {
+            bands.push(Band {
+                kind: Kind::BlockQuote,
+                rect: Rect::from_min_max(Pos2::new(left, top), Pos2::new(width, bottom)),
+            });
+        }
+    }
+    bands
+}
+
+/// How many quote markers open each line of `text`, read from the quote
+/// marker spans so a `>` inside quoted code is not mistaken for a marker.
+fn quote_line_depths(text: &str, spans: &[Span]) -> Vec<usize> {
+    let breaks: Vec<usize> = text.match_indices('\n').map(|(at, _)| at).collect();
+    let mut depths = vec![0usize; breaks.len() + 1];
+    for span in spans
+        .iter()
+        .filter(|span| span.style.block_quote && span.style.marker)
+    {
+        let Some(slice) = text.get(span.range.clone()) else {
+            continue;
+        };
+        for (offset, _) in slice.match_indices('>') {
+            let line = breaks.partition_point(|&newline| newline < span.range.start + offset);
+            depths[line] += 1;
+        }
+    }
+    depths
+}
+
+/// A table row as the layout sees it.
+struct TableRow {
+    rect: Rect,
+    header: bool,
+    /// Runs of cell spans on the row, in column order. Contiguous spans
+    /// belong to the same cell.
+    cells: Vec<Range<usize>>,
 }
 
 /// A table's chrome: the rule under its header and the lines between its
 /// columns, which the layout has already aligned.
-fn table(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> Vec<Band> {
-    // Rows in text order: their rect, whether they are header, and where
-    // their `|` sit.
-    let mut rows: Vec<(Rect, bool, Vec<f32>)> = Vec::new();
+fn table(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
+    let mut rows: Vec<TableRow> = Vec::new();
     for span in spans {
         if !(span.style.table_header || span.style.table_cell) {
             continue;
@@ -71,66 +224,95 @@ fn table(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> Vec<Ba
         let Some(rect) = span_rect(galley, span.range.clone(), width) else {
             continue;
         };
-        if span.style.marker && !span.style.table_cell && span.range.len() == 1 {
-            let x = pos_of(galley, span.range.start);
-            if let Some(row) = rows.last_mut() {
-                row.2.push(x);
+        let row = match rows.last_mut() {
+            Some(row) if (row.rect.top() - rect.top()).abs() < 0.5 => row,
+            _ => {
+                rows.push(TableRow {
+                    rect,
+                    header: false,
+                    cells: Vec::new(),
+                });
+                rows.last_mut().expect("the row was just pushed")
             }
-            continue;
-        }
-        match rows.last_mut() {
-            Some((row, header, _)) if (row.top() - rect.top()).abs() < 0.5 => {
-                row.max.y = row.max.y.max(rect.bottom());
-                *header |= span.style.table_header;
+        };
+        row.rect.max.y = row.rect.max.y.max(rect.bottom());
+        row.header |= span.style.table_header;
+        if span.style.table_cell {
+            match row.cells.last_mut() {
+                Some(cell) if cell.end == span.range.start => cell.end = span.range.end,
+                _ => row.cells.push(span.range.clone()),
             }
-            _ => rows.push((rect, span.style.table_header, Vec::new())),
         }
     }
 
     // Rows of one table are contiguous; a blank line between them splits.
     let mut bands = Vec::new();
-    let mut group: Vec<&(Rect, bool, Vec<f32>)> = Vec::new();
+    let mut group: Vec<&TableRow> = Vec::new();
+    let bounds = glyph_bounds(galley);
     for row in &rows {
         if let Some(last) = group.last()
-            && row.0.top() > last.0.bottom() + 0.5
+            && row.rect.top() > last.rect.bottom() + 0.5
         {
-            table_chrome(&mut bands, &group, tokens);
+            table_chrome(&mut bands, &group, galley.text(), &bounds);
             group.clear();
         }
         group.push(row);
     }
-    table_chrome(&mut bands, &group, tokens);
+    table_chrome(&mut bands, &group, galley.text(), &bounds);
     bands
 }
 
 /// One table's rule and column lines, from its rows.
-fn table_chrome(bands: &mut Vec<Band>, rows: &[&(Rect, bool, Vec<f32>)], tokens: &Tokens) {
+fn table_chrome(
+    bands: &mut Vec<Band>,
+    rows: &[&TableRow],
+    text: &str,
+    glyphs: &[Option<(f32, f32)>],
+) {
     let Some(first) = rows.first() else {
         return;
     };
-    let top = first.0.top();
-    let bottom = rows.last().map_or(top, |row| row.0.bottom());
+    let top = first.rect.top();
+    let bottom = rows.last().map_or(top, |row| row.rect.bottom());
     // The header closes with a rule under its delimiter row.
     for (index, row) in rows.iter().enumerate() {
-        let next_is_header = rows.get(index + 1).is_some_and(|next| next.1);
-        if row.1 && !next_is_header {
+        let next_is_header = rows.get(index + 1).is_some_and(|next| next.header);
+        if row.header && !next_is_header {
             bands.push(Band {
                 kind: Kind::TableRule,
                 rect: Rect::from_min_max(
-                    Pos2::new(0.0, row.0.top()),
-                    Pos2::new(row.0.right(), row.0.bottom()),
+                    Pos2::new(0.0, row.rect.top()),
+                    Pos2::new(row.rect.right(), row.rect.bottom()),
                 ),
             });
         }
     }
-    // Column lines: the header's `|` between cells, not the outer ones.
-    let mut pipes = first.2.clone();
-    pipes.pop();
-    pipes.dedup_by(|a, b| (*a - *b).abs() < 2.0);
-    for x in pipes {
-        // The cells are pushed off the `|` by the layout's padding; the line
-        // sits halfway, with air on both sides.
-        let x = x + tokens.control.space_sm / 2.0;
+    // The box each aligned column fills, from the glyphs actually drawn: its
+    // leftmost and rightmost edge over all rows. The layout aligns cells to
+    // the same start, end or centre, so the boxes stay clear of each other;
+    // the line goes in the air between two neighbouring boxes.
+    let columns = rows.iter().map(|row| row.cells.len()).max().unwrap_or(0);
+    let mut boxes = vec![None::<(f32, f32)>; columns];
+    for row in rows {
+        for (column, range) in row.cells.iter().enumerate() {
+            let Some((left, right)) = cell_bounds(text, glyphs, range) else {
+                continue;
+            };
+            boxes[column] = Some(match boxes[column] {
+                Some((old_left, old_right)) => (old_left.min(left), old_right.max(right)),
+                None => (left, right),
+            });
+        }
+    }
+    for pair in boxes.windows(2) {
+        let [Some(left), Some(right)] = pair else {
+            continue;
+        };
+        let air = right.0 - left.1;
+        if air <= 0.0 {
+            continue;
+        }
+        let x = left.1 + air / 2.0;
         bands.push(Band {
             kind: Kind::TableColumn,
             rect: Rect::from_min_max(Pos2::new(x, top), Pos2::new(x, bottom)),
@@ -138,14 +320,40 @@ fn table_chrome(bands: &mut Vec<Band>, rows: &[&(Rect, bool, Vec<f32>)], tokens:
     }
 }
 
-/// The x where `at` starts, in galley space.
-fn pos_of(galley: &Galley, at: usize) -> f32 {
-    let Some(text) = galley.text().get(..at) else {
-        return 0.0;
-    };
+/// Each character's laid-out horizontal extent, parallel to `text.chars()`;
+/// line breaks have no glyph.
+fn glyph_bounds(galley: &Galley) -> Vec<Option<(f32, f32)>> {
+    let mut glyphs = galley.rows.iter().flat_map(|row| row.glyphs.iter());
     galley
-        .pos_from_ccursor(CCursor::new(text.chars().count()))
-        .left()
+        .text()
+        .chars()
+        .map(|chr| {
+            if chr == '\n' {
+                None
+            } else {
+                glyphs
+                    .next()
+                    .map(|glyph| (glyph.pos.x, glyph.pos.x + glyph.advance_width))
+            }
+        })
+        .collect()
+}
+
+/// The horizontal extent of the laid-out glyphs of `range`.
+fn cell_bounds(
+    text: &str,
+    glyphs: &[Option<(f32, f32)>],
+    range: &Range<usize>,
+) -> Option<(f32, f32)> {
+    let start = text.get(..range.start)?.chars().count();
+    let end = text.get(..range.end)?.chars().count();
+    let mut left = f32::INFINITY;
+    let mut right = f32::NEG_INFINITY;
+    for (x0, x1) in glyphs.get(start..end)?.iter().flatten() {
+        left = left.min(*x0);
+        right = right.max(*x1);
+    }
+    (left <= right).then_some((left, right))
 }
 
 /// The dot of a bullet list marker, at the start of its text. Ordered list
@@ -329,17 +537,23 @@ pub fn language_labels(
         let Some(language) = text.get(span.range.clone()).and_then(fence_language) else {
             continue;
         };
+        let pos = language_pos(row, width, tokens);
         painter.text(
-            Pos2::new(
-                origin.x + width - tokens.control.space_xs,
-                origin.y + row.top() + tokens.control.space_xs,
-            ),
+            Pos2::new(origin.x + pos.x, origin.y + pos.y),
             Align2::RIGHT_TOP,
             language,
             FontId::monospace(tokens.typography.caption),
             style::color(tokens.colors.text_tertiary),
         );
     }
+}
+
+/// Where a code block's language label sits in galley space: inside the top
+/// right corner of the widened band, with the theme's inset from its edge.
+fn language_pos(row: Rect, width: f32, tokens: &Tokens) -> Pos2 {
+    let pad = band_padding(tokens);
+    let inset = tokens.control.space_sm.min(pad);
+    Pos2::new(width + pad - inset, row.top() + tokens.control.space_xs)
 }
 
 /// The language of a fence line: "```rust" gives "rust".
@@ -426,6 +640,21 @@ mod tests {
         }
     }
 
+    fn quote() -> Style {
+        Style {
+            block_quote: true,
+            ..Style::default()
+        }
+    }
+
+    fn quote_marker() -> Style {
+        Style {
+            block_quote: true,
+            marker: true,
+            ..Style::default()
+        }
+    }
+
     #[test]
     fn no_block_spans_no_bands() {
         let text = "plain words\n";
@@ -465,8 +694,42 @@ mod tests {
             "height {} != {expected}",
             band.rect.height()
         );
-        assert_eq!(band.rect.left(), 0.0);
-        assert_eq!(band.rect.right(), WIDTH);
+        let tokens = tokens();
+        let pad = tokens.control.space_md.min(tokens.layout.content_pad_x);
+        assert!(pad > 0.0);
+        assert_eq!(band.rect.left(), -pad);
+        assert_eq!(band.rect.right(), WIDTH + pad);
+        assert!(-band.rect.left() <= tokens.layout.content_pad_x);
+    }
+
+    #[test]
+    fn rows_split_by_syntax_highlighting_stay_one_code_band() {
+        let text = "```rust\nlet x = 1;\nlet y = 2;\n```\n";
+        let spans = [
+            span(text, "```rust\n", code_block()),
+            span(text, "let x = 1;\n", code_block()),
+            span(text, "let y = 2;\n```\n", code_block()),
+        ];
+        let galley = galley(text);
+        let bands = bands(&galley, &spans, WIDTH, &tokens());
+        let code: Vec<&Band> = bands
+            .iter()
+            .filter(|band| band.kind == Kind::CodeBlock)
+            .collect();
+        assert_eq!(code.len(), 1, "one backdrop for the whole block");
+        let expected = 4.0 * row_height(&galley);
+        assert!((code[0].rect.height() - expected).abs() < 0.5);
+    }
+
+    #[test]
+    fn language_label_sits_inside_the_top_right_corner() {
+        let tokens = tokens();
+        let row = Rect::from_min_max(Pos2::new(0.0, 10.0), Pos2::new(WIDTH, 30.0));
+        let pos = language_pos(row, WIDTH, &tokens);
+        let pad = tokens.control.space_md.min(tokens.layout.content_pad_x);
+        assert!(pos.x <= WIDTH + pad);
+        assert!(pos.x >= WIDTH);
+        assert_eq!(pos.y, row.top() + tokens.control.space_xs);
     }
 
     #[test]
@@ -512,6 +775,103 @@ mod tests {
         let bands = bands(&galley(text), &[quote], WIDTH, &tokens());
         let kinds: Vec<Kind> = bands.iter().map(|band| band.kind).collect();
         assert_eq!(kinds, [Kind::CodeBlock, Kind::BlockQuote]);
+    }
+
+    #[test]
+    fn quote_bars_use_the_left_gutter_and_step_for_nesting() {
+        let text = "> one\n>> two\n> three\n\nplain\n";
+        let spans = [
+            Span {
+                range: 0..2,
+                style: quote_marker(),
+            },
+            span(text, "> one\n", quote()),
+            Span {
+                range: 6..9,
+                style: quote_marker(),
+            },
+            span(text, ">> two\n", quote()),
+            Span {
+                range: 13..15,
+                style: quote_marker(),
+            },
+            span(text, "> three\n", quote()),
+        ];
+        let galley = galley(text);
+        let tokens = tokens();
+        let quotes: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens)
+            .into_iter()
+            .filter(|band| band.kind == Kind::BlockQuote)
+            .collect();
+        assert_eq!(quotes.len(), 2, "two nesting levels have bars");
+        let bar = tokens.control.border_width * 3.0;
+        let step = bar + tokens.control.space_xs;
+        let pad = tokens.control.space_md.min(tokens.layout.content_pad_x);
+        assert_eq!(quotes[0].rect.left(), -pad);
+        assert_eq!(quotes[1].rect.left(), -(pad + step));
+        for band in &quotes {
+            assert!(
+                band.rect.left() + bar <= 0.0,
+                "the bar stays left of the text"
+            );
+            assert!(band.rect.left() + bar >= -tokens.layout.content_pad_x);
+        }
+        assert_eq!(quotes[0].rect.top(), galley.rows[0].rect.top());
+        assert_eq!(quotes[0].rect.bottom(), galley.rows[2].rect.bottom());
+        assert_eq!(quotes[1].rect.top(), galley.rows[1].rect.top());
+        assert_eq!(quotes[1].rect.bottom(), galley.rows[1].rect.bottom());
+    }
+
+    #[test]
+    fn table_columns_sit_between_the_aligned_cells() {
+        let text = "| 名称 | 说明 | 状态 |\n| :--- | ---: | :---: |\n| 正文 | 舒展的行距与清晰段落 | 完成 |\n| 表格 | 表头 | 检查中 |\n";
+        let tokens = tokens();
+        let spans = super::super::markdown::spans(text);
+        let mut job = super::super::layout::job_revealing(
+            text,
+            &spans,
+            &tokens,
+            tokens.typography.body,
+            WIDTH,
+            &(0..0),
+        );
+        let context = Context::default();
+        // Table headers are bold, which the app's embedded families provide.
+        crate::fonts::install(&context);
+        // Fonts only exist after the context has run once.
+        let _ = context.run(Default::default(), |_| {});
+        super::super::layout::align_tables(&mut job, &spans, &tokens, &|piece, format| {
+            context.fonts(|fonts| {
+                fonts
+                    .layout_no_wrap(piece.to_owned(), format.font_id.clone(), format.color)
+                    .size()
+                    .x
+            })
+        });
+        let galley = context.fonts(|fonts| fonts.layout_job(job));
+        let bands = bands(&galley, &spans, WIDTH, &tokens);
+        let columns: Vec<f32> = bands
+            .iter()
+            .filter(|band| band.kind == Kind::TableColumn)
+            .map(|band| band.rect.left())
+            .collect();
+        assert_eq!(columns.len(), 2, "three columns have two inner lines");
+        let glyphs = glyph_bounds(&galley);
+        let mut cells = 0;
+        for span in spans.iter().filter(|span| span.style.table_cell) {
+            let Some((left, right)) = cell_bounds(galley.text(), &glyphs, &span.range) else {
+                continue;
+            };
+            cells += 1;
+            for &x in &columns {
+                assert!(
+                    right <= x || x <= left,
+                    "column line at {x} crosses cell {:?} at {left}..{right}",
+                    span.range
+                );
+            }
+        }
+        assert!(cells >= 9, "the fixture lays out its cells");
     }
 
     #[test]
