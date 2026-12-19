@@ -26,7 +26,7 @@
 - 改完必须跑四道门禁，有 warning 就修
 - `cargo clippy --fix` 可以自动修大部分风格问题
 - 遇到 iced 的 trait bound 或布局问题，查 `HANDOFF.md` 第九节"技术备忘"，有 5 条踩坑记录
-- 原版代码在 `acrhive/packages/` 下（别删），行为不确定时对照原版
+- 原版代码在仓库外的 `D:\code\VibeCoding_Self\tmp\acrhive\packages\` 下（别删），行为不确定时对照原版
 
 **环境**：
 - Windows，Rust 1.100.1，cargo 在 `D:\develop\rust-tool\cargo\bin\`（PATH 可能没配，需要 `export PATH="/d/develop/rust-tool/cargo/bin:$PATH"`）

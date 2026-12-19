@@ -170,7 +170,7 @@ colamd-rs/
 5. **GFM 往返一致性 85.7%，有 96 个失败**
    - 位置：`crates/markdown/src/lib.rs` 的 `serialize()`
    - 失败模式：setext 标题多行文本、转义字符丢失、缩进代码块边界
-   - 语料：`crates/markdown/tests/fixtures/gfm-spec-0.29-gfm.json`（原版副本在 `acrhive/packages/muya/test/spec/fixtures/`）
+   - 语料：`crates/markdown/tests/fixtures/gfm-spec-0.29-gfm.json`（原版副本在 `D:\code\VibeCoding_Self\tmp\acrhive\packages\muya\test\spec\fixtures\`）
 
 6. **设置面板的 font_size/line_height 未持久化**
    - 位置：`crates/app/src/main.rs`，设置只在内存中
@@ -196,16 +196,17 @@ colamd-rs/
 
 ## 七、原版参考（别删）
 
-> 2026-12-19 起原版 TypeScript 项目整体移入 `D:\code\VibeCoding_Self\ColaMD\acrhive\`（不会删除）。
+> 原版 TypeScript 项目 2026-12-19 起收进 `ColaMD\acrhive\`，2026-12-20 再归档到仓库外的
+> `D:\code\VibeCoding_Self\tmp\acrhive\`（不会删除，构建与测试都不依赖它）。
 > 主题 CSS 与 GFM 语料已复制进本工程，构建不再依赖原版目录。
 
 | 路径 | 用途 |
 |---|---|
 | `assets/themes/*.theme.css` | 65 个主题 CSS（build.rs 解析用；已从原版复制进来） |
 | `crates/markdown/tests/fixtures/gfm-spec-0.29-gfm.json` | GFM 一致性语料（已从原版复制进来） |
-| `acrhive/packages/muya/test/spec/expected-failures.json` | 原版 muya 的回归锁清单 |
-| `acrhive/packages/desktop/static/` | 图标、locale、preference.json |
-| `acrhive/packages/muya/src/` | 原版 muya 引擎源码（行为参照） |
+| `D:\code\VibeCoding_Self\tmp\acrhive\packages\muya\test\spec\expected-failures.json` | 原版 muya 的回归锁清单 |
+| `D:\code\VibeCoding_Self\tmp\acrhive\packages\desktop\static\` | 图标、locale、preference.json |
+| `D:\code\VibeCoding_Self\tmp\acrhive\packages\muya\src\` | 原版 muya 引擎源码（行为参照） |
 
 ---
 

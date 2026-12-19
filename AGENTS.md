@@ -9,7 +9,7 @@
 ColaMD 是一个 Typora 式所见即所得 Markdown 桌面编辑器，界面支持中文/英文切换。
 
 - `colamd-rs/` — **当前产品**：纯 Rust 重写，GUI 正从 iced 0.14 迁到 egui 0.29 + eframe，7 个 crate 的 workspace，可构建、可运行。
-- `acrhive/` — **原版参考实现**（Electron + Vue 3 + Pinia + CodeMirror 5 + 自研 muya 引擎）。只读：不要修改、不要删除；行为不确定时对照它。
+- 原版参考实现在 `D:\code\VibeCoding_Self\tmp\acrhive\`（Electron + Vue 3 + Pinia + CodeMirror 5 + 自研 muya 引擎），已归档到仓库外。只读：不要修改、不要删除；行为不确定时对照它。
 - 根 `README.md` 是仓库门面，指向 Rust 实现。
 
 **硬约束（不可协商）**
@@ -92,7 +92,7 @@ cargo test --workspace
 ## 5. 开发流程
 
 1. **接手**：读 `colamd-rs/HANDOFF.md` → 跑基线（四道门禁）→ 确认当前状态。
-2. **定位**：找到问题的 owner（见第 7 节路径地图），对照 `acrhive/` 里的原版行为。
+2. **定位**：找到问题的 owner（见第 7 节路径地图），对照仓库外的原版行为（`D:\code\VibeCoding_Self\tmp\acrhive\`）。
 3. **修改**：小步、一处一个改动；先删改再新增；保持 `cargo check` 常绿。
 4. **验证**：四道门禁 + （涉及界面时）启动程序实机点击验证。
 5. **交付**：说明改了什么、每道门禁的结果、没跑的门和原因。
