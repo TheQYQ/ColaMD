@@ -449,6 +449,8 @@ impl Shell {
         tab.text = outcome.text;
         tab.edited();
         store_selection(ctx, id, outcome.selection);
+        // The edit came from outside the TextEdit; tell its undo history.
+        editor::feed_undo(ctx, id, &tab.text);
     }
 
     /// Copies the active editor's selection to the clipboard; with `cut`,
