@@ -553,6 +553,7 @@ impl Shell {
             new,
             close,
             sidebar,
+            fullscreen,
             zoom_in,
             zoom_out,
             zoom_reset,
@@ -568,6 +569,7 @@ impl Shell {
                 input.consume_key(cmd, Key::N),
                 input.consume_key(cmd, Key::W),
                 input.consume_key(cmd, Key::B),
+                input.consume_key(Modifiers::NONE, Key::F11),
                 input.consume_key(cmd, Key::Equals) || input.consume_key(cmd, Key::Plus),
                 input.consume_key(cmd, Key::Minus),
                 input.consume_key(cmd, Key::Num0),
@@ -596,6 +598,9 @@ impl Shell {
         }
         if sidebar {
             self.set_sidebar(!self.sidebar_visible);
+        }
+        if fullscreen {
+            toggle_fullscreen(ctx);
         }
         if zoom_in {
             self.zoom(1.0);
@@ -758,6 +763,9 @@ impl Shell {
         }
         if ui.add(menu_item(s.item_zoom_reset, "Ctrl+0")).clicked() {
             self.reset_zoom();
+        }
+        if ui.add(menu_item(s.item_fullscreen, "F11")).clicked() {
+            toggle_fullscreen(ui.ctx());
         }
         ui.separator();
         let mut sidebar = self.sidebar_visible;
@@ -1536,6 +1544,12 @@ fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> egui::Button<'a> {
 fn button_row(ui: &mut Ui, tokens: &Tokens, buttons: impl FnOnce(&mut Ui)) {
     let size = egui::vec2(ui.available_width(), tokens.control.button_height);
     ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), buttons);
+}
+
+/// Flips the window between fullscreen and normal.
+fn toggle_fullscreen(ctx: &egui::Context) {
+    let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!fullscreen));
 }
 
 /// The active editor's selection in chars, or an empty one at the start.
