@@ -1,0 +1,254 @@
+//! Block chrome painted behind the editor text.
+//!
+//! The editor is one `TextEdit`, so a code block or a quote cannot be its own
+//! widget. Instead the block spans become bands in the galley's coordinate
+//! space, painted before the text so the text stays on top.
+
+use std::ops::Range;
+
+use colamd_theme::Tokens;
+use eframe::egui::text::CCursor;
+use eframe::egui::{Galley, Pos2, Rect, Rounding, Stroke, Ui};
+
+use super::markdown::{Span, Style};
+use crate::style;
+
+/// The kinds of block chrome the editor draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    CodeBlock,
+    BlockQuote,
+    ThematicBreak,
+    TableHeader,
+}
+
+/// One block decoration in galley space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Band {
+    pub kind: Kind,
+    pub rect: Rect,
+}
+
+/// The bands for the block spans in `spans`, in galley space: the text origin
+/// is (0, 0) and every band is `width` wide.
+pub fn bands(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
+    let mut bands = Vec::new();
+    for span in spans {
+        let Some(rect) = span_rect(galley, span.range.clone(), width) else {
+            continue;
+        };
+        for kind in kinds(span.style).into_iter().flatten() {
+            bands.push(Band { kind, rect });
+        }
+    }
+    bands
+}
+
+/// Paints `bands` behind text drawn at `origin`.
+pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens) {
+    let painter = ui.painter();
+    let colors = &tokens.colors;
+    for band in bands {
+        let rect = band.rect.translate(origin.to_vec2());
+        match band.kind {
+            Kind::CodeBlock => {
+                painter.rect_filled(rect, Rounding::ZERO, style::color(colors.code_bg));
+            }
+            Kind::BlockQuote => {
+                let width = tokens.control.border_width * 3.0;
+                let bar = Rect::from_min_max(
+                    rect.left_top(),
+                    Pos2::new(rect.left() + width, rect.bottom()),
+                );
+                painter.rect_filled(bar, Rounding::ZERO, style::color(colors.border_strong));
+            }
+            Kind::ThematicBreak => {
+                painter.hline(
+                    rect.x_range(),
+                    rect.center().y,
+                    Stroke::new(tokens.control.border_width, style::color(colors.border)),
+                );
+            }
+            Kind::TableHeader => {
+                painter.rect_filled(rect, Rounding::ZERO, style::color(colors.table_header));
+            }
+        }
+    }
+}
+
+/// The band kinds a span calls for, in painting order (later kinds draw on
+/// top, so a quote's bar stays visible on a code block inside it).
+fn kinds(style: Style) -> [Option<Kind>; 4] {
+    [
+        style.code_block.then_some(Kind::CodeBlock),
+        style.block_quote.then_some(Kind::BlockQuote),
+        style.table_header.then_some(Kind::TableHeader),
+        style.thematic_break.then_some(Kind::ThematicBreak),
+    ]
+}
+
+/// The full-width rectangle covering the rows of a byte range, or `None` when
+/// the range is empty or off the text.
+fn span_rect(galley: &Galley, range: Range<usize>, width: f32) -> Option<Rect> {
+    let text = galley.text();
+    let start = text.get(..range.start)?.chars().count();
+    let end = text.get(..range.end)?.chars().count();
+    if end <= start {
+        return None;
+    }
+    let top = galley.pos_from_ccursor(CCursor::new(start)).top();
+    // A cursor at the span's end sits on the next row when the span ends on a
+    // line break, so measure the last covered character instead.
+    let bottom = galley.pos_from_ccursor(CCursor::new(end - 1)).bottom();
+    Some(Rect::from_min_max(
+        Pos2::new(0.0, top),
+        Pos2::new(width, bottom),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use eframe::egui::text::LayoutJob;
+    use eframe::egui::{Color32, Context, FontId};
+
+    use super::*;
+
+    const WIDTH: f32 = 600.0;
+
+    fn galley(text: &str) -> Arc<Galley> {
+        let context = Context::default();
+        // Fonts only exist after the context has run once.
+        let _ = context.run(Default::default(), |_| {});
+        let job = LayoutJob::simple(
+            text.to_owned(),
+            FontId::monospace(14.0),
+            Color32::BLACK,
+            WIDTH,
+        );
+        context.fonts(|fonts| fonts.layout_job(job))
+    }
+
+    fn row_height(galley: &Galley) -> f32 {
+        galley.rows[0].rect.height()
+    }
+
+    fn span(text: &str, needle: &str, style: Style) -> Span {
+        let start = text.find(needle).expect("needle in text");
+        Span {
+            range: start..start + needle.len(),
+            style,
+        }
+    }
+
+    fn code_block() -> Style {
+        Style {
+            code_block: true,
+            ..Style::default()
+        }
+    }
+
+    #[test]
+    fn no_block_spans_no_bands() {
+        let text = "plain words\n";
+        assert!(bands(&galley(text), &[], WIDTH).is_empty());
+        let inline = Style {
+            strong: true,
+            ..Style::default()
+        };
+        assert!(bands(&galley(text), &[span(text, "words", inline)], WIDTH).is_empty());
+    }
+
+    #[test]
+    fn code_block_band_covers_all_of_its_rows() {
+        let text = "intro\n\n```rust\nfn main() {}\n```\n\noutro\n";
+        let block = "```rust\nfn main() {}\n```";
+        let galley = galley(text);
+        let bands = bands(&galley, &[span(text, block, code_block())], WIDTH);
+        assert_eq!(bands.len(), 1);
+        let band = &bands[0];
+        assert_eq!(band.kind, Kind::CodeBlock);
+        let expected = 3.0 * row_height(&galley);
+        assert!(
+            (band.rect.height() - expected).abs() < 0.5,
+            "height {} != {expected}",
+            band.rect.height()
+        );
+        assert_eq!(band.rect.left(), 0.0);
+        assert_eq!(band.rect.right(), WIDTH);
+    }
+
+    #[test]
+    fn span_ending_at_a_line_break_stops_on_its_row() {
+        let text = "first\nsecond\n";
+        let galley = galley(text);
+        let bands = bands(&galley, &[span(text, "first\n", code_block())], WIDTH);
+        let expected = row_height(&galley);
+        assert!((bands[0].rect.height() - expected).abs() < 0.5);
+    }
+
+    #[test]
+    fn multibyte_range_maps_to_its_rows() {
+        let text = "中文一行\n第二行\n";
+        let galley = galley(text);
+        let bands = bands(&galley, &[span(text, "中文一行", code_block())], WIDTH);
+        let expected = row_height(&galley);
+        assert!((bands[0].rect.height() - expected).abs() < 0.5);
+    }
+
+    #[test]
+    fn quote_and_code_emit_both_bands_in_painting_order() {
+        let text = "> quote\n> \n> ```\n> code\n> ```\n";
+        let quote = span(
+            text,
+            "> quote",
+            Style {
+                block_quote: true,
+                code_block: true,
+                ..Style::default()
+            },
+        );
+        let bands = bands(&galley(text), &[quote], WIDTH);
+        let kinds: Vec<Kind> = bands.iter().map(|band| band.kind).collect();
+        assert_eq!(kinds, [Kind::CodeBlock, Kind::BlockQuote]);
+    }
+
+    #[test]
+    fn break_and_table_header_get_their_own_bands() {
+        let text = "---\n\n| a | b |\n|---|---|\n";
+        let span = Span {
+            range: 0..3,
+            style: Style {
+                thematic_break: true,
+                ..Style::default()
+            },
+        };
+        let header = Span {
+            range: 5..14,
+            style: Style {
+                table_header: true,
+                ..Style::default()
+            },
+        };
+        let bands = bands(&galley(text), &[span, header], WIDTH);
+        let kinds: Vec<Kind> = bands.iter().map(|band| band.kind).collect();
+        assert_eq!(kinds, [Kind::ThematicBreak, Kind::TableHeader]);
+    }
+
+    #[test]
+    fn empty_or_off_text_ranges_are_skipped() {
+        let text = "abc\n";
+        let galley = galley(text);
+        let empty = Span {
+            range: 2..2,
+            style: code_block(),
+        };
+        assert!(bands(&galley, &[empty], WIDTH).is_empty());
+        let past_the_end = Span {
+            range: 0..99,
+            style: code_block(),
+        };
+        assert!(bands(&galley, &[past_the_end], WIDTH).is_empty());
+    }
+}

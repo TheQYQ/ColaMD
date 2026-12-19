@@ -24,6 +24,12 @@ pub struct Style {
     /// Link text (not the destination).
     pub link: bool,
     pub block_quote: bool,
+    /// A list item's marker (`-`, `1.`) and the whitespace after it.
+    pub list_marker: bool,
+    /// A thematic break line (`---`, `***`, `___`).
+    pub thematic_break: bool,
+    /// A GFM table's header row; the delimiter row is not included.
+    pub table_header: bool,
 }
 
 /// A styled byte range of the source.
@@ -37,16 +43,23 @@ pub struct Span {
 pub fn spans(text: &str) -> Vec<Span> {
     let mut frames: Vec<Frame> = Vec::new();
     let mut raw: Vec<(Range<usize>, Style)> = Vec::new();
-    for (event, range) in Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH).into_offset_iter() {
+    // Tables are enabled because the `TableHead` spans below need their events.
+    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
+    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
         match event {
             Event::Start(tag) => {
-                if let Some(open) = Open::from_tag(&tag) {
+                if matches!(&tag, Tag::Item) {
+                    push_list_marker(text, &frames, &mut raw, range.start);
+                } else if let Some(open) = Open::from_tag(&tag) {
                     frames.push(Frame { open, start: range });
                 }
             }
             Event::End(end) => {
                 let block = match end {
-                    TagEnd::Heading(_) | TagEnd::BlockQuote(_) | TagEnd::CodeBlock => true,
+                    TagEnd::Heading(_)
+                    | TagEnd::BlockQuote(_)
+                    | TagEnd::CodeBlock
+                    | TagEnd::TableHead => true,
                     TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link => {
                         false
                     }
@@ -64,6 +77,11 @@ pub fn spans(text: &str) -> Vec<Span> {
                 let mut style = active(&frames);
                 style.inline_code = true;
                 raw.push((range, style));
+            }
+            Event::Rule => {
+                let mut style = active(&frames);
+                style.thematic_break = true;
+                push_trimmed(text, &mut raw, range, style);
             }
             _ => {}
         }
@@ -89,6 +107,7 @@ enum Open {
     Link,
     BlockQuote,
     CodeBlock,
+    TableHead,
 }
 
 impl Open {
@@ -101,6 +120,7 @@ impl Open {
             Tag::Link { .. } => Some(Self::Link),
             Tag::BlockQuote(_) => Some(Self::BlockQuote),
             Tag::CodeBlock(_) => Some(Self::CodeBlock),
+            Tag::TableHead => Some(Self::TableHead),
             _ => None,
         }
     }
@@ -116,6 +136,7 @@ impl Open {
             Self::Link => style.link = true,
             Self::BlockQuote => style.block_quote = true,
             Self::CodeBlock => style.code_block = true,
+            Self::TableHead => style.table_header = true,
         }
         style
     }
@@ -139,6 +160,9 @@ fn merge(a: Style, b: Style) -> Style {
         code_block: a.code_block || b.code_block,
         link: a.link || b.link,
         block_quote: a.block_quote || b.block_quote,
+        list_marker: a.list_marker || b.list_marker,
+        thematic_break: a.thematic_break || b.thematic_break,
+        table_header: a.table_header || b.table_header,
     }
 }
 
@@ -147,13 +171,69 @@ fn merge(a: Style, b: Style) -> Style {
 fn push_block(text: &str, raw: &mut Vec<(Range<usize>, Style)>, frame: Frame, end: Range<usize>) {
     let start = frame.start.start.min(end.start);
     let end = frame.start.end.max(end.end);
-    let Some(slice) = text.get(start..end) else {
+    push_trimmed(text, raw, start..end, frame.open.style());
+}
+
+/// Records `range` with `style`, trimmed of trailing whitespace: the offset
+/// ranges of block constructs end after the line break that closes them.
+fn push_trimmed(
+    text: &str,
+    raw: &mut Vec<(Range<usize>, Style)>,
+    range: Range<usize>,
+    style: Style,
+) {
+    let Some(slice) = text.get(range.clone()) else {
         return;
     };
-    let end = start + slice.trim_end().len();
-    if end > start {
-        raw.push((start..end, frame.open.style()));
+    let end = range.start + slice.trim_end().len();
+    if end > range.start {
+        raw.push((range.start..end, style));
     }
+}
+
+/// Records a list item's marker: `Start(Item)` covers the whole item, content
+/// included, so the marker is measured from the item's first byte instead of
+/// taken from the event range. A task-list checkbox (`[x]`) is item content,
+/// not marker, so it stays unmarked.
+fn push_list_marker(
+    text: &str,
+    frames: &[Frame],
+    raw: &mut Vec<(Range<usize>, Style)>,
+    start: usize,
+) {
+    let Some(marker) = list_marker(text, start) else {
+        return;
+    };
+    let mut style = active(frames);
+    style.list_marker = true;
+    raw.push((marker, style));
+}
+
+/// The range of the list marker at `start`: leading indentation, the bullet or
+/// number with its delimiter, and the whitespace before the content.
+fn list_marker(text: &str, start: usize) -> Option<Range<usize>> {
+    let bytes = text.as_bytes();
+    let mut at = start;
+    while matches!(bytes.get(at), Some(b' ' | b'\t')) {
+        at += 1;
+    }
+    match bytes.get(at) {
+        Some(b'-' | b'+' | b'*') => at += 1,
+        Some(b'0'..=b'9') => {
+            while matches!(bytes.get(at), Some(b'0'..=b'9')) {
+                at += 1;
+            }
+            if !matches!(bytes.get(at), Some(b'.' | b')')) {
+                return None;
+            }
+            at += 1;
+        }
+        _ => return None,
+    }
+    while matches!(bytes.get(at), Some(b' ' | b'\t')) {
+        at += 1;
+    }
+    Some(start..at)
 }
 
 /// Splits the raw ranges at every boundary, ORs the styles covering each
@@ -356,5 +436,63 @@ mod tests {
         for text in ["", "\u{feff}bom", "# h\r\n\r\npara\r\n", "```\nunclosed\n"] {
             assert_well_formed(text, &spans(text));
         }
+    }
+
+    #[test]
+    fn list_marker_covers_the_bullet_and_its_space() {
+        assert_spans("- one", &[styled(0..2, |style| style.list_marker = true)]);
+    }
+
+    #[test]
+    fn ordered_list_marker_covers_the_number_and_its_space() {
+        assert_spans("1. one", &[styled(0..3, |style| style.list_marker = true)]);
+    }
+
+    #[test]
+    fn nested_list_markers_are_each_marked() {
+        assert_spans(
+            "- a\n  - b",
+            &[
+                styled(0..2, |style| style.list_marker = true),
+                styled(6..8, |style| style.list_marker = true),
+            ],
+        );
+    }
+
+    #[test]
+    fn task_list_checkbox_is_content_not_marker() {
+        assert_spans(
+            "- [x] done",
+            &[styled(0..2, |style| style.list_marker = true)],
+        );
+    }
+
+    #[test]
+    fn thematic_break_covers_the_rule_line() {
+        assert_spans(
+            "para\n\n---\n\npara",
+            &[styled(6..9, |style| style.thematic_break = true)],
+        );
+    }
+
+    #[test]
+    fn setext_heading_is_not_a_thematic_break() {
+        assert_spans(
+            "para\n---",
+            &[styled(0..8, |style| style.heading = Some(2))],
+        );
+    }
+
+    #[test]
+    fn asterisk_thematic_break() {
+        assert_spans("***", &[styled(0..3, |style| style.thematic_break = true)]);
+    }
+
+    #[test]
+    fn table_header_covers_the_header_row_only() {
+        assert_spans(
+            "| a | b |\n|---|---|\n| 1 | 2 |\n",
+            &[styled(0..9, |style| style.table_header = true)],
+        );
     }
 }

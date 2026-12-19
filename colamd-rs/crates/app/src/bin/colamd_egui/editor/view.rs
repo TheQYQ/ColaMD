@@ -15,7 +15,7 @@ use eframe::egui::{
     UiBuilder,
 };
 
-use super::{layout, markdown};
+use super::{decorations, layout, markdown};
 use crate::tabs::Tab;
 
 /// The widget id of a tab's text, stable while the tab lives.
@@ -64,6 +64,21 @@ fn text_view(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: 
             .set_char_range(Some(CCursorRange::one(CCursor::new(index))));
         state.store(ui.ctx(), id);
     }
+
+    // Block chrome is painted behind the text, so it must be laid out before
+    // the TextEdit draws. The TextEdit lays the same text out again (egui
+    // caches the job), and its galley starts exactly at the current cursor.
+    let width = ui.available_width();
+    let origin = ui.cursor().min;
+    let spans = markdown::spans(&tab.text);
+    let job: LayoutJob = layout::job(&tab.text, &spans, tokens, font_size, width);
+    let galley = ui.fonts(|fonts| fonts.layout_job(job));
+    decorations::paint(
+        ui,
+        origin,
+        &decorations::bands(&galley, &spans, width),
+        tokens,
+    );
 
     let mut layouter = move |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
         let spans = markdown::spans(text);

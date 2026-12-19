@@ -86,7 +86,7 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
         format.font_id = FontId::new(size, FontFamily::Name(BOLD.into()));
         format.line_height = Some(size * t.line_height_heading);
     }
-    if markdown.strong {
+    if markdown.strong || markdown.table_header {
         format.font_id.family = FontFamily::Name(BOLD.into());
     }
     if markdown.emphasis {
@@ -107,6 +107,12 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
         format.color = style::color(c.accent_text);
     } else if markdown.block_quote {
         format.color = style::color(c.text_secondary);
+    }
+    if markdown.list_marker {
+        format.color = style::color(c.text_secondary);
+    }
+    if markdown.thematic_break {
+        format.color = style::color(c.text_tertiary);
     }
     // Decorations use the final color so they stay legible on links.
     if markdown.strikethrough {
@@ -382,5 +388,34 @@ mod tests {
             .map(|(text, _)| text)
             .collect();
         assert_eq!(texts, ["中", "文加", "粗"]);
+    }
+
+    #[test]
+    fn markers_breaks_and_table_headers_follow_the_tokens() {
+        let theme = tokens();
+        let marker = one(
+            "- ",
+            Style {
+                list_marker: true,
+                ..Style::default()
+            },
+        );
+        assert_eq!(marker.color, style::color(theme.colors.text_secondary));
+        let rule = one(
+            "---",
+            Style {
+                thematic_break: true,
+                ..Style::default()
+            },
+        );
+        assert_eq!(rule.color, style::color(theme.colors.text_tertiary));
+        let header = one(
+            "a",
+            Style {
+                table_header: true,
+                ..Style::default()
+            },
+        );
+        assert_eq!(header.font_id.family, FontFamily::Name(BOLD.into()));
     }
 }

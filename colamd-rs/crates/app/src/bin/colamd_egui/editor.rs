@@ -4,6 +4,7 @@
 //! emphasis, code, …), `layout` turns those spans into an egui text job styled
 //! from the design tokens, and `view` draws the editable page.
 
+mod decorations;
 mod layout;
 mod markdown;
 mod view;
