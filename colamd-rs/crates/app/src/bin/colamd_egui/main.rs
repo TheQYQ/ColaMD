@@ -282,6 +282,8 @@ struct Shell {
     palette: Palette,
     /// Whether the page shows the Markdown source instead of the styled text.
     source: bool,
+    /// Whether every line but the caret's fades.
+    focus_mode: bool,
     /// Saved versions of files, on disk.
     history: VersionHistory,
     /// The active document's versions, newest first.
@@ -325,6 +327,7 @@ impl Shell {
             search: FolderSearch::default(),
             palette: Palette::default(),
             source: false,
+            focus_mode: false,
             history: VersionHistory::new(&history_root()),
             versions: Vec::new(),
             versions_open: false,
@@ -1137,6 +1140,10 @@ impl Shell {
         if check_item(ui, &tokens, source, s.item_source_mode) {
             self.source = !source;
         }
+        let focus = self.focus_mode;
+        if check_item(ui, &tokens, focus, s.item_focus_mode) {
+            self.focus_mode = !focus;
+        }
         if ui
             .add(menu_item(s.command_palette, "Ctrl+Shift+P"))
             .clicked()
@@ -1509,6 +1516,7 @@ impl Shell {
                 jump,
                 found,
                 source: self.source,
+                focus: self.focus_mode,
             };
             editor::show(ui, tab, tokens, font_size, &page, &mut self.images);
             self.find_bar(ui, tokens);

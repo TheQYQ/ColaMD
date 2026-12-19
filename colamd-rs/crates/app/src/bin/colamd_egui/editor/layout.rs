@@ -313,6 +313,45 @@ fn line_text(text: &str, line: usize) -> &str {
     text.split('\n').nth(line).unwrap_or_default()
 }
 
+/// Fades every line but the one the caret is on, for focus mode. Sections are
+/// split at the line's edges, since a section can span several lines.
+pub fn dim_outside(job: &mut LayoutJob, line: &Range<usize>, tokens: &Tokens) {
+    let background = style::color(tokens.colors.surface);
+    let dim = |format: &mut TextFormat| {
+        format.color = format.color.lerp_to_gamma(background, 0.7);
+    };
+    let mut sections = Vec::with_capacity(job.sections.len());
+    for section in job.sections.drain(..) {
+        let range = section.byte_range.clone();
+        if range.end <= line.start || line.end <= range.start {
+            let mut dimmed = section;
+            dim(&mut dimmed.format);
+            sections.push(dimmed);
+        } else if line.start <= range.start && range.end <= line.end {
+            sections.push(section);
+        } else {
+            // Straddles the caret's line: before it and after it fade.
+            let mut at = range.start;
+            for (to, faded) in [
+                (line.start.clamp(at, range.end), true),
+                (line.end.clamp(at, range.end), false),
+                (range.end, true),
+            ] {
+                if to > at {
+                    let mut piece = section.clone();
+                    piece.byte_range = at..to;
+                    if faded {
+                        dim(&mut piece.format);
+                    }
+                    sections.push(piece);
+                }
+                at = to;
+            }
+        }
+    }
+    job.sections = sections;
+}
+
 /// A bullet list's `-` is drawn as a dot by the decorations: its glyphs
 /// vanish, but their advance grows to the marker's room so the item's text
 /// stays where it was.
@@ -680,6 +719,20 @@ mod tests {
         assert_eq!(xs[3], xs[0]);
         assert!(xs[4] > xs[1], "{} > {}", xs[4], xs[1]);
         assert!(xs[5] > xs[2], "{} > {}", xs[5], xs[2]);
+    }
+
+    #[test]
+    fn focus_mode_fades_the_lines_off_the_caret() {
+        let theme = tokens();
+        let text = "first\nsecond\n";
+        let spans = markdown::spans(text);
+        let mut laid_out = job_revealing(text, &spans, &theme, 16.0, 400.0, &(0..6));
+        dim_outside(&mut laid_out, &(0..6), &theme);
+
+        let background = style::color(theme.colors.surface);
+        let faded = style::color(theme.colors.text).lerp_to_gamma(background, 0.7);
+        let colors: Vec<_> = laid_out.sections.iter().map(|s| s.format.color).collect();
+        assert_eq!(colors, vec![style::color(theme.colors.text), faded]);
     }
 
     /// A stand-in for the fonts: every character is 8px, a hidden marker 1px.

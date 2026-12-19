@@ -51,6 +51,8 @@ pub struct Page {
     pub found: Option<Found>,
     /// Show the Markdown source instead of the styled text.
     pub source: bool,
+    /// Fade every line but the caret's.
+    pub focus: bool,
 }
 
 /// Draws the document on the page column: at most `content_max_width` wide,
@@ -172,6 +174,7 @@ fn text_view(
     decorations::language_labels(ui, origin, &galley, &spans, width, tokens);
 
     let rows = pictures.rows.clone();
+    let focus = page.focus;
     let mut layouter = move |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
         let spans = if source {
             Vec::new()
@@ -187,6 +190,9 @@ fn text_view(
             measure(ui, piece, format)
         });
         layout::image_rows(&mut job, &rows);
+        if focus {
+            layout::dim_outside(&mut job, &reveal, tokens);
+        }
         ui.fonts(|fonts| fonts.layout_job(job))
     };
     let text = &mut tab.text;
