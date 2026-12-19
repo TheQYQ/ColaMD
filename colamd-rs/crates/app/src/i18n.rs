@@ -137,6 +137,8 @@ pub struct Strings {
     /// Title of the dialog for a failed file operation (egui shell only, see above).
     #[allow(dead_code)]
     pub error_title: &'static str,
+    /// Shown instead of an OS message when a file is not text.
+    pub not_text: &'static str,
     pub close: &'static str,
     pub save: &'static str,
     pub dont_save: &'static str,
@@ -300,6 +302,7 @@ pub static EN: Strings = Strings {
     about_title: "ColaMD",
     about_subtitle: "Pure Rust, no Electron",
     error_title: "Error",
+    not_text: "Not a text file",
     close: "Close",
     save: "Save",
     dont_save: "Don't Save",
@@ -408,6 +411,7 @@ pub static ZH: Strings = Strings {
     about_title: "ColaMD",
     about_subtitle: "纯 Rust，不含 Electron",
     error_title: "错误",
+    not_text: "不是文本文件",
     close: "关闭",
     save: "保存",
     dont_save: "不保存",

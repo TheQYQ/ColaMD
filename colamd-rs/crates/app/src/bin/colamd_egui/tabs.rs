@@ -47,6 +47,12 @@ impl Tab {
     /// file back the way it was found.
     pub fn open(id: u64, path: PathBuf) -> io::Result<Self> {
         let file = colamd_fs::read_text_file(&path)?;
+        // A binary file decodes to mojibake with NULs in it: refuse it rather
+        // than show garbage in a text editor. A UTF-16 file is decoded, so its
+        // NULs are gone by now and it passes.
+        if file.text.contains('\0') {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "binary"));
+        }
         let name = file_name(&path);
         let mut tab = Self {
             path: Some(path),
