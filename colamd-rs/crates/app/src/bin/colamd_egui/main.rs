@@ -152,6 +152,8 @@ struct Shell {
     /// A failed file operation: the path and the error.
     error: Option<(PathBuf, io::Error)>,
     about: bool,
+    /// Whether the settings dialog is open.
+    settings: bool,
     /// Id of the tab named in the window title.
     titled: Option<u64>,
     /// Decoded images, kept for the life of the app.
@@ -189,6 +191,7 @@ impl Shell {
             prompt: None,
             error: None,
             about: false,
+            settings: false,
             titled: None,
             images: editor::images::Images::default(),
             find: Find::default(),
@@ -612,6 +615,9 @@ impl Shell {
         if replace {
             self.open_replace();
         }
+        if ctx.input_mut(|input| input.consume_key(cmd, Key::Comma)) {
+            self.settings = true;
+        }
     }
 
     fn open_find(&mut self) {
@@ -714,6 +720,10 @@ impl Shell {
         {
             self.close_tab(index);
         }
+        ui.separator();
+        if ui.add(menu_item(s.settings, "Ctrl+,")).clicked() {
+            self.settings = true;
+        }
         if !self.prefs.recent_files.is_empty() {
             ui.separator();
             ui.add(egui::Label::new(
@@ -759,19 +769,6 @@ impl Shell {
             self.toggle_outline();
         }
         ui.checkbox(&mut self.source, s.item_source_mode);
-        ui.separator();
-        if ui
-            .radio(self.lang == Lang::En, Lang::En.native_name())
-            .clicked()
-        {
-            self.set_lang(Lang::En);
-        }
-        if ui
-            .radio(self.lang == Lang::Zh, Lang::Zh.native_name())
-            .clicked()
-        {
-            self.set_lang(Lang::Zh);
-        }
     }
 
     fn edit_menu(&mut self, ui: &mut Ui) {
@@ -1366,7 +1363,7 @@ impl Shell {
                     FontFamily::Name(fonts::BOLD.into()),
                 ))));
                 ui.label(s.unsaved_body);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                button_row(ui, tokens, |ui| {
                     if style::primary_button(ui, tokens, s.save).clicked() {
                         decision = Some(Decision::Save);
                     }
@@ -1394,7 +1391,7 @@ impl Shell {
             dialog(s.error_title).show(ctx, |ui| {
                 ui.label(path.to_string_lossy().into_owned());
                 ui.label(error.to_string());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                button_row(ui, tokens, |ui| {
                     close = ui.button(s.close).clicked();
                 });
             });
@@ -1410,11 +1407,47 @@ impl Shell {
                     FontId::new(tokens.typography.h2, FontFamily::Name(fonts::BOLD.into())),
                 )));
                 ui.label(s.about_subtitle);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                button_row(ui, tokens, |ui| {
                     close = ui.button(s.close).clicked();
                 });
             });
             self.about = open && !close;
+        }
+
+        if self.settings {
+            let (mut open, mut close) = (true, false);
+            let (mut lang, mut dark, mut sidebar) = (self.lang, self.dark, self.sidebar_visible);
+            dialog(s.settings).open(&mut open).show(ctx, |ui| {
+                ui.label(s.language);
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut lang, Lang::Zh, Lang::Zh.native_name());
+                    ui.add_space(tokens.control.space_md);
+                    ui.radio_value(&mut lang, Lang::En, Lang::En.native_name());
+                });
+                ui.add_space(tokens.control.space_sm);
+                ui.label(s.theme);
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut dark, false, s.light);
+                    ui.add_space(tokens.control.space_md);
+                    ui.radio_value(&mut dark, true, s.dark);
+                });
+                ui.add_space(tokens.control.space_sm);
+                ui.checkbox(&mut sidebar, s.item_toggle_sidebar);
+                ui.add_space(tokens.control.space_sm);
+                button_row(ui, tokens, |ui| {
+                    close = ui.button(s.close).clicked();
+                });
+            });
+            if lang != self.lang {
+                self.set_lang(lang);
+            }
+            if dark != self.dark {
+                self.set_dark(dark);
+            }
+            if sidebar != self.sidebar_visible {
+                self.set_sidebar(sidebar);
+            }
+            self.settings = open && !close;
         }
     }
 }
@@ -1496,6 +1529,13 @@ impl eframe::App for Shell {
 /// A flat menu entry with its shortcut right-aligned.
 fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> egui::Button<'a> {
     egui::Button::new(label).shortcut_text(shortcut)
+}
+
+/// A dialog's button row, right-aligned: a bare right-to-left layout would
+/// take the rest of the dialog's height and stretch the window.
+fn button_row(ui: &mut Ui, tokens: &Tokens, buttons: impl FnOnce(&mut Ui)) {
+    let size = egui::vec2(ui.available_width(), tokens.control.button_height);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), buttons);
 }
 
 /// The active editor's selection in chars, or an empty one at the start.
