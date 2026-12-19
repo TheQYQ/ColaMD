@@ -155,11 +155,12 @@ enum Command {
     TableColumn,
     TableRowDelete,
     TableColumnDelete,
+    LineEnding,
 }
 
 impl Command {
     /// Every command, in palette order.
-    const ALL: [Command; 24] = [
+    const ALL: [Command; 25] = [
         Command::New,
         Command::Open,
         Command::OpenFolder,
@@ -184,6 +185,7 @@ impl Command {
         Command::TableColumn,
         Command::TableRowDelete,
         Command::TableColumnDelete,
+        Command::LineEnding,
     ];
 
     /// What the palette lists it as.
@@ -214,6 +216,7 @@ impl Command {
             Command::TableColumn => s.item_table_column,
             Command::TableRowDelete => s.item_table_row_delete,
             Command::TableColumnDelete => s.item_table_column_delete,
+            Command::LineEnding => s.item_line_ending,
         }
     }
 }
@@ -1370,6 +1373,14 @@ impl Shell {
                 self.apply_command(ui.ctx(), command);
             }
         }
+        ui.separator();
+        if ui
+            .add_enabled(active, menu_item(s.item_line_ending, ""))
+            .clicked()
+            && let Some(tab) = self.active_tab_mut()
+        {
+            tab.toggle_line_ending();
+        }
     }
 
     fn theme_menu(&mut self, ui: &mut Ui) {
@@ -2339,6 +2350,11 @@ impl Shell {
             Command::TableColumn => self.apply_command(ctx, TextCommand::TableColumn),
             Command::TableRowDelete => self.apply_command(ctx, TextCommand::TableRowDelete),
             Command::TableColumnDelete => self.apply_command(ctx, TextCommand::TableColumnDelete),
+            Command::LineEnding => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.toggle_line_ending();
+                }
+            }
         }
     }
 }

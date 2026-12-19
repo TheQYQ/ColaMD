@@ -99,6 +99,13 @@ impl Tab {
         if self.crlf { "CRLF" } else { "LF" }
     }
 
+    /// Switches between LF and CRLF for the next save.
+    pub fn toggle_line_ending(&mut self) {
+        self.crlf = !self.crlf;
+        // The bytes on disk will change, so the tab counts as unsaved.
+        self.edited();
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }
@@ -367,5 +374,15 @@ mod tests {
         backup(&dir, &[]).unwrap();
         assert!(recover(&dir).is_empty());
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn toggling_the_line_ending_marks_the_tab_dirty() {
+        let mut tab = Tab::new(1);
+        tab.text = "a\nb\n".to_owned();
+        assert_eq!(tab.line_ending_name(), "LF");
+        tab.toggle_line_ending();
+        assert_eq!(tab.line_ending_name(), "CRLF");
+        assert!(tab.is_dirty());
     }
 }

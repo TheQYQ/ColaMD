@@ -85,6 +85,7 @@ pub struct Strings {
     pub item_italic: &'static str,
     pub item_strikethrough: &'static str,
     pub item_inline_code: &'static str,
+    pub item_line_ending: &'static str,
     pub item_link: &'static str,
 
     // ── View menu ─────────────────────────────────────────────────────
@@ -304,6 +305,7 @@ pub static EN: Strings = Strings {
     item_italic: "Italic",
     item_strikethrough: "Strikethrough",
     item_inline_code: "Inline Code",
+    item_line_ending: "Line Endings",
     item_link: "Link",
 
     item_toggle_sidebar: "Toggle Sidebar",
@@ -433,6 +435,7 @@ pub static ZH: Strings = Strings {
     item_italic: "斜体",
     item_strikethrough: "删除线",
     item_inline_code: "行内代码",
+    item_line_ending: "换行符",
     item_link: "链接",
 
     item_toggle_sidebar: "切换侧边栏",
