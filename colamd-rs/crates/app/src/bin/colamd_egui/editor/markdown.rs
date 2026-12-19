@@ -35,6 +35,8 @@ pub struct Style {
     /// A GFM table's header row. The delimiter row is a marker that carries it
     /// too, so the header's band covers the hidden row.
     pub table_header: bool,
+    /// A table cell's content; the `|` around it are markers.
+    pub table_cell: bool,
     /// A Markdown delimiter that is not content, like `#`, `**`, a backtick.
     pub marker: bool,
 }
@@ -71,9 +73,12 @@ pub fn spans(text: &str) -> Vec<Span> {
                     | TagEnd::BlockQuote(_)
                     | TagEnd::CodeBlock
                     | TagEnd::TableHead => true,
-                    TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link => {
-                        false
-                    }
+                    TagEnd::Emphasis
+                    | TagEnd::Strong
+                    | TagEnd::Strikethrough
+                    | TagEnd::Link
+                    | TagEnd::TableCell
+                    | TagEnd::TableRow => false,
                     _ => continue,
                 };
                 let Some(frame) = frames.pop() else {
@@ -93,7 +98,10 @@ pub fn spans(text: &str) -> Vec<Span> {
                     style.marker = true;
                     raw.push((range, style));
                 }
-                if frame.open.marks_delimiters() {
+                // A table's `|` are delimiters too, and the row knows its cells.
+                if matches!(end, TagEnd::TableHead | TagEnd::TableRow)
+                    || frame.open.marks_delimiters()
+                {
                     push_markers(text, &mut raw, &frame, &whole, &frames);
                 }
                 // The parent sees a child construct - delimiters included -
@@ -158,6 +166,8 @@ enum Open {
     BlockQuote,
     CodeBlock,
     TableHead,
+    TableRow,
+    TableCell,
 }
 
 impl Open {
@@ -171,6 +181,8 @@ impl Open {
             Tag::BlockQuote(_) => Some(Self::BlockQuote),
             Tag::CodeBlock(_) => Some(Self::CodeBlock),
             Tag::TableHead => Some(Self::TableHead),
+            Tag::TableRow => Some(Self::TableRow),
+            Tag::TableCell => Some(Self::TableCell),
             _ => None,
         }
     }
@@ -187,6 +199,8 @@ impl Open {
             Self::BlockQuote => style.block_quote = true,
             Self::CodeBlock => style.code_block = true,
             Self::TableHead => style.table_header = true,
+            Self::TableRow => {}
+            Self::TableCell => style.table_cell = true,
         }
         style
     }
@@ -229,6 +243,7 @@ fn merge(a: Style, b: Style) -> Style {
         list_marker: a.list_marker || b.list_marker,
         thematic_break: a.thematic_break || b.thematic_break,
         table_header: a.table_header || b.table_header,
+        table_cell: a.table_cell || b.table_cell,
         marker: a.marker || b.marker,
     }
 }
@@ -863,16 +878,26 @@ mod tests {
     }
 
     #[test]
-    fn table_header_covers_the_header_row_only() {
-        assert_spans(
-            "| a | b |\n|---|---|\n| 1 | 2 |\n",
-            &[
-                styled(0..9, |style| style.table_header = true),
-                styled(10..19, |style| {
-                    style.table_header = true;
-                    style.marker = true;
-                }),
-            ],
-        );
+    fn table_rows_hide_their_pipes_and_mark_their_cells() {
+        let text = "| a | b |\n|---|---|\n| 1 | 2 |\n";
+        let spans = spans(text);
+        assert_well_formed(text, &spans);
+        let at = |byte: usize| {
+            spans
+                .iter()
+                .find(|span| span.range.contains(&byte))
+                .map(|span| span.style)
+                .expect("every byte is covered")
+        };
+        // The header's pipes and its cells.
+        assert!(at(0).marker && at(0).table_header);
+        assert!(at(2).table_cell && at(2).table_header);
+        assert!(at(4).marker && at(4).table_header);
+        // The delimiter row is hidden under the header's band.
+        assert!(at(10).marker && at(10).table_header);
+        // A body row: its pipes are markers, its cells are not header.
+        assert!(at(20).marker && !at(20).table_header);
+        assert!(at(22).table_cell && !at(22).table_header);
+        assert!(at(24).marker);
     }
 }

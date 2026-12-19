@@ -76,8 +76,11 @@ fn text_view(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: 
     let width = ui.available_width();
     let origin = ui.cursor().min;
     let spans = markdown::spans(&tab.text);
-    let job: LayoutJob =
+    let mut job: LayoutJob =
         layout::job_revealing(&tab.text, &spans, tokens, font_size, width, &reveal);
+    layout::align_tables(&mut job, &spans, tokens, &|piece, format| {
+        measure(ui, piece, format)
+    });
     let galley = ui.fonts(|fonts| fonts.layout_job(job));
     decorations::paint(
         ui,
@@ -88,7 +91,11 @@ fn text_view(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: 
 
     let mut layouter = move |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
         let spans = markdown::spans(text);
-        let job: LayoutJob = layout::job_revealing(text, &spans, tokens, font_size, width, &reveal);
+        let mut job: LayoutJob =
+            layout::job_revealing(text, &spans, tokens, font_size, width, &reveal);
+        layout::align_tables(&mut job, &spans, tokens, &|piece, format| {
+            measure(ui, piece, format)
+        });
         ui.fonts(|fonts| fonts.layout_job(job))
     };
     let text = &mut tab.text;
@@ -113,6 +120,16 @@ fn text_view(ui: &mut Ui, tab: &mut Tab, tokens: &Tokens, font_size: f32, jump: 
     if view.response.changed() {
         tab.edited();
     }
+}
+
+/// The width `text` takes when drawn with `format`.
+fn measure(ui: &Ui, text: &str, format: &eframe::egui::TextFormat) -> f32 {
+    ui.fonts(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), format.font_id.clone(), format.color)
+            .size()
+            .x
+    })
 }
 
 /// Character offset (what `CCursor` counts) where the 0-based `line` starts.

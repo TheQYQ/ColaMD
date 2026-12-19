@@ -119,6 +119,130 @@ fn shrink_blank_rows(job: &mut LayoutJob, text: &str, spans: &[Span], tokens: &T
     job.sections = sections;
 }
 
+/// Pads every table cell so that a column starts at the same x on every row.
+///
+/// The widths come from `measure`, the same font the text is drawn with, and
+/// the cells are the runs of [`Style::table_cell`] spans (a cell with inline
+/// formatting is several spans in a row).
+pub fn align_tables(
+    job: &mut LayoutJob,
+    spans: &[Span],
+    tokens: &Tokens,
+    measure: &dyn Fn(&str, &TextFormat) -> f32,
+) {
+    // Cells, in text order: a run of contiguous cell spans, on one line.
+    let mut cells: Vec<(Range<usize>, usize, usize)> = Vec::new();
+    for span in spans.iter().filter(|span| span.style.table_cell) {
+        let line = job.text[..span.range.start]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count();
+        match cells.last_mut() {
+            Some((range, last_line, _)) if *last_line == line && range.end == span.range.start => {
+                range.end = span.range.end;
+            }
+            Some((_, last_line, last_column)) if *last_line == line => {
+                let column = *last_column + 1;
+                cells.push((span.range.clone(), line, column));
+            }
+            _ => cells.push((span.range.clone(), line, 0)),
+        }
+    }
+    if cells.is_empty() {
+        return;
+    }
+
+    // Where each cell starts as the text stands, and how wide it is.
+    let mut starts = vec![0.0_f32; cells.len()];
+    let mut widths = vec![0.0_f32; cells.len()];
+    let mut x = 0.0;
+    let mut next = 0;
+    let mut current: Option<usize> = None;
+    for section in &job.sections {
+        if next < cells.len() && cells[next].0.start == section.byte_range.start {
+            starts[next] = x;
+            current = Some(next);
+            next += 1;
+        }
+        let piece = &job.text[section.byte_range.clone()];
+        let width = measure(piece, &section.format);
+        if piece.contains('\n') {
+            x = 0.0;
+            current = None;
+        } else {
+            x += width;
+            if let Some(index) = current {
+                if cells[index].0.contains(&section.byte_range.start) {
+                    widths[index] += width;
+                } else {
+                    current = None;
+                }
+            }
+        }
+    }
+
+    // One row per table line, each holding its cells by column.
+    let mut rows: Vec<Vec<(f32, f32)>> = Vec::new();
+    let mut row_of: Vec<usize> = Vec::with_capacity(cells.len());
+    let mut line = usize::MAX;
+    for ((_, cell_line, column), (start, width)) in cells.iter().zip(starts.iter().zip(&widths)) {
+        if *cell_line != line {
+            rows.push(Vec::new());
+            line = *cell_line;
+        }
+        let index = rows.len() - 1;
+        row_of.push(index);
+        let row = &mut rows[index];
+        row.resize(*column + 1, (0.0, 0.0));
+        row[*column] = (*start, *width);
+    }
+
+    // Column starts: a column begins where its widest row would begin, but
+    // never closer than a gap to the previous column.
+    let gap = tokens.control.space_lg + tokens.control.space_xs;
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let mut starts = Vec::with_capacity(columns);
+    let mut widths: Vec<f32> = Vec::with_capacity(columns);
+    for column in 0..columns {
+        let widest = rows
+            .iter()
+            .filter_map(|row| row.get(column))
+            .fold(0.0_f32, |width, cell| width.max(cell.1));
+        let natural = rows
+            .iter()
+            .filter_map(|row| row.get(column))
+            .fold(0.0_f32, |start, cell| start.max(cell.0));
+        let floor = starts
+            .last()
+            .zip(widths.last())
+            .map_or(0.0, |(start, width)| start + width + gap);
+        starts.push(natural.max(floor));
+        widths.push(widest);
+    }
+
+    // Pads: every row is pushed to its column's start, one column at a time,
+    // so a row's later cells count the pads of its earlier ones.
+    let mut pads: Vec<Vec<f32>> = rows.iter().map(|row| vec![0.0; row.len()]).collect();
+    let mut pushed = vec![0.0_f32; rows.len()];
+    for column in 0..columns {
+        for (index, row) in rows.iter().enumerate() {
+            if let Some((start, _)) = row.get(column) {
+                pads[index][column] = (starts[column] - (start + pushed[index])).max(0.0);
+                pushed[index] += pads[index][column];
+            }
+        }
+    }
+
+    // Apply: a cell's first section is padded.
+    let mut next = 0;
+    for section in &mut job.sections {
+        if next < cells.len() && cells[next].0.start == section.byte_range.start {
+            section.leading_space = pads[row_of[next]][cells[next].2];
+            next += 1;
+        }
+    }
+}
+
 /// A bullet list's `-` is drawn as a dot by the decorations: its glyphs
 /// vanish, but their advance grows to the marker's room so the item's text
 /// stays where it was.
@@ -225,6 +349,7 @@ mod tests {
     use eframe::egui::Color32;
 
     use super::*;
+    use crate::editor::markdown;
 
     /// Shorthand for tests that are not about the caret's line.
     fn job(text: &str, spans: &[Span], tokens: &Tokens, font_size: f32, width: f32) -> LayoutJob {
@@ -254,6 +379,49 @@ mod tests {
         let laid_out = job(text, &[span(0..text.len(), style)], &tokens(), 16.0, 300.0);
         assert_eq!(laid_out.sections.len(), 1);
         laid_out.sections[0].format.clone()
+    }
+
+    #[test]
+    fn table_cells_align_across_rows() {
+        let theme = tokens();
+        let text = "| ab | c |\n| --- | --- |\n| d | e |\n";
+        let spans = markdown::spans(text);
+        let mut laid_out = job(text, &spans, &theme, 16.0, 400.0);
+        align_tables(&mut laid_out, &spans, &theme, &measured);
+
+        // A cell starts at the first span of a run of contiguous cell spans.
+        let mut cells = Vec::new();
+        let mut end = 0;
+        for span in spans.iter().filter(|span| span.style.table_cell) {
+            if cells.is_empty() || span.range.start > end {
+                cells.push(span.range.start);
+            }
+            end = span.range.end;
+        }
+        // Where those starts land, measured from the sections as drawn.
+        let mut xs = Vec::new();
+        let mut x = 0.0;
+        for section in &laid_out.sections {
+            let piece = &laid_out.text[section.byte_range.clone()];
+            x += section.leading_space;
+            if cells.contains(&section.byte_range.start) {
+                xs.push(x);
+            }
+            if piece.contains('\n') {
+                x = 0.0;
+            } else {
+                x += measured(piece, &section.format);
+            }
+        }
+        assert_eq!(xs.len(), 4, "two cells on each of two rows");
+        assert_eq!(xs[0], xs[2], "column 0 starts at one x");
+        assert_eq!(xs[1], xs[3], "column 1 starts at one x");
+    }
+
+    /// A stand-in for the fonts: every character is 8px, a hidden marker 1px.
+    fn measured(text: &str, format: &TextFormat) -> f32 {
+        let each = if format.font_id.size <= 1.0 { 1.0 } else { 8.0 };
+        text.chars().count() as f32 * each
     }
 
     #[test]
