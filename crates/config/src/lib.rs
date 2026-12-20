@@ -36,6 +36,10 @@ pub struct Preferences {
     pub font_size: f32,
     /// Line height as a multiple of the font size.
     pub line_height: f32,
+    /// Width of the document column in points.
+    pub content_width: f32,
+    /// Whether edited documents are saved in the background.
+    pub autosave: bool,
     /// Interface language code.
     pub lang: String,
     /// Whether the sidebar is visible.
@@ -55,8 +59,12 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: "Light".to_owned(),
-            font_size: 14.0,
-            line_height: 1.6,
+            // The design tokens' body size and line height, so a fresh
+            // install opens exactly like the unconfigured shell.
+            font_size: 16.0,
+            line_height: 1.75,
+            content_width: 820.0,
+            autosave: false,
             lang: "en".to_owned(),
             sidebar_visible: true,
             recent_files: Vec::new(),
@@ -198,6 +206,8 @@ mod tests {
             theme: "Dark".to_owned(),
             font_size: 18.5,
             line_height: 1.2,
+            content_width: 960.0,
+            autosave: true,
             lang: "zh-CN".to_owned(),
             sidebar_visible: false,
             recent_files: vec!["D:\\notes\\a.md".to_owned()],
@@ -210,8 +220,10 @@ mod tests {
     fn defaults_match_documented_values() {
         let prefs = Preferences::default();
         assert_eq!(prefs.theme, "Light");
-        assert_eq!(prefs.font_size, 14.0);
-        assert_eq!(prefs.line_height, 1.6);
+        assert_eq!(prefs.font_size, 16.0);
+        assert_eq!(prefs.line_height, 1.75);
+        assert_eq!(prefs.content_width, 820.0);
+        assert!(!prefs.autosave);
         assert_eq!(prefs.lang, "en");
         assert!(prefs.sidebar_visible);
     }
