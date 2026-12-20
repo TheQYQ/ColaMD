@@ -127,7 +127,8 @@ ColaMD/
 ### Markdown（colamd-markdown + colamd-document）
 - ✅ 块模型：Paragraph / Heading / CodeBlock / ThematicBreak / BlockQuote / List
 - ✅ 解析 + 序列化往返
-- ✅ GFM 往返一致性：672/672 = 100%（断言锁在 100%，只升不降）
+- ✅ GFM 往返一致性：672/672 = 100%（断言锁在 100%，只升不降）；解析器启用 GFM 扩展
+  （表格、删除线、任务列表、GFM 自动链接），表格以规范化的管道表格原文保留在块树里
 
 ### WYSIWYG 渲染（`crates/app/src/bin/colamd/editor/`）
 - ✅ 块级覆盖层：标题蓝色、引用黄色、代码块灰色
