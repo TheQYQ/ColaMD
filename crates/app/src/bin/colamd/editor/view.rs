@@ -185,7 +185,6 @@ fn document_spans(
     if let Some(cached) = cached
         && cached.revision == tab.revision
         && cached.source_mode == source_mode
-        && cached.text.as_ref() == tab.text.as_str()
     {
         return cached;
     }
@@ -384,6 +383,8 @@ fn text_view(
     }
     if view.response.changed() {
         tab.edited();
+        // Publish the new revision for the task-box click later in this frame.
+        document_spans(ui.ctx(), id, tab, source);
     }
 }
 
