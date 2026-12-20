@@ -1,7 +1,4 @@
-//! ColaMD's egui shell.
-//!
-//! It is built module by module next to the iced binary in `src/main.rs`,
-//! which remains the default `colamd` until this one reaches feature parity.
+//! ColaMD's application shell (egui).
 //!
 //! The layout follows a paper desk: a menu bar, an independent strip of open
 //! documents, a sidebar with its own tabs and a centered sheet floating over
@@ -11,8 +8,6 @@ mod chrome;
 mod commands;
 mod editor;
 mod fonts;
-// The string table is shared with the iced binary; this shell grows into it
-// module by module, so most entries are unread here until then.
 #[path = "../../i18n.rs"]
 #[allow(dead_code)]
 mod i18n;
@@ -565,7 +560,7 @@ impl Shell {
 
     // ── Documents ─────────────────────────────────────────────────────
 
-    /// `colamd_egui [folder] [file…]` lists the folder in the sidebar and
+    /// `colamd [folder] [file…]` lists the folder in the sidebar and
     /// opens the files.
     fn open_arguments(&mut self) {
         for arg in std::env::args_os().skip(1) {
@@ -995,7 +990,7 @@ impl Shell {
     }
 
     fn zoom(&mut self, step: f32) {
-        // The bounds the iced shell has always used.
+        // The bounds the editor has always used.
         self.font_size = (self.font_size + step).clamp(8.0, 32.0);
     }
 

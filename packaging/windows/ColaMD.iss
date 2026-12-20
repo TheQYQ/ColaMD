@@ -1,6 +1,6 @@
 ; ColaMD for Windows - Inno Setup 6 script.
 ;
-; Build from the repository root (after `cargo build --release -p colamd-app --bin colamd_egui`):
+; Build from the repository root (after `cargo build --release -p colamd-app --bin colamd`):
 ;   ISCC.exe /DAppVersion=x.y.z packaging\windows\ColaMD.iss
 ; The release workflow (.github/workflows/release.yml) runs exactly this,
 ; taking the version from the release tag.
@@ -43,7 +43,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#RepoRoot}\target\release\colamd_egui.exe"; DestDir: "{app}"; DestName: "ColaMD.exe"; Flags: ignoreversion
+Source: "{#RepoRoot}\target\release\colamd.exe"; DestDir: "{app}"; DestName: "ColaMD.exe"; Flags: ignoreversion
 Source: "{#RepoRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
