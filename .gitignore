@@ -1,6 +1,9 @@
 # Rust build artifacts
 /target/
 
+# Installer output
+/dist/
+
 # Archived Electron original (read-only reference, kept outside the product tree)
 /acrhive/
 
