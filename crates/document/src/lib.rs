@@ -29,6 +29,9 @@ pub enum Block {
         tight: bool,
         items: Vec<ListItem>,
     },
+    /// Markdown the model cannot represent yet, kept as canonical markdown
+    /// text (tables, footnote definitions).
+    Raw { text: String },
 }
 
 /// A list item containing nested blocks.
@@ -44,6 +47,7 @@ impl Block {
             Block::Paragraph { text } => text,
             Block::Heading { text, .. } => text,
             Block::CodeBlock { code, .. } => code,
+            Block::Raw { text } => text,
             _ => "",
         }
     }
@@ -55,6 +59,7 @@ impl Block {
             Block::Paragraph { .. }
                 | Block::Heading { .. }
                 | Block::CodeBlock { .. }
+                | Block::Raw { .. }
                 | Block::ThematicBreak
         )
     }

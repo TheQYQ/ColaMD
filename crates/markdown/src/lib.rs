@@ -5,12 +5,19 @@
 pub mod export;
 
 use colamd_document::{Block, ListItem};
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+
+/// The GFM extensions: tables, strikethrough, task lists and GFM autolinks.
+fn gfm_options() -> Options {
+    Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_GFM
+}
 
 /// Parses markdown text into a block tree.
 pub fn parse(markdown: &str) -> Vec<Block> {
-    let opts = Options::empty();
-    let events: Vec<Event> = Parser::new_ext(markdown, opts).collect();
+    let events: Vec<Event> = Parser::new_ext(markdown, gfm_options()).collect();
     build_blocks(&events)
 }
 
@@ -55,24 +62,55 @@ fn build_blocks(events: &[Event]) -> Vec<Block> {
                     items: Vec::new(),
                 }),
                 Tag::Item => stack.push(Frame::ListItem(Vec::new())),
+                Tag::Table(alignments) => stack.push(Frame::Table {
+                    alignments: alignments.clone(),
+                    head: Vec::new(),
+                    rows: Vec::new(),
+                }),
+                Tag::TableRow => stack.push(Frame::TableRow(Vec::new())),
+                Tag::TableCell => stack.push(Frame::TableCell(String::new())),
                 _ => {}
             },
             Event::End(tag) => {
-                let frame = stack.pop();
-                let Some(frame) = frame else { continue };
-                if *tag == TagEnd::Item {
+                // Inline end tags (emphasis, links, strikethrough, …) have no
+                // frame of their own; popping on them would end the block that
+                // contains them.
+                if !stack.last().is_some_and(|frame| frame.closes(tag)) {
+                    continue;
+                }
+                let frame = stack.pop().expect("frame checked above");
+                match frame {
                     // Items belong to their parent list, not to the block tree.
-                    let Frame::ListItem(children) = frame else {
-                        continue;
-                    };
-                    if let Some(Frame::List { items, .. }) = stack.last_mut() {
-                        items.push(ListItem { children });
+                    Frame::ListItem(children) => {
+                        if let Some(Frame::List { items, .. }) = stack.last_mut() {
+                            items.push(ListItem { children });
+                        }
                     }
-                } else if let Some(block) = frame.into_block() {
-                    if let Some(parent) = stack.last_mut() {
-                        parent.push_child(block);
-                    } else {
-                        root.push(block);
+                    Frame::TableCell(text) => {
+                        match stack.last_mut() {
+                            Some(Frame::TableRow(cells)) => cells.push(text),
+                            // The header row has no TableRow frame of its own.
+                            Some(Frame::Table { head, .. }) => head.push(text),
+                            _ => {}
+                        }
+                    }
+                    Frame::TableRow(cells) => {
+                        if let Some(Frame::Table { head, rows, .. }) = stack.last_mut() {
+                            if head.is_empty() {
+                                *head = cells;
+                            } else {
+                                rows.push(cells);
+                            }
+                        }
+                    }
+                    frame => {
+                        if let Some(block) = frame.into_block() {
+                            if let Some(parent) = stack.last_mut() {
+                                parent.push_child(block);
+                            } else {
+                                root.push(block);
+                            }
+                        }
                     }
                 }
             }
@@ -127,13 +165,38 @@ enum Frame {
         items: Vec<ListItem>,
     },
     ListItem(Vec<Block>),
+    Table {
+        alignments: Vec<Alignment>,
+        head: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
+    TableRow(Vec<String>),
+    TableCell(String),
 }
 
 impl Frame {
+    /// Whether this frame is the one `end` closes.
+    fn closes(&self, end: &TagEnd) -> bool {
+        matches!(
+            (self, end),
+            (Frame::Paragraph(_), TagEnd::Paragraph)
+                | (Frame::Heading { .. }, TagEnd::Heading(_))
+                | (Frame::CodeBlock { .. }, TagEnd::CodeBlock)
+                | (Frame::BlockQuote(_), TagEnd::BlockQuote(_))
+                | (Frame::List { .. }, TagEnd::List(_))
+                | (Frame::ListItem(_), TagEnd::Item)
+                | (Frame::Table { .. }, TagEnd::Table)
+                | (Frame::TableRow(_), TagEnd::TableRow)
+                | (Frame::TableCell(_), TagEnd::TableCell)
+        )
+    }
+
     fn push_text(&mut self, text: &str) {
         match self {
             Frame::Paragraph(s) | Frame::Heading { text: s, .. } => s.push_str(text),
             Frame::CodeBlock { code, .. } => code.push_str(text),
+            // Cells are single lines: a soft break inside one becomes a space.
+            Frame::TableCell(cell) => cell.push_str(&text.replace('\n', " ")),
             // Tight list items have no Paragraph frame around their text, so
             // collect it into one here; loose items get the same shape.
             Frame::ListItem(children) => match children.last_mut() {
@@ -142,7 +205,10 @@ impl Frame {
                     text: text.to_string(),
                 }),
             },
-            Frame::BlockQuote(_) | Frame::List { .. } => {}
+            Frame::BlockQuote(_)
+            | Frame::List { .. }
+            | Frame::Table { .. }
+            | Frame::TableRow(_) => {}
         }
     }
 
@@ -171,7 +237,14 @@ impl Frame {
                 tight: true,
                 items,
             }),
-            Frame::ListItem(_) => None,
+            Frame::Table {
+                alignments,
+                head,
+                rows,
+            } => Some(Block::Raw {
+                text: render_table(&alignments, &head, &rows),
+            }),
+            Frame::ListItem(_) | Frame::TableRow(_) | Frame::TableCell(_) => None,
         }
     }
 }
@@ -218,6 +291,7 @@ fn render_block(block: &Block) -> String {
             items,
             ..
         } => render_list(*ordered, *start, items),
+        Block::Raw { text } => text.clone(),
     }
 }
 
@@ -300,6 +374,41 @@ fn render_code_block(language: Option<&str>, code: &str) -> String {
     }
     out.push_str(&fence);
     out
+}
+
+/// Renders a parsed table back as a GFM pipe table.
+fn render_table(alignments: &[Alignment], head: &[String], rows: &[Vec<String>]) -> String {
+    let mut out = String::new();
+    push_table_row(&mut out, head);
+    out.push('\n');
+    let delimiters: Vec<String> = alignments
+        .iter()
+        .map(|alignment| match alignment {
+            Alignment::None => "---".to_string(),
+            Alignment::Left => ":--".to_string(),
+            Alignment::Center => ":-:".to_string(),
+            Alignment::Right => "--:".to_string(),
+        })
+        .collect();
+    push_table_row(&mut out, &delimiters);
+    for row in rows {
+        out.push('\n');
+        // GFM pads short rows and drops cells past the header width.
+        let cells: Vec<String> = (0..head.len())
+            .map(|i| row.get(i).cloned().unwrap_or_default())
+            .collect();
+        push_table_row(&mut out, &cells);
+    }
+    out
+}
+
+fn push_table_row(out: &mut String, cells: &[String]) {
+    out.push('|');
+    for cell in cells {
+        out.push(' ');
+        out.push_str(&cell.replace('|', "\\|"));
+        out.push_str(" |");
+    }
 }
 
 /// Escapes plain text so that parsing it yields exactly the same text back.
@@ -540,6 +649,70 @@ mod tests {
             Block::Paragraph {
                 text: "Foo ".to_string()
             }
+        );
+    }
+
+    #[test]
+    fn inline_formatting_keeps_the_rest_of_the_paragraph() {
+        // Regression: an inline end tag popped the paragraph frame, so
+        // everything after the first emphasis was dropped.
+        let blocks = roundtrip("**bold** and *italic* and [link](https://example.com) end");
+        assert_eq!(
+            blocks,
+            vec![Block::Paragraph {
+                text: "bold and italic and link end".to_string()
+            }]
+        );
+    }
+
+    #[test]
+    fn parse_gfm_table_as_raw_markdown() {
+        let blocks = roundtrip("| a | b |\n| --- | :-: |\n| 1 | 2 |");
+        assert_eq!(
+            blocks,
+            vec![Block::Raw {
+                text: "| a | b |\n| --- | :-: |\n| 1 | 2 |".to_string()
+            }]
+        );
+    }
+
+    #[test]
+    fn parse_gfm_table_inside_a_quote() {
+        let blocks = roundtrip("> | a | b |\n> | - | - |\n> | 1 | 2 |");
+        let [Block::BlockQuote { children }] = blocks.as_slice() else {
+            panic!("expected one block quote, got {blocks:?}");
+        };
+        assert_eq!(
+            children,
+            &vec![Block::Raw {
+                text: "| a | b |\n| --- | --- |\n| 1 | 2 |".to_string()
+            }]
+        );
+    }
+
+    #[test]
+    fn parse_gfm_table_keeps_escaped_pipes() {
+        let blocks = roundtrip("| f\\|oo |\n| --- |\n| x |");
+        assert_eq!(
+            blocks,
+            vec![Block::Raw {
+                text: "| f\\|oo |\n| --- |\n| x |".to_string()
+            }]
+        );
+    }
+
+    #[test]
+    fn parse_gfm_task_list_and_strikethrough() {
+        let blocks = roundtrip("- [x] done\n- [ ] todo");
+        let [Block::List { items, .. }] = blocks.as_slice() else {
+            panic!("expected one list, got {blocks:?}");
+        };
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            roundtrip("~~gone~~"),
+            vec![Block::Paragraph {
+                text: "gone".to_string()
+            }]
         );
     }
 }
