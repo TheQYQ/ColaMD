@@ -55,7 +55,7 @@
 ## 一、项目概况
 
 原版 ColaMD 是 Typora 式 WYSIWYG Markdown 编辑器（Electron + Vue 3 + muya TS 引擎）。
-本项目在 `colamd-rs/` 目录下用 Rust + iced + cosmic-text 完整重写，**无 Chromium、无 GPL**。
+本项目在仓库根目录用 Rust 完整重写（新外壳 egui 0.29，旧外壳 iced 0.14 + cosmic-text），**无 Chromium、无 GPL**。
 
 | 维度 | 原版 | Rust 重写 |
 |---|---|---|
@@ -70,8 +70,6 @@
 ## 二、构建与测试
 
 ```sh
-cd colamd-rs
-
 # 构建
 cargo build --workspace
 
@@ -87,25 +85,29 @@ cargo build --workspace        # 编译
 
 **测试**：`cargo test --workspace` 全绿（158 个，含 egui 新外壳 29 个）
 
-**CI**：`.github/workflows/rust.yml`（ubuntu + windows 双腿），已接入 `nightly.yml`。
+**CI**：`.github/workflows/ci.yml`（fmt / clippy / test / build，ubuntu + windows 双腿）。
 
 ---
 
 ## 三、crate 架构
 
 ```
-colamd-rs/
+ColaMD/
 ├── Cargo.toml           # workspace（7 crate）
-├── assets/icons/        # icon.ico / icon.png / icon.icns（从原版复制）
+├── assets/
+│   ├── fonts/           # 内嵌字体（OFL）
+│   ├── icons/           # icon.ico / icon.png / icon.icns（从原版复制）
+│   └── themes/          # Typora/CodeMirror/Prism 主题 CSS（build.rs 解析）
 ├── crates/
-│   ├── app/             # 二进制：iced 应用 + UI（菜单/侧栏/标签/设置/主题）
+│   ├── app/             # 二进制：iced 旧壳 + egui 新壳 + UI（菜单/侧栏/标签/设置/主题）
 │   ├── editor/          # 编辑内核：Widget + Content + History + SyntaxHighlighter
 │   ├── document/        # 块树模型（Block 枚举 + ListItem）
 │   ├── markdown/        # pulldown-cmark 解析 + 序列化
 │   ├── fs/              # 编码探测 + 原子写 + 文件监听
 │   ├── theme/           # 主题模型 + CSS 解析器 + build.rs 自动生成
-│   └── config/          # 设置（占位，未实现）
-└── HANDOFF.md           # 本文件
+│   └── config/          # 设置持久化
+├── docs/                # HANDOFF.md（本文件）+ HANDOFF_PROMPT.md + samples/
+└── .github/             # CI、issue 表单、PR 模板
 ```
 
 ---

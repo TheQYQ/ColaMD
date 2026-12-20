@@ -1,16 +1,16 @@
 # AGENTS.md
 
 面向人类贡献者与 AI 编码代理的动手须知：只记录"不知道就会做错"的事实、规矩和路径。
-本文件覆盖整个 ColaMD 仓库；Rust 工作区的模块地图与测试约定另见 `colamd-rs/AGENTS.md`，
-项目状态（已完成功能、已知问题、技术备忘）见 `colamd-rs/HANDOFF.md`。
+本文件覆盖整个 ColaMD 仓库；项目状态（已完成功能、已知问题、技术备忘）见 `docs/HANDOFF.md`，
+交接提示词见 `docs/HANDOFF_PROMPT.md`。
 
 ## 1. 项目是什么
 
 ColaMD 是一个 Typora 式所见即所得 Markdown 桌面编辑器，界面支持中文/英文切换。
 
-- `colamd-rs/` — **当前产品**：纯 Rust 重写，GUI 正从 iced 0.14 迁到 egui 0.29 + eframe，7 个 crate 的 workspace，可构建、可运行。
+- 仓库根目录就是**当前产品**：单 Cargo workspace（`Cargo.toml` + `crates/*`），纯 Rust 重写，GUI 正从 iced 0.14 迁到 egui 0.29 + eframe，可构建、可运行。
 - 原版参考实现在 `D:\code\VibeCoding_Self\tmp\acrhive\`（Electron + Vue 3 + Pinia + CodeMirror 5 + 自研 muya 引擎），已归档到仓库外。只读：不要修改、不要删除；行为不确定时对照它。
-- 根 `README.md` 是仓库门面，指向 Rust 实现。
+- 根 `README.md` 是仓库门面（构建、门禁、布局与文档索引）。
 
 **硬约束（不可协商）**
 
@@ -39,7 +39,7 @@ serde/serde_json · chardetng/encoding_rs · notify · rfd。字体全部内嵌�
 
 ## 3. 技术架构
 
-`colamd-rs/` 是单 workspace（`crates/*`），二进制 `colamd` 在 `colamd-app`：
+仓库根目录是单 workspace（`crates/*`），二进制 `colamd`（iced 旧壳）与 `colamd_egui`（egui 新壳）都在 `colamd-app`：
 
 | crate | 职责 |
 |---|---|
@@ -66,7 +66,7 @@ export PATH="/d/develop/rust-tool/cargo/bin:$PATH"   # cargo 不在默认 PATH
 # bash 的 ls/grep/head 等不在 PATH 上时用 /usr/bin/ls 等绝对路径
 ```
 
-**常用命令**（在 `colamd-rs/` 下）：
+**常用命令**（在仓库根目录下）：
 
 ```bash
 cargo run --bin colamd               # 空编辑器
@@ -88,10 +88,11 @@ cargo test --workspace
 - 有 warning 就修，不要用 `#[allow]` 绕过（除非附注释说明理由）。
 - 报告门禁时必须给退出码，也要明说哪一门没跑。
 - 构建前先关掉正在运行的 `colamd.exe`，否则 Windows 文件锁会报 `拒绝访问 (os error 5)`。
+- CI（`.github/workflows/ci.yml`）在 ubuntu 与 windows 上跑同样的四道门禁；CI 红与本地门禁红同等对待。
 
 ## 5. 开发流程
 
-1. **接手**：读 `colamd-rs/HANDOFF.md` → 跑基线（四道门禁）→ 确认当前状态。
+1. **接手**：读 `docs/HANDOFF.md` → 跑基线（四道门禁）→ 确认当前状态。
 2. **定位**：找到问题的 owner（见第 7 节路径地图），对照仓库外的原版行为（`D:\code\VibeCoding_Self\tmp\acrhive\`）。
 3. **修改**：小步、一处一个改动；先删改再新增；保持 `cargo check` 常绿。
 4. **验证**：四道门禁 + （涉及界面时）启动程序实机点击验证。
@@ -118,7 +119,7 @@ cargo test --workspace
 
 ## 7. 关键文件地图
 
-改动类型 → 先看哪里（路径相对 `colamd-rs/`）：
+改动类型 → 先看哪里（路径相对仓库根目录）：
 
 - 新外壳（egui）各模块 → `crates/app/src/bin/colamd_egui/`；内嵌字体在 `fonts.rs`，token 到 egui 样式的映射在 `style.rs`
 - 设计 token（亮暗两套的颜色/字号/间距）→ `crates/theme/src/lib.rs` 的 `Tokens`
@@ -176,7 +177,9 @@ cargo test --workspace
 
 ## 11. 文档
 
-- `colamd-rs/HANDOFF.md`：状态文档，功能完成/问题变化时更新。
+- `docs/HANDOFF.md`：状态文档，功能完成/问题变化时更新；`docs/HANDOFF_PROMPT.md` 是交接提示词。
+- `docs/samples/`：手工测试样例（如冲突对话框用的 Markdown）。
+- `CONTRIBUTING.md` / `SECURITY.md` / `CODE_OF_CONDUCT.md`：对外协作规范。
 - `README.md`：门面，只在产品定位变化时改。
 - 文档里的 `路径:行号` 没有任何工具在守，改结构后要自己复核引用。
 
