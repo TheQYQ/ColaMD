@@ -147,6 +147,13 @@ impl Tab {
             .is_some_and(|watcher| watcher.check_modified())
     }
 
+    /// Follows the file after it was renamed or moved on disk.
+    pub fn moved_to(&mut self, path: PathBuf) {
+        self.name = file_name(&path);
+        self.path = Some(path);
+        self.rearm();
+    }
+
     /// Starts watching the file afresh, dropping any pending events.
     pub fn rearm(&mut self) {
         self.watcher = self
