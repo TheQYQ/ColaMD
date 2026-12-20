@@ -4,6 +4,14 @@
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：Phase 0-4 + UI 移植完成，有若干已知问题待修
 
+> **2026-12-20 交接：剩余队列与验证方法见仓库外的 `D:\code\VibeCoding_Self\tmp\HANDOFF.md`。**
+> 三轮视觉改造（色板分层 / 按钮三档 / 无边框窗口 / 表格与空状态 / 窗口按钮字形）已合并并推送
+> （PR #210），`develop` 与 `main` 都与远程一致，四道门禁全绿。剩余按顺序：**表格真正的列对齐
+> widget** → 浮层统一（查找条还是一条扁条）→ 自绘圆角阴影（无边框窗口没有 DWM 阴影/圆角/吸附）
+> → 主题菜单接入 67 个预设（现在只有浅/深两档）→ 设置面板补内容（现在只有 3 项）。
+> 那份文档里还有每项的 owner 文件、GUI 自动化脚本用法（`D:\code\VibeCoding_Self\ColaMD\.tmp_review\`）、
+> 以及 5 条"看起来像 bug 但不是"的说明，接手前先读一遍。
+
 > **2026-12-19 更新：egui 新外壳。** 分支 `feature/ui-refresh` 上的 egui 0.29 + eframe 外壳在
 > `crates/app/src/bin/colamd_egui/`（`cargo run --bin colamd_egui [文件夹] [文件…]`）。设计 token 在
 > `crates/theme/src/lib.rs` 的 `Tokens`（亮暗两套，带对比度测试），字体全部内嵌在 `assets/fonts/`（OFL）。
