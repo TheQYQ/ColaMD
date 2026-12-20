@@ -1,13 +1,14 @@
 ; ColaMD for Windows - Inno Setup 6 script.
 ;
 ; Build from the repository root (after `cargo build --release -p colamd-app --bin colamd_egui`):
-;   ISCC.exe /DAppVersion=0.1.0 packaging\windows\ColaMD.iss
-; The release workflow (.github/workflows/release.yml) runs exactly this.
+;   ISCC.exe /DAppVersion=x.y.z packaging\windows\ColaMD.iss
+; The release workflow (.github/workflows/release.yml) runs exactly this,
+; taking the version from the release tag.
 
 #define RepoRoot "..\.."
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #error AppVersion is not defined - pass it with /DAppVersion=x.y.z
 #endif
 
 [Setup]

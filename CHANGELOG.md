@@ -8,16 +8,28 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
+The first release of the pure-Rust rewrite (the previous 0.1.x releases were the
+Electron implementation).
+
+### Added
+
+- Windows installer (`packaging/windows/ColaMD.iss`, Inno Setup 6) and a
+  `Release` workflow that builds it: pushing a `v*` tag publishes a GitHub
+  Release with the installer, a manual run uploads it as an artifact.
+- GitHub Actions CI running the four quality gates (fmt, clippy, test, build)
+  on Windows and Linux.
+- `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`,
+  `CHANGELOG.md`, and `.editorconfig` at the repository root.
+- Table columns are laid out from real column geometry, so the column rules no
+  longer depend on the gaps between glyph boxes.
+
 ### Changed
 
 - Restructured the repository to an enterprise-style open-source layout: the
   Rust workspace now lives at the repository root (previously `colamd-rs/`),
-  handoff documents moved to `docs/`, and CI plus contribution templates were
-  added under `.github/`.
-
-### Added
-
-- `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`,
-  `CHANGELOG.md`, and `.editorconfig` at the repository root.
-- GitHub Actions CI running the four quality gates (fmt, clippy, test, build)
-  on Windows and Linux.
+  handoff documents moved to `docs/`, and contribution templates were added
+  under `.github/`.
+- The find bar uses the shared overlay header (title row with the accent tick
+  and a close button).
