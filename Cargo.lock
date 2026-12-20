@@ -870,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "colamd-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "colamd-config",
  "colamd-document",
@@ -890,7 +890,7 @@ dependencies = [
 
 [[package]]
 name = "colamd-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "colamd-document"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -906,7 +906,7 @@ dependencies = [
 
 [[package]]
 name = "colamd-editor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iced",
  "syntect",
@@ -914,7 +914,7 @@ dependencies = [
 
 [[package]]
 name = "colamd-fs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "colamd-markdown"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "colamd-document",
  "pulldown-cmark",
@@ -933,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "colamd-theme"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iced",
 ]
