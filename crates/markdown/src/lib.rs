@@ -8,7 +8,7 @@ use colamd_document::{Block, ListItem};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 /// The GFM extensions: tables, strikethrough, task lists and GFM autolinks.
-fn gfm_options() -> Options {
+pub(crate) fn gfm_options() -> Options {
     Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS

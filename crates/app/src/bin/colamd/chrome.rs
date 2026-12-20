@@ -13,12 +13,20 @@ pub fn apply() -> bool {
     true
 }
 
+/// Asks the platform shell to print a PDF using its registered print handler.
+#[cfg(not(windows))]
+pub fn print_pdf(_path: &std::path::Path) -> Result<(), String> {
+    Err("System printing is unavailable on this platform; export PDF instead.".to_string())
+}
+
 #[cfg(windows)]
-pub use win::apply;
+pub use win::{apply, print_pdf};
 
 #[cfg(windows)]
 mod win {
-    use std::ffi::c_void;
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
 
     type Hwnd = isize;
 
@@ -44,6 +52,14 @@ mod win {
             value: *const c_void,
             size: u32,
         ) -> i32;
+        fn ShellExecuteW(
+            hwnd: Hwnd,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> isize;
     }
 
     /// Picks the first shown top-level window of this process that is not the
@@ -93,5 +109,41 @@ mod win {
             );
         }
         true
+    }
+
+    fn wide(value: &OsStr) -> Vec<u16> {
+        value.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// ShellExecute returns a value <= 32 when no print handler accepted.
+    pub fn print_pdf(path: &Path) -> Result<(), String> {
+        let operation = wide(OsStr::new("print"));
+        let file = path
+            .canonicalize()
+            .unwrap_or_else(|_| path.to_path_buf())
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>();
+        // SAFETY: both UTF-16 buffers are NUL-terminated and live through the
+        // call; null parent/parameters/directory pointers are accepted by
+        // ShellExecuteW for this operation.
+        let result = unsafe {
+            ShellExecuteW(
+                0,
+                operation.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            )
+        };
+        if result > 32 {
+            Ok(())
+        } else {
+            Err(format!(
+                "The system could not print this PDF (ShellExecute code {result}). Export the PDF and print it from a PDF reader."
+            ))
+        }
     }
 }

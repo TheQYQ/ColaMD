@@ -5,6 +5,8 @@
 //! the desk, above a quiet footer.
 
 mod chrome;
+#[path = "pdf_export.rs"]
+mod pdf_export;
 mod commands;
 mod editor;
 mod fonts;
@@ -157,6 +159,8 @@ enum Command {
     Save,
     SaveAs,
     ExportHtml,
+    ExportPdf,
+    Print,
     Find,
     Replace,
     SearchFolder,
@@ -183,13 +187,15 @@ enum Command {
 
 impl Command {
     /// Every command, in palette order.
-    const ALL: [Command; 28] = [
+    const ALL: [Command; 30] = [
         Command::New,
         Command::Open,
         Command::OpenFolder,
         Command::Save,
         Command::SaveAs,
         Command::ExportHtml,
+        Command::ExportPdf,
+        Command::Print,
         Command::Find,
         Command::Replace,
         Command::SearchFolder,
@@ -224,6 +230,8 @@ impl Command {
             Command::Save => s.item_save,
             Command::SaveAs => s.item_save_as,
             Command::ExportHtml => s.item_export_html,
+            Command::ExportPdf => s.item_export_pdf,
+            Command::Print => s.item_print,
             Command::Find => s.item_find,
             Command::Replace => s.item_replace,
             Command::SearchFolder => s.item_search_folder,
@@ -369,6 +377,10 @@ struct Shell {
     autosave_at: std::time::Instant,
     /// Last window size, saved on exit.
     window_size: egui::Vec2,
+    /// Temporary print PDFs are removed on normal application exit.
+    print_temp: Option<PathBuf>,
+    /// Short export status shown in the footer.
+    export_status: Option<String>,
     /// The window edge the pointer is dragging, while the system resizes.
     resize: Option<egui::viewport::ResizeDirection>,
     /// Whether the native window chrome was applied; it needs a window.
@@ -430,6 +442,8 @@ impl Shell {
             backup_at: std::time::Instant::now(),
             autosave_at: std::time::Instant::now(),
             window_size,
+            print_temp: None,
+            export_status: None,
             resize: None,
             chrome_applied: false,
         };
@@ -778,6 +792,52 @@ impl Shell {
         }
     }
 
+    fn export_pdf(&mut self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let title = tab.name(self.untitled()).to_owned();
+        let markdown = tab.text.clone();
+        let default_name = title
+            .strip_suffix(".md")
+            .or_else(|| title.strip_suffix(".markdown"))
+            .unwrap_or(&title);
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("PDF", &["pdf"])
+            .set_file_name(format!("{default_name}.pdf"))
+            .save_file()
+        else {
+            return;
+        };
+        match pdf_export::write_pdf(&markdown, &title, &path) {
+            Ok(()) => {
+                self.export_status = Some(format!("PDF: {}", path.display()));
+            }
+            Err(error) => self.error = Some((path, error)),
+        }
+    }
+
+    fn print_pdf(&mut self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let title = tab.name(self.untitled()).to_owned();
+        let markdown = tab.text.clone();
+        let path = std::env::temp_dir().join(format!(
+            "colamd-print-{}-{}.pdf",
+            std::process::id(),
+            self.active.unwrap_or(0)
+        ));
+        if let Err(error) = pdf_export::write_pdf(&markdown, &title, &path) {
+            self.error = Some((path, error));
+            return;
+        }
+        if let Err(error) = chrome::print_pdf(&path) {
+            self.error = Some((path.clone(), error));
+        }
+        self.print_temp = Some(path);
+    }
+
     // ── Unsaved changes ───────────────────────────────────────────────
 
     /// The dirty tab the prompt asks about, if any is left.
@@ -1028,6 +1088,7 @@ impl Shell {
             bold,
             italic,
             link,
+            print,
         ) = ctx.input_mut(|input| {
             (
                 input.consume_key(cmd | Modifiers::SHIFT, Key::S),
@@ -1051,6 +1112,7 @@ impl Shell {
                 input.consume_key(cmd, Key::B),
                 input.consume_key(cmd, Key::I),
                 input.consume_key(cmd, Key::K),
+                input.consume_key(cmd | Modifiers::SHIFT | Modifiers::ALT, Key::P),
             )
         });
         if save_as {
@@ -1058,6 +1120,9 @@ impl Shell {
         }
         if export {
             self.export_html();
+        }
+        if print {
+            self.print_pdf();
         }
         if open {
             self.pick_file();
@@ -1523,6 +1588,18 @@ impl Shell {
             .clicked()
         {
             self.export_html();
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_export_pdf, ""))
+            .clicked()
+        {
+            self.export_pdf();
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_print, "Ctrl+Shift+Alt+P"))
+            .clicked()
+        {
+            self.print_pdf();
         }
         if ui
             .add_enabled(active, menu_item(s.version_history, ""))
@@ -2448,6 +2525,9 @@ impl Shell {
             counts.add(count(&s.words(tab.words)));
             counts.add(count(tab.encoding_name()));
             counts.add(count(tab.line_ending_name()));
+            if let Some(status) = &self.export_status {
+                counts.add(count(status));
+            }
             // Hovering the counts gives the rest of the numbers.
             let chars = tab.text.chars().count();
             let tight = tab.text.chars().filter(|c| !c.is_whitespace()).count();
@@ -2835,6 +2915,8 @@ impl Shell {
                         (s.save, "Ctrl+S"),
                         (s.item_save_as, "Ctrl+Shift+S"),
                         (s.item_export_html, "Ctrl+Shift+E"),
+                        (s.item_export_pdf, ""),
+                        (s.item_print, "Ctrl+Shift+Alt+P"),
                         (s.item_close_tab, "Ctrl+W"),
                         (s.settings, "Ctrl+,"),
                         (s.menu_edit, ""),
@@ -3306,6 +3388,8 @@ impl Shell {
             Command::Save => self.save(),
             Command::SaveAs => self.save_as_active(),
             Command::ExportHtml => self.export_html(),
+            Command::ExportPdf => self.export_pdf(),
+            Command::Print => self.print_pdf(),
             Command::Find => self.open_find(),
             Command::Replace => self.open_replace(),
             Command::SearchFolder => self.open_search(),
@@ -4925,6 +5009,9 @@ impl eframe::App for Shell {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(path) = self.print_temp.take() {
+            let _ = std::fs::remove_file(path);
+        }
         let size = (self.window_size.x, self.window_size.y);
         let session: Vec<String> = self
             .tabs

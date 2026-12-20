@@ -45,6 +45,8 @@ pub struct Strings {
     pub item_save: &'static str,
     pub item_save_as: &'static str,
     pub item_export_html: &'static str,
+    pub item_export_pdf: &'static str,
+    pub item_print: &'static str,
     pub item_close_tab: &'static str,
 
     // ── Edit menu ─────────────────────────────────────────────────────
@@ -289,6 +291,8 @@ pub static EN: Strings = Strings {
     item_save: "Save",
     item_save_as: "Save As...",
     item_export_html: "Export HTML...",
+    item_export_pdf: "Export PDF...",
+    item_print: "Print...",
     item_close_tab: "Close Tab",
 
     item_undo: "Undo",
@@ -424,6 +428,8 @@ pub static ZH: Strings = Strings {
     item_save: "保存",
     item_save_as: "另存为…",
     item_export_html: "导出 HTML…",
+    item_export_pdf: "导出 PDF…",
+    item_print: "打印…",
     item_close_tab: "关闭标签页",
 
     item_undo: "撤销",
