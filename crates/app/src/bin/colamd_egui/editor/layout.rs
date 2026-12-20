@@ -236,7 +236,34 @@ fn below_heading(level: u8, tokens: &Tokens) -> f32 {
     }
 }
 
-/// Pads every table cell so that a column starts at the same x on every row.
+/// One table's columns as laid out: where each column starts and how wide its
+/// widest cell is, in text x space. The decorations draw the table's column
+/// lines from this geometry instead of from the air between glyphs, so a line
+/// stays put even when a column is empty or the window is narrow.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableColumns {
+    /// Source lines of the table's first and last rows that hold cells.
+    pub first_line: usize,
+    pub last_line: usize,
+    /// Left edge of each column: where a left-aligned cell starts.
+    pub starts: Vec<f32>,
+    /// Width of each column: its widest cell.
+    pub widths: Vec<f32>,
+}
+
+impl TableColumns {
+    /// The x of the line between `column` and the next: midway between the
+    /// widest cell of each, so it has air on both sides by construction.
+    pub fn separator(&self, column: usize) -> Option<f32> {
+        let start = *self.starts.get(column)?;
+        let width = *self.widths.get(column)?;
+        let next = *self.starts.get(column + 1)?;
+        Some((start + width + next) / 2.0)
+    }
+}
+
+/// Pads every table cell so that a column starts at the same x on every row,
+/// and reports the columns it laid out.
 ///
 /// The widths come from `measure`, the same font the text is drawn with, and
 /// the cells are the runs of [`Style::table_cell`] spans (a cell with inline
@@ -246,7 +273,7 @@ pub fn align_tables(
     spans: &[Span],
     tokens: &Tokens,
     measure: &dyn Fn(&str, &TextFormat) -> f32,
-) {
+) -> Vec<TableColumns> {
     // Cells, in text order: a run of contiguous cell spans, on one line.
     let mut cells: Vec<(Range<usize>, usize, usize)> = Vec::new();
     for span in spans.iter().filter(|span| span.style.table_cell) {
@@ -266,7 +293,7 @@ pub fn align_tables(
         }
     }
     if cells.is_empty() {
-        return;
+        return Vec::new();
     }
 
     // Where each cell starts as the text stands, and how wide it is.
@@ -342,6 +369,7 @@ pub fn align_tables(
     // so a row's later cells count the pads of its earlier ones.
     let gap = tokens.control.space_lg + tokens.control.space_xs;
     let mut pads: Vec<Vec<f32>> = rows.iter().map(|row| vec![0.0; row.len()]).collect();
+    let mut geometry = Vec::with_capacity(tables.len());
     for table in &tables {
         // Column starts: a column begins where its widest row would begin, but
         // never closer than a gap to the previous column. Every column but the
@@ -395,6 +423,12 @@ pub fn align_tables(
                 }
             }
         }
+        geometry.push(TableColumns {
+            first_line: row_lines[table[0]],
+            last_line: row_lines[*table.last().expect("a table has rows")],
+            starts: starts.clone(),
+            widths: widths.clone(),
+        });
     }
 
     // Apply: a cell's first section is padded.
@@ -405,6 +439,7 @@ pub fn align_tables(
             next += 1;
         }
     }
+    geometry
 }
 
 /// The alignment of each column of a table, from its delimiter row.
@@ -779,6 +814,26 @@ mod tests {
         assert_eq!(xs[1], xs[3], "column 1 starts at one x");
     }
 
+    #[test]
+    fn column_geometry_puts_the_line_between_the_cells() {
+        let theme = tokens();
+        let text = "| a | b |\n| --- | --- |\n| a long cell | c |\n";
+        let spans = markdown::spans(text);
+        let mut laid_out = job(text, &spans, &theme, 16.0, 400.0);
+        let tables = align_tables(&mut laid_out, &spans, &theme, &measured);
+
+        assert_eq!(tables.len(), 1, "one table");
+        let table = &tables[0];
+        assert_eq!(table.starts.len(), 2, "two columns");
+        let line = table.separator(0).expect("a line between two columns");
+        assert!(
+            line > table.starts[0] + table.widths[0],
+            "air after the widest cell of column 0"
+        );
+        assert!(line < table.starts[1], "air before column 1");
+        assert_eq!(table.separator(1), None, "no line after the last column");
+    }
+
     /// The x where each table cell starts, in text order, as drawn.
     fn cell_xs(laid_out: &LayoutJob, spans: &[Span]) -> Vec<f32> {
         // A cell starts at the first span of a run of contiguous cell spans.
@@ -814,7 +869,8 @@ mod tests {
             "| a wide one | b |\n| --- | --- |\n| x | y |\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n";
         let spans = markdown::spans(text);
         let mut laid_out = job(text, &spans, &theme, 16.0, 600.0);
-        align_tables(&mut laid_out, &spans, &theme, &measured);
+        let tables = align_tables(&mut laid_out, &spans, &theme, &measured);
+        assert_eq!(tables.len(), 2, "each table has its own columns");
 
         let xs = cell_xs(&laid_out, &spans);
         assert_eq!(xs.len(), 8, "two cells on each of four rows");
