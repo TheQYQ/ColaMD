@@ -37,6 +37,14 @@ cargo run --bin colamd -- README.md    # open a file at startup
 cargo run --bin colamd -- docs/        # open a folder as the workspace
 ```
 
+## Windows installer
+
+The egui shell is packaged with Inno Setup (`packaging/windows/ColaMD.iss`).
+`.github/workflows/release.yml` builds
+`target/release/colamd_egui.exe` and wraps it into `ColaMD-<version>-setup.exe`:
+push a `v*` tag to publish it as a GitHub Release, or run the workflow
+manually to download it as a build artifact.
+
 ## Quality gates
 
 Every change must pass the same four gates locally and in CI
@@ -74,6 +82,7 @@ Dependencies flow one way: `app` → everything; `editor` → `document`;
 ├── assets/        # embedded fonts (OFL), icons, theme stylesheets
 ├── crates/        # Cargo workspace members
 ├── docs/          # handoff notes and sample documents
+├── packaging/     # Inno Setup script for the Windows installer
 ├── .github/       # CI, issue forms and pull-request template
 ├── AGENTS.md      # working instructions for contributors and coding agents
 └── Cargo.toml     # workspace definition
