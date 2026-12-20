@@ -30,7 +30,7 @@ const CONFIG_FILE_NAME: &str = "preferences.json";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
-    /// Theme name, e.g. `"Light"` or `"Dark"`.
+    /// Theme preset name, e.g. `"Light"`, `"Dark"` or `"Dracula"`.
     pub theme: String,
     /// Editor font size in points.
     pub font_size: f32,
