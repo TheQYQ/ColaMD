@@ -218,6 +218,8 @@ struct TableRow {
     header: bool,
     /// The source line the row is on.
     line: usize,
+    /// Whether the row's text ran over more than one visual line.
+    wrapped: bool,
     /// Runs of cell spans on the row, in column order. Contiguous spans
     /// belong to the same cell.
     cells: Vec<Range<usize>>,
@@ -242,6 +244,7 @@ fn table(galley: &Galley, spans: &[Span], width: f32, tables: &[TableColumns]) -
                     rect,
                     header: false,
                     line,
+                    wrapped: false,
                     cells: Vec::new(),
                 });
                 rows.last_mut().expect("the row was just pushed")
@@ -255,6 +258,23 @@ fn table(galley: &Galley, spans: &[Span], width: f32, tables: &[TableColumns]) -
                 _ => row.cells.push(span.range.clone()),
             }
         }
+    }
+
+    // A wrapped row continues at the left margin, outside every column, so its
+    // column lines are skipped: they would run straight through the text. A
+    // wrapped source line shows up either as a row whose rect covers several
+    // visual lines or as several rows sharing one source line.
+    for index in 0..rows.len() {
+        let (top, bottom) = (rows[index].rect.top(), rows[index].rect.bottom());
+        let lines = galley
+            .rows
+            .iter()
+            .filter(|line| line.rect.top() < bottom - 0.5 && line.rect.bottom() > top + 0.5)
+            .count();
+        let line = rows[index].line;
+        let shared = (index > 0 && rows[index - 1].line == line)
+            || rows.get(index + 1).is_some_and(|next| next.line == line);
+        rows[index].wrapped = lines > 1 || shared;
     }
 
     // Rows of one table are contiguous; a blank line between them splits.
@@ -286,11 +306,9 @@ fn table_columns<'a>(tables: &'a [TableColumns], rows: &[&TableRow]) -> Option<&
 /// One table's chrome: the background of its header and the lines between
 /// its columns, each at the x the column geometry gives it.
 fn table_chrome(rows: &[&TableRow], columns: Option<&TableColumns>) -> Vec<Band> {
-    let Some(first) = rows.first() else {
+    if rows.is_empty() {
         return Vec::new();
-    };
-    let top = first.rect.top();
-    let bottom = rows.last().map_or(top, |row| row.rect.bottom());
+    }
     let mut bands = Vec::new();
     // The header's background is the height of the header row alone: the
     // delimiter row under it belongs to the table, not to the header, so
@@ -303,16 +321,30 @@ fn table_chrome(rows: &[&TableRow], columns: Option<&TableColumns>) -> Vec<Band>
     }
     // The lines sit between the column boxes, not between the glyphs: each
     // column has a definite x range, so the line exists even when a column is
-    // empty or the window squeezes the cells together.
+    // empty or the window squeezes the cells together. A wrapped row breaks
+    // the run, because its continuation belongs to no column.
     if let Some(columns) = columns {
-        for column in 0..columns.starts.len().saturating_sub(1) {
-            let Some(x) = columns.separator(column) else {
-                continue;
-            };
-            bands.push(Band {
-                kind: Kind::TableColumn,
-                rect: Rect::from_min_max(Pos2::new(x, top), Pos2::new(x, bottom)),
-            });
+        let mut runs: Vec<(f32, f32)> = Vec::new();
+        let mut run: Option<(f32, f32)> = None;
+        for row in rows {
+            if row.wrapped {
+                runs.extend(run.take());
+            } else {
+                let start = run.map_or(row.rect.top(), |run| run.0);
+                run = Some((start, row.rect.bottom()));
+            }
+        }
+        runs.extend(run);
+        for (run_top, run_bottom) in runs {
+            for column in 0..columns.starts.len().saturating_sub(1) {
+                let Some(x) = columns.separator(column) else {
+                    continue;
+                };
+                bands.push(Band {
+                    kind: Kind::TableColumn,
+                    rect: Rect::from_min_max(Pos2::new(x, run_top), Pos2::new(x, run_bottom)),
+                });
+            }
         }
     }
     bands
