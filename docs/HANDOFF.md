@@ -15,8 +15,8 @@
 > 那份文档里还有每项的 owner 文件、GUI 自动化脚本用法（`D:\code\VibeCoding_Self\ColaMD\.tmp_review\`）、
 > 以及 5 条"看起来像 bug 但不是"的说明，接手前先读一遍。
 
-> **2026-12-19 更新：egui 新外壳。** 分支 `feature/ui-refresh` 上的 egui 0.29 + eframe 外壳在
-> `crates/app/src/bin/colamd_egui/`（`cargo run --bin colamd_egui [文件夹] [文件…]`）。设计 token 在
+> **2026-12-20 更新：egui 外壳成为产品。** egui 0.29 + eframe 外壳在
+> `crates/app/src/bin/colamd/`（`cargo run --bin colamd [文件夹] [文件…]`），iced 旧外壳已删除。设计 token 在
 > `crates/theme/src/lib.rs` 的 `Tokens`（亮暗两套，带对比度测试），字体全部内嵌在 `assets/fonts/`（OFL）。
 > 已完成：
 > - 外壳与布局：纸张桌面式界面（菜单栏只留菜单，最小化/最大化/关闭自绘在菜单栏右端；
@@ -53,19 +53,19 @@
 >   已知限制：egui 0.29 的 TextEdit 在软换行后把续行重置到 x=0，列表悬挂缩进与表格续行暂未实现
 >   （续行从 x=0 起，可能穿到列线后面）。
 > 未完成：数学公式渲染、撤销/重做菜单项（egui 的 undoer 不对外公开，编辑器内 Ctrl+Z 可用）。
-> 下文凡提到 iced 的内容只描述旧二进制 `colamd`，功能对齐后它会删除。
+> 下文凡提到 iced 的内容只是旧外壳的历史记录。
 
 ---
 
 ## 一、项目概况
 
 原版 ColaMD 是 Typora 式 WYSIWYG Markdown 编辑器（Electron + Vue 3 + muya TS 引擎）。
-本项目在仓库根目录用 Rust 完整重写（新外壳 egui 0.29，旧外壳 iced 0.14 + cosmic-text），**无 Chromium、无 GPL**。
+本项目在仓库根目录用 Rust 完整重写（egui 0.29 + eframe），**无 Chromium、无 GPL**。
 
 | 维度 | 原版 | Rust 重写 |
 |---|---|---|
-| 运行时 | Electron（Chromium + Node） | iced 0.14 + cosmic-text |
-| 编辑引擎 | muya（~30k 行 TS） | colamd-editor（Rust） |
+| 运行时 | Electron（Chromium + Node） | egui 0.29 + eframe |
+| 编辑引擎 | muya（~30k 行 TS） | colamd-app 的 egui 编辑器（Rust） |
 | Markdown 解析 | forked marked | pulldown-cmark 0.13 |
 | 主题 | 65 个 CSS 文件 | 65 个 Rust 预设（build.rs 自动解析 CSS） |
 | 协议 | MIT | MIT（无 GPL 依赖） |
@@ -88,7 +88,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（158 个，含 egui 新外壳 29 个）
+**测试**：`cargo test --workspace` 全绿（262 个）
 
 **CI**：`.github/workflows/ci.yml`（fmt / clippy / test / build，ubuntu + windows 双腿）。
 
@@ -98,14 +98,13 @@ cargo build --workspace        # 编译
 
 ```
 ColaMD/
-├── Cargo.toml           # workspace（7 crate）
+├── Cargo.toml           # workspace（6 crate）
 ├── assets/
 │   ├── fonts/           # 内嵌字体（OFL）
 │   ├── icons/           # icon.ico / icon.png / icon.icns（从原版复制）
 │   └── themes/          # Typora/CodeMirror/Prism 主题 CSS（build.rs 解析）
 ├── crates/
-│   ├── app/             # 二进制：iced 旧壳 + egui 新壳 + UI（菜单/侧栏/标签/设置/主题）
-│   ├── editor/          # 编辑内核：Widget + Content + History + SyntaxHighlighter
+│   ├── app/             # 二进制 colamd：egui 外壳 + 编辑器（菜单/侧栏/标签/设置/主题）
 │   ├── document/        # 块树模型（Block 枚举 + ListItem）
 │   ├── markdown/        # pulldown-cmark 解析 + 序列化
 │   ├── fs/              # 编码探测 + 原子写 + 文件监听
@@ -119,8 +118,8 @@ ColaMD/
 
 ## 四、已完成功能
 
-### 编辑内核（colamd-editor）
-- ✅ 光标/选区/键盘/鼠标/滚动（基于 iced 内置 cosmic-text Editor）
+### 编辑内核（`crates/app/src/bin/colamd/editor/`）
+- ✅ 光标/选区/键盘/鼠标/滚动（egui TextEdit + 自绘装饰）
 - ✅ IME 输入（中文）
 - ✅ undo/redo（快照式，Ctrl+Z/Y）
 - ✅ 语法高亮（syntect，~200 语言，代码块彩色 token）
@@ -130,7 +129,7 @@ ColaMD/
 - ✅ 解析 + 序列化往返
 - ✅ GFM 往返一致性：672/672 = 100%（断言锁在 100%，只升不降）
 
-### WYSIWYG 渲染（colamd-editor）
+### WYSIWYG 渲染（`crates/app/src/bin/colamd/editor/`）
 - ✅ 块级覆盖层：标题蓝色、引用黄色、代码块灰色
 - ✅ 行内格式：粗体/斜体/代码/链接彩色背景
 - ✅ 表格：交替行背景 + 列分隔线
@@ -187,13 +186,13 @@ ColaMD/
    （`crates/markdown/tests/conformance.rs` 把阈值锁在 100%）。语料：
    `crates/markdown/tests/fixtures/gfm-spec-0.29-gfm.json`（原版副本在 `D:\code\VibeCoding_Self\tmp\acrhive\packages\muya\test\spec\fixtures\`）。
 
-6. ✅ **设置面板的 font_size/line_height 未持久化** → 两个外壳都读写 `%APPDATA%\colamd-rs\preferences.json`。
+6. ✅ **设置面板的 font_size/line_height 未持久化** → 设置读写 `%APPDATA%\colamd-rs\preferences.json`。
 
 ### 🟢 优先级低
 
-7. **config crate 是空占位**，需要实现设置持久化
-8. **搜索栏只显示输入框**，未接编辑器搜索（可复用 `colamd-editor` 的搜索 API）
-9. **原版 65 个 CSS 主题只生成了 34 个**（build.rs 的 export 子目录扫描不完整）
+7. ✅ **config crate**：设置持久化已实现（`Preferences`）。
+8. ✅ **搜索栏**：查找/替换与跨文件搜索已接编辑器。
+9. ✅ **主题数量**：65 个预设全部生成，主题菜单可切换。
 10. ✅ **`app.theme` 的颜色未真正应用到编辑器** → 已通过 `EditorTheme` 全部接入（背景/文字/光标/选区/行内高亮/图片占位）。
 
 ---
@@ -229,15 +228,12 @@ ColaMD/
 
 1. **表格续行缩进**（软换行续行从 x=0 起，列线已在续行处断开；真正的缩进需要独立的表格 widget）
 
-打包/发布：`packaging/windows/ColaMD.iss`（Inno Setup 6，先 `cargo build --release -p colamd-app --bin colamd_egui`），
+打包/发布：`packaging/windows/ColaMD.iss`（Inno Setup 6，先 `cargo build --release -p colamd-app --bin colamd`），
 CI/CD 见 `.github/workflows/release.yml`（推 `v*` 标签发布，或手动触发只上传 artifact）。
 
 ---
 
 ## 九、技术备忘
 
-- **iced 的 `fill_editor()`** 不能自定义颜色——要改编辑器文字颜色需要用 `fill_text()` 逐段绘制
-- **iced 的 `column![]`** 会拉伸子元素——限制宽度要包 `row![]` + `width(Length::Shrink)`
-- **`image::Renderer` 的 trait bound** 需要 `iced` 启用 `features = ["image"]`，否则 `draw_image` 不可用
 - **`winresource` 的路径**要用 `canonicalize()` 且从 `CARGO_MANIFEST_DIR` 上跳两级到仓库根
 - **build.rs 的 `env!("CARGO_MANIFEST_DIR")`** 在 `crates/theme/` 下，指向仓库根要 `../../../`
