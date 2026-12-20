@@ -227,9 +227,8 @@ ColaMD/
 
 按优先级：
 
-1. **图标笔画重量统一**（窗口按钮 1.5px，应用内图标 1px：统一或在注释里说明为什么不同）
-2. **表格续行缩进**（软换行续行从 x=0 起；彻底解决需要独立的表格 widget）
-3. **提高 GFM 往返一致性**（修 serialize 的边角情况）
+1. **表格续行缩进**（软换行续行从 x=0 起；彻底解决需要独立的表格 widget）
+2. **提高 GFM 往返一致性**（修 serialize 的边角情况）
 
 打包/发布：`packaging/windows/ColaMD.iss`（Inno Setup 6，先 `cargo build --release -p colamd-app --bin colamd_egui`），
 CI/CD 见 `.github/workflows/release.yml`（推 `v*` 标签发布，或手动触发只上传 artifact）。
