@@ -434,21 +434,21 @@ impl Colors {
     /// Light appearance, the default.
     pub const fn light() -> Self {
         Self {
-            bg: Rgba8::hex(0xFFFEFB),
-            surface: Rgba8::hex(0xF5F3EE),
-            surface_alt: Rgba8::hex(0xE9E6DF),
-            overlay: Rgba8::hex(0xFFFEFC),
-            canvas: Rgba8::hex(0xE7E4DD),
-            scrim: Rgba8::hex_alpha(0x2A2018, 56),
-            border: Rgba8::hex(0xE4E0D8),
-            border_strong: Rgba8::hex(0xCFCAC1),
-            divider: Rgba8::hex(0xD2CEC5),
-            focus_ring: Rgba8::hex(0x6E6A63),
+            bg: Rgba8::hex(0xFFFFFF),
+            surface: Rgba8::hex(0xF7F7F8),
+            surface_alt: Rgba8::hex(0xEFEFF1),
+            overlay: Rgba8::hex(0xFFFFFF),
+            canvas: Rgba8::hex(0xECEDEF),
+            scrim: Rgba8::hex_alpha(0x202124, 56),
+            border: Rgba8::hex(0xE3E4E6),
+            border_strong: Rgba8::hex(0xCCCCCC),
+            divider: Rgba8::hex(0xE3E4E6),
+            focus_ring: Rgba8::hex(0x6F6F6F),
 
-            text: Rgba8::hex(0x23211E),           // 15.9 / 14.5 / 12.9
-            text_secondary: Rgba8::hex(0x5C5852), // 7.0 / 6.4 / 5.7
-            text_tertiary: Rgba8::hex(0x69645C),  // 5.8 / 5.3 / 4.7
-            text_disabled: Rgba8::hex(0xA39D94),
+            text: Rgba8::hex(0x202124),
+            text_secondary: Rgba8::hex(0x5F6368),
+            text_tertiary: Rgba8::hex(0x6B6B6B),
+            text_disabled: Rgba8::hex(0xA0A0A0),
 
             // The whole accent family stays on the cola-red hue (~3°).
             accent: Rgba8::hex(0xCB3A32), // 5.0 / 4.5 / 4.0
@@ -469,13 +469,13 @@ impl Colors {
             error: Rgba8::hex(0xC94141),        // on_accent 4.9
             error_text: Rgba8::hex(0xBE3838),   // 5.5
 
-            code_bg: Rgba8::hex(0xEFEBE3),
-            inline_code_bg: Rgba8::hex(0xE7E3DB),
-            table_header: Rgba8::hex(0xF3F0EB),
-            selection: Rgba8::hex_alpha(0xCB3A32, 51), // text 11.9
-            find_highlight: Rgba8::hex_alpha(0xFFC400, 128), // text 12.5
-            find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 160), // text 9.2
-            shadow: Rgba8::hex_alpha(0x2A2018, 32),
+            code_bg: Rgba8::hex(0xF3F4F5),
+            inline_code_bg: Rgba8::hex(0xE9EAEB),
+            table_header: Rgba8::hex(0xF6F7F8),
+            selection: Rgba8::hex_alpha(0xCB3A32, 51),
+            find_highlight: Rgba8::hex_alpha(0xFFC400, 128),
+            find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 160),
+            shadow: Rgba8::hex_alpha(0x202124, 28),
             shadow_blur: 16.0,
             shadow_offset: 4.0,
         }
@@ -484,21 +484,21 @@ impl Colors {
     /// Dark appearance.
     pub const fn dark() -> Self {
         Self {
-            bg: Rgba8::hex(0x1F1F1F),
-            surface: Rgba8::hex(0x151515),
-            surface_alt: Rgba8::hex(0x242424),
-            overlay: Rgba8::hex(0x262626),
-            canvas: Rgba8::hex(0x0A0A0A),
+            bg: Rgba8::hex(0x1B1C1E),
+            surface: Rgba8::hex(0x141516),
+            surface_alt: Rgba8::hex(0x242628),
+            overlay: Rgba8::hex(0x26282A),
+            canvas: Rgba8::hex(0x0D0E0F),
             scrim: Rgba8::hex_alpha(0x000000, 112),
-            border: Rgba8::hex(0x3C3C3C),
-            border_strong: Rgba8::hex(0x4A4A4A),
-            divider: Rgba8::hex(0x383838),
-            focus_ring: Rgba8::hex(0xA8A39C),
+            border: Rgba8::hex(0x3A3D40),
+            border_strong: Rgba8::hex(0x4B4F53),
+            divider: Rgba8::hex(0x303336),
+            focus_ring: Rgba8::hex(0xA8AAAC),
 
-            text: Rgba8::hex(0xE9E6E0),           // 13.2 / 14.7 / 12.5
-            text_secondary: Rgba8::hex(0xB8B2AA), // 7.8 / 8.7 / 7.4
-            text_tertiary: Rgba8::hex(0x9A948C),  // 5.5 / 6.1 / 5.2
-            text_disabled: Rgba8::hex(0x5F5B56),
+            text: Rgba8::hex(0xECEEF0),
+            text_secondary: Rgba8::hex(0xB6BABD),
+            text_tertiary: Rgba8::hex(0x9DA2A6),
+            text_disabled: Rgba8::hex(0x666B70),
 
             accent: Rgba8::hex(0xD35149), // 4.0 / 4.4 / 3.7
             accent_hover: Rgba8::hex(0xE26056),
@@ -518,9 +518,9 @@ impl Colors {
             error: Rgba8::hex(0xC94141),
             error_text: Rgba8::hex(0xF2756F), // 5.9
 
-            code_bg: Rgba8::hex(0x161616),
-            inline_code_bg: Rgba8::hex(0x2B2B2B),
-            table_header: Rgba8::hex(0x2E2E2E),
+            code_bg: Rgba8::hex(0x202224),
+            inline_code_bg: Rgba8::hex(0x2C2F32),
+            table_header: Rgba8::hex(0x242628),
             selection: Rgba8::hex_alpha(0xD35149, 90), // text 8.6
             find_highlight: Rgba8::hex_alpha(0xFFC400, 82), // text 5.9
             find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 96), // text 6.4
@@ -914,10 +914,10 @@ mod token_tests {
         }
     }
 
-    /// Everything colored is either a warm paper/ink neutral or on the red
-    /// accent hue. success/warning/error are the only exceptions.
+    /// Chrome neutrals stay graphite rather than acquiring a paper tint;
+    /// success/warning/error and the yellow search highlights are exceptions.
     #[test]
-    fn only_the_accent_hue_is_used() {
+    fn only_neutral_and_accent_hues_are_used() {
         let accent_hue = hue(Rgba8::hex(0xCB3A32));
         for tokens in [Tokens::light(), Tokens::dark()] {
             let c = tokens.colors;
@@ -956,10 +956,10 @@ mod token_tests {
                 c.inline_code_bg,
                 c.table_header,
             ] {
-                let warm_neutral = hue(color) >= 20.0 && hue(color) <= 50.0;
+                let spread = color.r.max(color.g).max(color.b) - color.r.min(color.g).min(color.b);
                 assert!(
-                    saturation(color) <= 0.02 || (warm_neutral && saturation(color) <= 0.16),
-                    "{}: {color:?} is not a warm neutral",
+                    spread <= 12,
+                    "{}: {color:?} is not a graphite neutral",
                     tokens.name
                 );
             }
