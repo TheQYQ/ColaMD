@@ -1,0 +1,67 @@
+# Contributing to ColaMD
+
+Thanks for taking the time to contribute. This document covers the practical
+process; [AGENTS.md](AGENTS.md) holds the repository conventions in detail and
+applies to humans and AI agents alike.
+
+## Development setup
+
+- Rust stable (2024 edition, 1.85 or newer)
+- A desktop session (Windows or Linux) for running the GUI
+
+```sh
+cargo build --workspace
+cargo run --bin colamd
+```
+
+## Before you open a pull request
+
+1. Search existing issues and pull requests first. Small fixes can go straight
+   to a pull request; larger changes should start with an issue.
+2. Branch from the latest `develop`, never from `main`:
+
+   ```sh
+   git fetch origin
+   git switch -c feat/short-name origin/develop
+   ```
+
+3. Keep the change focused. Prefer deleting or replacing code over adding new
+   abstractions (see AGENTS.md, section 2).
+4. Run all four gates:
+
+   ```sh
+   cargo fmt --all -- --check
+   cargo clippy --workspace --all-targets -- -D warnings
+   cargo test --workspace
+   cargo build --workspace
+   ```
+
+5. Add a `CHANGELOG.md` entry under `[Unreleased]` when behavior changes.
+6. Use a conventional commit message: `feat(app): ...`, `fix(markdown): ...`,
+   `docs: ...`, `chore: ...`.
+
+## Branch and merge flow
+
+- `develop` is the integration branch; `main` only receives verified merges.
+- Work happens on short-lived branches (`feat/...`, `fix/...`, `docs/...`,
+  `chore/...`) and merges back into `develop` first.
+- `develop` is merged into `main` only after the four gates pass on `develop`.
+
+## Code conventions
+
+- `cargo fmt` is the only formatter; `clippy -D warnings` is the only linter.
+- UI strings go through `crates/app/src/i18n.rs` (English and Chinese pairs).
+- Colors, font sizes, spacing, and radii come from `colamd_theme::Tokens`.
+- No new dependencies without a reason and a license check (MIT/Apache only).
+- Tests live next to the code (`#[cfg(test)]`) or in `tests/` for integration
+  tests.
+
+## Reporting bugs and requesting features
+
+Use the issue forms in this repository. For security problems, follow
+[SECURITY.md](SECURITY.md) instead of opening a public issue.
+
+## License
+
+By contributing you agree that your contributions are licensed under the
+project's MIT license.

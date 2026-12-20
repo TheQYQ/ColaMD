@@ -4,13 +4,13 @@
 
 ---
 
-你接手一个用纯 Rust 重写 Markdown 编辑器的项目。项目位于 `D:\code\VibeCoding_Self\ColaMD\colamd-rs\`。
+你接手一个用纯 Rust 重写 Markdown 编辑器的项目。项目位于 `D:\code\VibeCoding_Self\ColaMD\`（仓库根目录就是 Cargo workspace）。
 
 **先做这件事**：读 `HANDOFF.md`（同目录），里面有完整的项目状态、已完成功能、已知问题清单和技术备忘。
 
 **然后按这个顺序干活**：
 
-1. 跑一遍 `cargo build --workspace` 和 `cargo test --workspace` 确认基线（23 个测试全过、编译零错误）
+1. 跑一遍 `cargo build --workspace` 和 `cargo test --workspace` 确认基线（测试全过、编译零错误）
 2. 修 `HANDOFF.md` 第五节的 🔴 高优先级问题（下拉菜单布局、编辑器背景色跟随主题、行内格式对齐）
 3. 修完跑四道门禁：`cargo fmt --all -- --check` + `cargo clippy --workspace --all-targets -- -D warnings` + `cargo test --workspace` + `cargo build --workspace`
 

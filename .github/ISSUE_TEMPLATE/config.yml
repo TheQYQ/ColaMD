@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://github.com/TheQYQ/ColaMD/blob/main/docs/HANDOFF.md
+    about: Project status, known issues, and technical notes
+  - name: Security report
+    url: https://github.com/TheQYQ/ColaMD/security/advisories/new
+    about: Report a vulnerability privately instead of opening an issue
