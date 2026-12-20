@@ -378,7 +378,7 @@ struct Shell {
     /// Last window size, saved on exit.
     window_size: egui::Vec2,
     /// Temporary print PDFs are removed on normal application exit.
-    print_temp: Option<PathBuf>,
+    print_temps: Vec<PathBuf>,
     /// Short export status shown in the footer.
     export_status: Option<String>,
     /// The window edge the pointer is dragging, while the system resizes.
@@ -442,7 +442,7 @@ impl Shell {
             backup_at: std::time::Instant::now(),
             autosave_at: std::time::Instant::now(),
             window_size,
-            print_temp: None,
+            print_temps: Vec::new(),
             export_status: None,
             resize: None,
             chrome_applied: false,
@@ -824,9 +824,13 @@ impl Shell {
         let title = tab.name(self.untitled()).to_owned();
         let markdown = tab.text.clone();
         let path = std::env::temp_dir().join(format!(
-            "colamd-print-{}-{}.pdf",
+            "colamd-print-{}-{}-{}.pdf",
             std::process::id(),
-            self.active.unwrap_or(0)
+            self.active.unwrap_or(0),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_millis())
+                .unwrap_or(0)
         ));
         if let Err(error) = pdf_export::write_pdf(&markdown, &title, &path) {
             self.error = Some((path, error));
@@ -835,7 +839,7 @@ impl Shell {
         if let Err(error) = chrome::print_pdf(&path) {
             self.error = Some((path.clone(), error));
         }
-        self.print_temp = Some(path);
+        self.print_temps.push(path);
     }
 
     // ── Unsaved changes ───────────────────────────────────────────────
@@ -5009,7 +5013,7 @@ impl eframe::App for Shell {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if let Some(path) = self.print_temp.take() {
+        for path in std::mem::take(&mut self.print_temps) {
             let _ = std::fs::remove_file(path);
         }
         let size = (self.window_size.x, self.window_size.y);
