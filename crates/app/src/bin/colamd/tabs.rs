@@ -17,6 +17,8 @@ pub struct Tab {
     pub id: u64,
     pub path: Option<PathBuf>,
     pub text: String,
+    /// Bumped by [`Tab::edited`] so parsed editor data can be cached by revision.
+    pub revision: u64,
     /// File name of `path`; `None` until the document is first saved.
     name: Option<String>,
     dirty: bool,
@@ -38,6 +40,7 @@ impl Tab {
             id,
             path: None,
             text: String::new(),
+            revision: 0,
             name: None,
             dirty: false,
             encoding: encoding_rs::UTF_8,
@@ -113,6 +116,7 @@ impl Tab {
     /// Call whenever `text` changed.
     pub fn edited(&mut self) {
         self.dirty = true;
+        self.revision = self.revision.wrapping_add(1);
         self.refresh();
     }
 
@@ -381,6 +385,18 @@ mod tests {
         backup(&dir, &[]).unwrap();
         assert!(recover(&dir).is_empty());
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn editing_advances_the_document_revision() {
+        let mut tab = Tab::new(1);
+        let initial = tab.revision;
+        tab.text.push_str("changed\n");
+        tab.edited();
+        assert!(tab.revision > initial);
+        let changed = tab.revision;
+        tab.edited();
+        assert!(tab.revision > changed);
     }
 
     #[test]

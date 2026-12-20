@@ -156,6 +156,49 @@ fn scroll_gutter(scroll: &ScrollStyle) -> f32 {
     }
 }
 
+fn parse_spans(text: &str, source_mode: bool) -> Vec<markdown::Span> {
+    if source_mode {
+        Vec::new()
+    } else {
+        syntax::highlight(text, markdown::spans(text))
+    }
+}
+
+#[derive(Clone)]
+struct CachedSpans {
+    revision: u64,
+    source_mode: bool,
+    text: Arc<str>,
+    spans: Arc<Vec<markdown::Span>>,
+}
+
+/// Parsing depends only on the buffer, not on caret, width or theme. Keeping
+/// it in egui memory avoids a full scan for every frame and layouter call.
+fn document_spans(
+    ctx: &egui::Context,
+    id: egui::Id,
+    tab: &Tab,
+    source_mode: bool,
+) -> Arc<CachedSpans> {
+    let cache_id = id.with("markdown-spans");
+    let cached = ctx.data(|data| data.get_temp::<Arc<CachedSpans>>(cache_id));
+    if let Some(cached) = cached
+        && cached.revision == tab.revision
+        && cached.source_mode == source_mode
+        && cached.text.as_ref() == tab.text.as_str()
+    {
+        return cached;
+    }
+    let parsed = Arc::new(CachedSpans {
+        revision: tab.revision,
+        source_mode,
+        text: Arc::from(tab.text.as_str()),
+        spans: Arc::new(parse_spans(&tab.text, source_mode)),
+    });
+    ctx.data_mut(|data| data.insert_temp(cache_id, parsed.clone()));
+    parsed
+}
+
 fn text_view(
     ui: &mut Ui,
     tab: &mut Tab,
@@ -203,23 +246,19 @@ fn text_view(
     // Source mode is the plain text: no spans, so nothing is hidden and no
     // image stands in for its source.
     let source = page.source;
-    let spans = if source {
-        Vec::new()
-    } else {
-        syntax::highlight(&tab.text, markdown::spans(&tab.text))
-    };
+    let spans = document_spans(ui.ctx(), id, tab, source);
     let pictures = if source {
         Pictures::default()
     } else {
-        pictures(ui.ctx(), tab, &spans, width, tokens, images, &reveal)
+        pictures(ui.ctx(), tab, &spans.spans, width, tokens, images, &reveal)
     };
     let focus = page.focus;
     let mut job: LayoutJob =
-        layout::job_revealing(&tab.text, &spans, tokens, font_size, width, &reveal);
-    let tables = layout::align_tables(&mut job, &spans, tokens, &|piece, format| {
+        layout::job_revealing(&tab.text, &spans.spans, tokens, font_size, width, &reveal);
+    let tables = layout::align_tables(&mut job, &spans.spans, tokens, &|piece, format| {
         measure(ui, piece, format)
     });
-    layout::align_markers(&mut job, &spans, &|piece, format| {
+    layout::align_markers(&mut job, &spans.spans, &|piece, format| {
         measure(ui, piece, format)
     });
     layout::image_rows(&mut job, &pictures.rows);
@@ -233,30 +272,33 @@ fn text_view(
     decorations::paint(
         ui,
         origin,
-        &decorations::bands(&galley, &spans, width, tokens, &tables),
+        &decorations::bands(&galley, &spans.spans, width, tokens, &tables),
         tokens,
         focus_line,
     );
     if let Some(found) = &page.found {
         paint_matches(ui, origin, &galley, found, tokens);
     }
-    decorations::language_labels(ui, origin, &galley, &spans, width, tokens);
+    decorations::language_labels(ui, origin, &galley, &spans.spans, width, tokens);
 
     let rows = pictures.rows.clone();
+    let layouter_spans = spans.clone();
     let mut layouter = move |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
-        let spans = if source {
-            Vec::new()
+        let fallback;
+        let spans = if text == &*layouter_spans.text {
+            layouter_spans.spans.as_slice()
         } else {
-            syntax::highlight(text, markdown::spans(text))
+            // TextEdit applies input before reporting `changed`; only that
+            // one input frame needs parsing against the new buffer.
+            fallback = parse_spans(text, source);
+            fallback.as_slice()
         };
         let mut job: LayoutJob =
-            layout::job_revealing(text, &spans, tokens, font_size, width, &reveal);
-        layout::align_tables(&mut job, &spans, tokens, &|piece, format| {
+            layout::job_revealing(text, spans, tokens, font_size, width, &reveal);
+        layout::align_tables(&mut job, spans, tokens, &|piece, format| {
             measure(ui, piece, format)
         });
-        layout::align_markers(&mut job, &spans, &|piece, format| {
-            measure(ui, piece, format)
-        });
+        layout::align_markers(&mut job, spans, &|piece, format| measure(ui, piece, format));
         layout::image_rows(&mut job, &rows);
         if focus {
             layout::dim_outside(&mut job, &reveal, tokens);
@@ -317,6 +359,7 @@ fn text_view(
                 .index,
         );
         if let Some(span) = spans
+            .spans
             .iter()
             .find(|span| span.style.task.is_some() && span.range.contains(&at))
             && let Some(checked) = tab

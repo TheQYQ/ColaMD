@@ -667,7 +667,10 @@ impl Shell {
         };
         let id = self.tabs[index].id;
         match Tab::open(id, path.clone()) {
-            Ok(tab) => {
+            Ok(mut tab) => {
+                // Widget memory is keyed by the stable tab id; never let a
+                // replacement buffer reuse the previous revision's spans.
+                tab.revision = self.tabs[index].revision.wrapping_add(1);
                 self.tabs[index] = tab;
                 // The old cursor pointed into text that no longer exists.
                 TextEditState::default().store(ctx, editor::edit_id(id));
@@ -2559,7 +2562,6 @@ impl Shell {
         let tab = &mut self.tabs[index];
         tab.text = text;
         tab.edited();
-        tab.refresh();
         // The old cursor points into text that no longer exists.
         TextEditState::default().store(ctx, editor::edit_id(tab.id));
         self.versions = self.history.list(&path);
