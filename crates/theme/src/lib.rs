@@ -7,7 +7,29 @@
 
 pub mod css_parser;
 
-use iced::Color;
+/// An sRGB color with alpha, the shape the theme CSS files speak.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Color {
+    pub const fn from_rgb(r: f32, g: f32, b: f32) -> Self {
+        Self { r, g, b, a: 1.0 }
+    }
+
+    pub const fn from_rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
+        Self { r, g, b, a }
+    }
+
+    pub fn from_rgb8(r: u8, g: u8, b: u8) -> Self {
+        let channel = |value: u8| f32::from(value) / 255.0;
+        Self::from_rgb(channel(r), channel(g), channel(b))
+    }
+}
 
 /// Editor theme colors.
 #[derive(Debug, Clone)]

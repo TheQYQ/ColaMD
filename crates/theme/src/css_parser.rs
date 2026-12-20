@@ -1,6 +1,6 @@
 //! Parse ColaMD *.theme.css files into Theme structs.
 
-use iced::Color;
+use crate::Color;
 
 /// Extracts a hex color (`#RRGGBB`) from a CSS variable value.
 fn parse_hex(s: &str) -> Option<Color> {

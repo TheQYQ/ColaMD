@@ -52,7 +52,6 @@ pub struct Strings {
     pub item_redo: &'static str,
     pub item_cut: &'static str,
     pub item_copy: &'static str,
-    pub item_paste: &'static str,
     pub item_select_all: &'static str,
     pub item_find: &'static str,
     /// Placeholder of the find bar's query field.
@@ -112,7 +111,6 @@ pub struct Strings {
     pub palette_run: &'static str,
     /// Shown while files are dragged over the window.
     pub drop_hint: &'static str,
-    pub item_toggle_search: &'static str,
     pub item_zoom_in: &'static str,
     pub item_zoom_out: &'static str,
     pub item_zoom_reset: &'static str,
@@ -130,14 +128,11 @@ pub struct Strings {
     pub clear_recent: &'static str,
 
     // ── Help menu ─────────────────────────────────────────────────────
-    pub item_settings: &'static str,
     pub item_about: &'static str,
     pub item_shortcuts: &'static str,
 
     // ── Sidebar ──────────────────────────────────────────────────────
     pub outline: &'static str,
-    // The egui shell reads the three entries below; the iced binary, which
-    // shares this table until it is retired, has no such UI yet.
     /// Shown in the sidebar's Files tab while no folder is open.
     #[allow(dead_code)]
     pub no_folder_open: &'static str,
@@ -149,10 +144,8 @@ pub struct Strings {
 
     // ── Search bar / command palette ──────────────────────────────────
     pub search_placeholder: &'static str,
-    pub replace_placeholder: &'static str,
     pub replace: &'static str,
     pub replace_all: &'static str,
-    pub palette_placeholder: &'static str,
 
     // ── Settings panel ───────────────────────────────────────────────
     pub settings: &'static str,
@@ -165,7 +158,6 @@ pub struct Strings {
     pub dark: &'static str,
     pub language: &'static str,
     pub current: &'static str,
-    pub themes_in_view_menu: &'static str,
 
     // ── About dialog / general ────────────────────────────────────────
     pub about_title: &'static str,
@@ -202,7 +194,6 @@ pub struct Strings {
     pub character_count_suffix: &'static str,
     /// `1100 without spaces` / `1100 不含空格`.
     pub no_space_count_suffix: &'static str,
-    pub encoding_utf8: &'static str,
 
     // ── Editor empty state ────────────────────────────────────────────
     pub empty_state_title: &'static str,
@@ -304,7 +295,6 @@ pub static EN: Strings = Strings {
     item_redo: "Redo",
     item_cut: "Cut",
     item_copy: "Copy",
-    item_paste: "Paste",
     item_select_all: "Select All",
     item_find: "Find",
     find_hint: "Find…",
@@ -350,7 +340,6 @@ pub static EN: Strings = Strings {
     palette_select: "Select",
     palette_run: "Run",
     drop_hint: "Drop to open",
-    item_toggle_search: "Toggle Search",
     item_zoom_in: "Zoom In",
     item_zoom_out: "Zoom Out",
     item_zoom_reset: "Reset Zoom",
@@ -367,7 +356,6 @@ pub static EN: Strings = Strings {
     recent_files: "RECENT FILES",
     clear_recent: "Clear Recent Files",
 
-    item_settings: "Settings",
     item_about: "About ColaMD",
     item_shortcuts: "Keyboard Shortcuts",
 
@@ -378,10 +366,8 @@ pub static EN: Strings = Strings {
     new_file: "New File",
 
     search_placeholder: "Search...",
-    replace_placeholder: "Replace with...",
     replace: "Replace",
     replace_all: "Replace All",
-    palette_placeholder: "Type a command or file name...",
 
     settings: "Settings",
     font_size: "Font size",
@@ -393,7 +379,6 @@ pub static EN: Strings = Strings {
     dark: "Dark",
     language: "Language",
     current: "Current",
-    themes_in_view_menu: "All themes are in the View menu.",
 
     about_title: "ColaMD",
     about_subtitle: "Pure Rust, no Electron",
@@ -420,7 +405,6 @@ pub static EN: Strings = Strings {
     word_count_suffix: "words",
     character_count_suffix: "characters",
     no_space_count_suffix: "without spaces",
-    encoding_utf8: "UTF-8",
 
     empty_state_title: "No document open",
 };
@@ -446,7 +430,6 @@ pub static ZH: Strings = Strings {
     item_redo: "重做",
     item_cut: "剪切",
     item_copy: "复制",
-    item_paste: "粘贴",
     item_select_all: "全选",
     item_find: "查找",
     find_hint: "查找…",
@@ -492,7 +475,6 @@ pub static ZH: Strings = Strings {
     palette_select: "选择",
     palette_run: "执行",
     drop_hint: "松开以打开",
-    item_toggle_search: "切换搜索",
     item_zoom_in: "放大",
     item_zoom_out: "缩小",
     item_zoom_reset: "重置缩放",
@@ -509,7 +491,6 @@ pub static ZH: Strings = Strings {
     recent_files: "最近文件",
     clear_recent: "清除最近文件",
 
-    item_settings: "设置",
     item_about: "关于 ColaMD",
     item_shortcuts: "快捷键",
 
@@ -520,10 +501,8 @@ pub static ZH: Strings = Strings {
     new_file: "新建文件",
 
     search_placeholder: "搜索…",
-    replace_placeholder: "替换为…",
     replace: "替换",
     replace_all: "全部替换",
-    palette_placeholder: "输入命令或文件名…",
 
     settings: "设置",
     font_size: "字号",
@@ -535,7 +514,6 @@ pub static ZH: Strings = Strings {
     dark: "深色",
     language: "语言",
     current: "当前",
-    themes_in_view_menu: "所有主题都在「视图」菜单中。",
 
     about_title: "ColaMD",
     about_subtitle: "纯 Rust，不含 Electron",
@@ -562,7 +540,6 @@ pub static ZH: Strings = Strings {
     word_count_suffix: "词",
     character_count_suffix: "字符",
     no_space_count_suffix: "不含空格",
-    encoding_utf8: "UTF-8",
 
     empty_state_title: "没有打开的文档",
 };
