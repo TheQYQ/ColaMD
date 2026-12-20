@@ -8,7 +8,8 @@
 > 三轮视觉改造（色板分层 / 按钮三档 / 无边框窗口 / 表格与空状态 / 窗口按钮字形）已合并并推送
 > （PR #210），表格列对齐 widget（PR #212）与查找条浮层统一随后完成；`main` 受保护，改动走
 > `develop` → PR → `main`。四道门禁全绿。主题菜单已接入全部 65 个预设（可切换、可记忆）。
-> 剩余按顺序：自绘圆角阴影（无边框窗口没有 DWM 阴影/圆角/吸附）→ 小项（图标笔画、表格续行、GFM 一致性）。
+> 剩余队列已清空：圆角/阴影（DWM 原生圆角属性）、图标笔画（统一 1px）、表格续行（列线在续行处断开；
+> 真正的续行缩进需要独立的表格 widget）、GFM 往返一致性（672/672 = 100%）。
 > Windows 安装包由 `packaging/windows/ColaMD.iss` 生成，`.github/workflows/release.yml` 在 `v*`
 > 标签上构建并发布 GitHub Release，也可手动触发只产出 artifact。
 > 那份文档里还有每项的 owner 文件、GUI 自动化脚本用法（`D:\code\VibeCoding_Self\ColaMD\.tmp_review\`）、
@@ -127,7 +128,7 @@ ColaMD/
 ### Markdown（colamd-markdown + colamd-document）
 - ✅ 块模型：Paragraph / Heading / CodeBlock / ThematicBreak / BlockQuote / List
 - ✅ 解析 + 序列化往返
-- ✅ GFM 一致性：576/672 = 85.7%（阈值断言 ≥85%，只升不降）
+- ✅ GFM 往返一致性：672/672 = 100%（断言锁在 100%，只升不降）
 
 ### WYSIWYG 渲染（colamd-editor）
 - ✅ 块级覆盖层：标题蓝色、引用黄色、代码块灰色
@@ -182,10 +183,9 @@ ColaMD/
 
 4. ✅ **`mi()` 函数用 `Box::leak` 泄漏内存** → 已改为 `mi(t, label: impl Into<String>, msg, shortcut)`。
 
-5. **GFM 往返一致性 85.7%，有 96 个失败**
-   - 位置：`crates/markdown/src/lib.rs` 的 `serialize()`
-   - 失败模式：setext 标题多行文本、转义字符丢失、缩进代码块边界
-   - 语料：`crates/markdown/tests/fixtures/gfm-spec-0.29-gfm.json`（原版副本在 `D:\code\VibeCoding_Self\tmp\acrhive\packages\muya\test\spec\fixtures\`）
+5. ✅ **GFM 往返一致性 85.7% → 100%**：672/672 全部往返一致，`serialize()` 的输出也幂等
+   （`crates/markdown/tests/conformance.rs` 把阈值锁在 100%）。语料：
+   `crates/markdown/tests/fixtures/gfm-spec-0.29-gfm.json`（原版副本在 `D:\code\VibeCoding_Self\tmp\acrhive\packages\muya\test\spec\fixtures\`）。
 
 6. ✅ **设置面板的 font_size/line_height 未持久化** → 两个外壳都读写 `%APPDATA%\colamd-rs\preferences.json`。
 
@@ -228,7 +228,6 @@ ColaMD/
 按优先级：
 
 1. **表格续行缩进**（软换行续行从 x=0 起，列线已在续行处断开；真正的缩进需要独立的表格 widget）
-2. **提高 GFM 往返一致性**（修 serialize 的边角情况）
 
 打包/发布：`packaging/windows/ColaMD.iss`（Inno Setup 6，先 `cargo build --release -p colamd-app --bin colamd_egui`），
 CI/CD 见 `.github/workflows/release.yml`（推 `v*` 标签发布，或手动触发只上传 artifact）。
