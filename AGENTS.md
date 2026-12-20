@@ -55,7 +55,8 @@ serde/serde_json · chardetng/encoding_rs · notify · rfd。字体全部内嵌�
 - 数据流：磁盘文件 → `fs`（检测/读取）→ `markdown`（解析）→ `document`（模型/历史）→ `editor`（绘制/编辑）→ `app`（组合与消息）。
 - 所有 UI 状态集中在 `App` 结构体，所有交互是 `Message` 枚举的变体，在 `update()` 里集中处理；渲染放 `view()`。
 - 浮层（下拉菜单、对话框、命令面板）用 `stack` 叠在正文之上，**不挤压**正文布局。
-- 零 `unsafe`（整个 workspace）。
+- 零 `unsafe`（整个 workspace），唯一例外是 `crates/app/src/bin/colamd_egui/chrome.rs` 里的 Win32 调用
+  （用户授权的平台边界，用于无边框窗口的原生圆角）。
 
 ## 4. 环境与命令
 
