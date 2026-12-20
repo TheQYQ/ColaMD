@@ -227,7 +227,7 @@ ColaMD/
 
 按优先级：
 
-1. **表格续行缩进**（软换行续行从 x=0 起；彻底解决需要独立的表格 widget）
+1. **表格续行缩进**（软换行续行从 x=0 起，列线已在续行处断开；真正的缩进需要独立的表格 widget）
 2. **提高 GFM 往返一致性**（修 serialize 的边角情况）
 
 打包/发布：`packaging/windows/ColaMD.iss`（Inno Setup 6，先 `cargo build --release -p colamd-app --bin colamd_egui`），
