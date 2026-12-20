@@ -8,6 +8,12 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Changed
+
+- The egui shell is now the product: the iced shell, the `colamd-editor` crate
+  and the remaining `iced` dependency were removed, and the binary is
+  `colamd` (`crates/app/src/bin/colamd/`).
+
 ## [0.2.0] - 2026-12-20
 
 The first release of the pure-Rust rewrite (the previous 0.1.x releases were the

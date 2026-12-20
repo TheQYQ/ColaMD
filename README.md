@@ -7,10 +7,8 @@ ColaMD is a Typora-style, what-you-see-is-what-you-get Markdown editor for the
 desktop, written entirely in Rust. No Chromium, no Electron, and no GPL
 dependencies.
 
-The GUI is migrating from [iced](https://github.com/iced-rs/iced) 0.14 to
-[egui](https://github.com/emilk/egui) 0.29 + eframe: the new shell lives in
-`crates/app/src/bin/colamd_egui/`, while the iced binary `colamd` stays the
-default until the two reach feature parity.
+The GUI is built with [egui](https://github.com/emilk/egui) 0.29 + eframe
+(`crates/app/src/bin/colamd/`).
 
 ## Features
 
@@ -31,17 +29,16 @@ default until the two reach feature parity.
 
 ```sh
 cargo build --workspace
-cargo run --bin colamd                 # iced shell (current default)
-cargo run --bin colamd_egui            # egui shell (migration in progress)
+cargo run --bin colamd                # the editor
 cargo run --bin colamd -- README.md    # open a file at startup
 cargo run --bin colamd -- docs/        # open a folder as the workspace
 ```
 
 ## Windows installer
 
-The egui shell is packaged with Inno Setup (`packaging/windows/ColaMD.iss`).
+The app is packaged with Inno Setup (`packaging/windows/ColaMD.iss`).
 `.github/workflows/release.yml` builds
-`target/release/colamd_egui.exe` and wraps it into `ColaMD-<version>-setup.exe`:
+`target/release/colamd.exe` and wraps it into `ColaMD-<version>-setup.exe`:
 push a `v*` tag to publish it as a GitHub Release, or run the workflow
 manually to download it as a build artifact.
 
@@ -59,21 +56,20 @@ Every change must pass the same four gates locally and in CI
 
 ## Workspace
 
-The repository root is a single Cargo workspace with seven crates under
+The repository root is a single Cargo workspace with six crates under
 `crates/`:
 
 | Crate | Role |
 |---|---|
 | `colamd-app` | Application shell: windows, menus, tabs, sidebar, shortcuts, i18n |
-| `colamd-editor` | Editing kernel: custom widget, cursor/selection, IME, decorations |
 | `colamd-document` | Block-tree model, undo/redo, outline, version history |
 | `colamd-markdown` | pulldown-cmark parsing/serialization, HTML export, GFM conformance |
 | `colamd-fs` | Encoding detection, atomic writes, file watching, directory operations |
 | `colamd-theme` | Design tokens and generated theme presets |
 | `colamd-config` | Settings persistence |
 
-Dependencies flow one way: `app` → everything; `editor` → `document`;
-`markdown` → `document`; `fs`/`config` stay close to `std` and `serde`.
+Dependencies flow one way: `app` → everything; `markdown` → `document`;
+`fs`/`config` stay close to `std` and `serde`.
 
 ## Project layout
 

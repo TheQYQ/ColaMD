@@ -8,18 +8,18 @@
 
 ColaMD 是一个 Typora 式所见即所得 Markdown 桌面编辑器，界面支持中文/英文切换。
 
-- 仓库根目录就是**当前产品**：单 Cargo workspace（`Cargo.toml` + `crates/*`），纯 Rust 重写，GUI 正从 iced 0.14 迁到 egui 0.29 + eframe，可构建、可运行。
+- 仓库根目录就是**当前产品**：单 Cargo workspace（`Cargo.toml` + `crates/*`），纯 Rust 重写，GUI 用 egui 0.29 + eframe，可构建、可运行。
 - 原版参考实现在 `D:\code\VibeCoding_Self\tmp\acrhive\`（Electron + Vue 3 + Pinia + CodeMirror 5 + 自研 muya 引擎），已归档到仓库外。只读：不要修改、不要删除；行为不确定时对照它。
 - 根 `README.md` 是仓库门面（构建、门禁、布局与文档索引）。
 
 **硬约束（不可协商）**
 
-- 不引入 Chromium / Electron：GUI 必须是纯 Rust。界面迁移期间新代码只写 egui（`crates/app/src/bin/colamd_egui/`）；iced 版二进制 `colamd` 保持默认，直到两者功能对齐。
+- 不引入 Chromium / Electron：GUI 必须是纯 Rust（egui 0.29 + eframe，`crates/app/src/bin/colamd/`）。
 - 不引入 GPL 依赖：只用 MIT/Apache 等宽松许可。
 - GFM 一致性 ≥ 85%，只升不降。
 - 四道门禁（fmt / clippy / test / build）必须全绿才能交付。
 
-技术栈：Rust 2024 edition · egui/eframe 0.29（新外壳）· iced 0.14 + cosmic-text 0.15（旧外壳，迁移结束后删除）· pulldown-cmark 0.13 · syntect 5 ·
+技术栈：Rust 2024 edition · egui/eframe 0.29 · pulldown-cmark 0.13 · syntect 5 ·
 serde/serde_json · chardetng/encoding_rs · notify · rfd。字体全部内嵌（`assets/fonts/`，OFL），不读系统字体。
 
 ## 2. 核心原则（CRITICAL）
@@ -39,23 +39,22 @@ serde/serde_json · chardetng/encoding_rs · notify · rfd。字体全部内嵌�
 
 ## 3. 技术架构
 
-仓库根目录是单 workspace（`crates/*`），二进制 `colamd`（iced 旧壳）与 `colamd_egui`（egui 新壳）都在 `colamd-app`：
+仓库根目录是单 workspace（`crates/*`），产品二进制 `colamd` 在 `colamd-app`：
 
 | crate | 职责 |
 |---|---|
-| `app` | 应用壳：窗口、菜单栏、标签页、侧栏、面板、快捷键、i18n、消息分派。旧壳 `src/main.rs`（iced），新壳 `src/bin/colamd_egui/`（egui） |
-| `editor` | 编辑器内核：自绘 widget、光标/选区、IME 显示映射、搜索高亮、右键菜单、链接点击 |
+| `app` | 应用壳：窗口、菜单栏、标签页、侧栏、面板、快捷键、i18n、消息分派；egui 界面在 `src/bin/colamd/` |
 | `document` | 文档模型：块树、undo/redo、大纲（heading 提取）、版本历史 |
 | `markdown` | pulldown-cmark 解析/序列化、HTML 导出、GFM 一致性语料 |
 | `fs` | 编码检测、原子写、文件监听（notify）、目录树操作 |
 | `theme` | 设计 token `Tokens`（亮暗两套，新界面唯一的颜色/字号/间距来源）；旧主题模型 + build.rs 从 `assets/themes/*.theme.css` 生成 65 个预设 |
 | `config` | 设置持久化（`%APPDATA%\colamd-rs\preferences.json`） |
 
-- 依赖方向保持单向：`app` → 其余全部；`editor` → `document`；`markdown` → `document`；`fs`/`config` 尽量只依赖 std 与 serde。不要制造环。
-- 数据流：磁盘文件 → `fs`（检测/读取）→ `markdown`（解析）→ `document`（模型/历史）→ `editor`（绘制/编辑）→ `app`（组合与消息）。
-- 所有 UI 状态集中在 `App` 结构体，所有交互是 `Message` 枚举的变体，在 `update()` 里集中处理；渲染放 `view()`。
-- 浮层（下拉菜单、对话框、命令面板）用 `stack` 叠在正文之上，**不挤压**正文布局。
-- 零 `unsafe`（整个 workspace），唯一例外是 `crates/app/src/bin/colamd_egui/chrome.rs` 里的 Win32 调用
+- 依赖方向保持单向：`app` → 其余全部；`markdown` → `document`；`fs`/`config` 尽量只依赖 std 与 serde。不要制造环。
+- 数据流：磁盘文件 → `fs`（检测/读取）→ `markdown`（解析）→ `document`（模型/历史）→ `app`（绘制、编辑与消息）。
+- 所有 UI 状态集中在 `Shell` 结构体，`update()` 是唯一的帧入口；面板按职责拆在 `crates/app/src/bin/colamd/` 的模块里。
+- 浮层（下拉菜单、对话框、命令面板）叠在正文之上，**不挤压**正文布局。
+- 零 `unsafe`（整个 workspace），唯一例外是 `crates/app/src/bin/colamd/chrome.rs` 里的 Win32 调用
   （用户授权的平台边界，用于无边框窗口的原生圆角）。
 
 ## 4. 环境与命令
@@ -113,7 +112,7 @@ cargo test --workspace
 - 公开 API 有文档注释；crate 内 `#![deny(missing_docs)]` 类的守卫不要移除。
 - 测试：单元测试与代码同 crate（`#[cfg(test)]`），集成测试放 `tests/`；新行为带最小回归测试。
 - UI 字符串**一律**走 `crates/app/src/i18n.rs`（EN/ZH 成对），不要硬编码。
-- 颜色、字号、间距、圆角一律取自 `colamd_theme::Tokens`（旧壳取 `Theme` / `EditorTheme`），不要硬编码。
+- 颜色、字号、间距、圆角一律取自 `colamd_theme::Tokens`，不要硬编码。
 - 文件写盘用原子写（临时文件 + rename）；不要覆盖别的应用的数据目录。
 - Markdown 语义以 CommonMark/GFM 为准，改动后必须确认一致性分数不降。
 - 不新增依赖：先 std，再已有依赖；确实需要时说明理由并检查许可证。
@@ -122,30 +121,20 @@ cargo test --workspace
 
 改动类型 → 先看哪里（路径相对仓库根目录）：
 
-- 新外壳（egui）各模块 → `crates/app/src/bin/colamd_egui/`；内嵌字体在 `fonts.rs`，token 到 egui 样式的映射在 `style.rs`
+- 应用壳各模块 → `crates/app/src/bin/colamd/`；内嵌字体在 `fonts.rs`，token 到 egui 样式的映射在 `style.rs`，编辑器在 `editor/`（绘制 `view.rs`、装饰 `decorations.rs`、列布局 `layout.rs`）
 - 设计 token（亮暗两套的颜色/字号/间距）→ `crates/theme/src/lib.rs` 的 `Tokens`
-- 旧外壳（iced）：菜单/下拉/快捷键/命令面板/设置面板/关于 → `crates/app/src/main.rs`
 - 界面文案、中英文 → `crates/app/src/i18n.rs`（字段 + `EN`/`ZH` 两份静态表）
-- 编辑器绘制、光标、选区、行内样式、代码块、表格、图片、搜索高亮、右键菜单、链接点击、源码模式 → `crates/editor/src/widget.rs`
-- 编辑器缓冲区、文本操作、光标定位 → `crates/editor/src/content.rs`
-- 搜索/替换算法 → `crates/editor/src/search.rs`
 - 块树、undo/redo → `crates/document/src/`；大纲 → `outline.rs`；版本历史 → `history.rs`
 - Markdown 解析/序列化 → `crates/markdown/src/lib.rs`；HTML 导出 → `export.rs`；GFM 一致性 → `tests/conformance.rs` + `tests/fixtures/gfm-spec-0.29-gfm.json`
 - 文件读写、编码、监听、目录操作 → `crates/fs/src/`
 - 主题配色与预设 → `crates/theme/src/lib.rs` + `assets/themes/*.theme.css`
 - 设置持久化 → `crates/config/src/lib.rs`
-- 旧外壳（iced）：窗口/标签/侧栏/未保存对话框/冲突对话框/树右键菜单 → `crates/app/src/main.rs`
 
 ## 8. 常见坑（Pitfalls）
 
-- **1px 文字**：iced 的 `text::Editor` 不调用 `update()` 就停在 1px metrics；字体/字号/换行变化后必须重新 `configure()`。
-- **`Padding`**：`horizontal()/vertical()` 是构造函数不是访问器；字段 `top/right/bottom/left` 才是 pub 的。
-- **`LineHeight`**：`Relative(x)` 才是倍数，`Absolute(Pixels(x))` 是像素。
-- **下拉不挤压正文**：菜单/对话框用 `stack` 浮层；下拉项有自己的内边距，自动化点击要落在按钮中心而不是菜单边框上。
-- **菜单被定时器关掉**：每秒一次的 `CheckExternalChange` 会触发"任何消息关闭菜单"的规则，关闭逻辑要显式排除定时器消息。
+- **下拉不挤压正文**：菜单/对话框叠在正文之上；下拉项有自己的内边距，自动化点击要落在按钮中心而不是菜单边框上。
+- **菜单被定时器关掉**：周期性的外部改动检查会触发"任何消息关闭菜单"的规则，关闭逻辑要显式排除定时器消息。
 - **丢数据路径**：关标签、关窗口、打开其它文件、删除文件都必须过未保存对话框（`PendingAction` 统一处理）。
-- **剪贴板**：iced 里只能通过 `Task` 读写（`clipboard::read/write`），widget 不能直接读系统剪贴板。
-- **iced Button 在松开时触发**：自动化点击必须同点 down+up。
 - **配置目录**：Rust 版是 `%APPDATA%\colamd-rs`；`%APPDATA%\colamd` 属于原版 Electron 应用，绝不能覆盖。
 - **主题数量**：预设由 `build.rs` 从 `assets/themes/` 生成；移动/删除该目录会让预设归零（构建不报错，只是静默变少）。
 - **GUI 自动化（本机）**：窗口坐标每次启动都变（先 `GetWindowRect`）；中文 IME 激活时 `SendKeys` 输入不可靠（用剪贴板粘贴）；截图用 Pillow `ImageGrab` 按窗口矩形；bash 单行命令里的 `$` 会被吞，PowerShell 脚本要写成 `.ps1` 文件执行。

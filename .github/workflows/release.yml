@@ -30,7 +30,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build the egui shell (release)
-        run: cargo build --release -p colamd-app --bin colamd_egui
+        run: cargo build --release -p colamd-app --bin colamd
 
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
