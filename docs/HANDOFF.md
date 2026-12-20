@@ -7,8 +7,8 @@
 > **2026-12-20 交接：剩余队列与验证方法见仓库外的 `D:\code\VibeCoding_Self\tmp\HANDOFF.md`。**
 > 三轮视觉改造（色板分层 / 按钮三档 / 无边框窗口 / 表格与空状态 / 窗口按钮字形）已合并并推送
 > （PR #210），表格列对齐 widget（PR #212）与查找条浮层统一随后完成；`main` 受保护，改动走
-> `develop` → PR → `main`。四道门禁全绿。剩余按顺序：自绘圆角阴影（无边框窗口没有 DWM 阴影/圆角/
-> 吸附）→ 主题菜单接入 65 个预设（现在只有浅/深两档）→ 设置面板补内容（现在只有 3 项）→ 小项。
+> `develop` → PR → `main`。四道门禁全绿。主题菜单已接入全部 65 个预设（可切换、可记忆）。
+> 剩余按顺序：自绘圆角阴影（无边框窗口没有 DWM 阴影/圆角/吸附）→ 设置面板补内容（现在只有 3 项）→ 小项。
 > Windows 安装包由 `packaging/windows/ColaMD.iss` 生成，`.github/workflows/release.yml` 在 `v*`
 > 标签上构建并发布 GitHub Release，也可手动触发只产出 artifact。
 > 那份文档里还有每项的 owner 文件、GUI 自动化脚本用法（`D:\code\VibeCoding_Self\ColaMD\.tmp_review\`）、
@@ -65,7 +65,7 @@
 | 运行时 | Electron（Chromium + Node） | iced 0.14 + cosmic-text |
 | 编辑引擎 | muya（~30k 行 TS） | colamd-editor（Rust） |
 | Markdown 解析 | forked marked | pulldown-cmark 0.13 |
-| 主题 | 65 个 CSS 文件 | 36 个 Rust 预设（build.rs 自动解析 CSS） |
+| 主题 | 65 个 CSS 文件 | 65 个 Rust 预设（build.rs 自动解析 CSS） |
 | 协议 | MIT | MIT（无 GPL 依赖） |
 
 ---
@@ -147,7 +147,7 @@ ColaMD/
 - ✅ 命令面板（Ctrl+P）
 - ✅ 搜索栏（Ctrl+F）
 - ✅ 设置面板（Ctrl+,：字体大小/行高/主题切换）
-- ✅ 主题系统（36 个预设：build.rs 解析 CSS 生成）
+- ✅ 主题系统（65 个预设：build.rs 解析 CSS 生成；egui 外壳的主题菜单可切换并记忆）
 - ✅ 窗口图标 + Windows 可执行文件图标嵌入（winresource）
 - ✅ About 对话框
 - ✅ 中英双语界面（`i18n` 模块；设置面板 / 视图菜单切换）
@@ -228,11 +228,10 @@ ColaMD/
 按优先级：
 
 1. **自绘圆角 + 阴影**（先定取舍：阴影/圆角，还是继续要"没有白色标题栏"）
-2. **主题菜单接入 65 个预设**（`presets()` 已有，缺 CSS 变量 → `Tokens` 的映射层）
-3. **设置面板补内容**（字号、行高、预览宽度、自动保存；顺手接上 font_size/line_height 持久化）
-4. **图标笔画重量统一**（窗口按钮 1.5px，应用内图标 1px：统一或在注释里说明为什么不同）
-5. **表格续行缩进**（软换行续行从 x=0 起；彻底解决需要独立的表格 widget）
-6. **提高 GFM 往返一致性**（修 serialize 的边角情况）
+2. **设置面板补内容**（字号、行高、预览宽度、自动保存；顺手接上 font_size/line_height 持久化）
+3. **图标笔画重量统一**（窗口按钮 1.5px，应用内图标 1px：统一或在注释里说明为什么不同）
+4. **表格续行缩进**（软换行续行从 x=0 起；彻底解决需要独立的表格 widget）
+5. **提高 GFM 往返一致性**（修 serialize 的边角情况）
 
 打包/发布：`packaging/windows/ColaMD.iss`（Inno Setup 6，先 `cargo build --release -p colamd-app --bin colamd_egui`），
 CI/CD 见 `.github/workflows/release.yml`（推 `v*` 标签发布，或手动触发只上传 artifact）。

@@ -279,7 +279,11 @@ struct Chip {
 
 struct Shell {
     lang: Lang,
-    dark: bool,
+    /// The active design tokens, rebuilt by [`Shell::set_theme`].
+    tokens: Tokens,
+    /// Name of the theme whose egui style is installed, so a switch
+    /// reinstalls it exactly once.
+    applied_theme: Option<&'static str>,
     prefs: colamd_config::Preferences,
     tabs: Vec<Tab>,
     active: Option<usize>,
@@ -343,7 +347,7 @@ struct Shell {
 
 impl Shell {
     fn new(prefs: colamd_config::Preferences) -> Self {
-        let light = Tokens::light();
+        let tokens = Tokens::preset(&prefs.theme).unwrap_or_else(Tokens::light);
         let window_size = prefs
             .window_size
             .map_or(egui::vec2(1040.0, 807.0), |(w, h)| egui::vec2(w, h));
@@ -353,7 +357,8 @@ impl Shell {
             } else {
                 Lang::En
             },
-            dark: prefs.theme == "Dark",
+            tokens,
+            applied_theme: None,
             sidebar_visible: prefs.sidebar_visible,
             prefs,
             tabs: Vec::new(),
@@ -363,8 +368,8 @@ impl Shell {
             expanded: BTreeSet::new(),
             tree: Vec::new(),
             sidebar_tab: SidebarTab::Files,
-            sidebar_width: light.layout.sidebar_width,
-            font_size: light.typography.body,
+            sidebar_width: tokens.layout.sidebar_width,
+            font_size: tokens.typography.body,
             focus: false,
             jump: None,
             prompt: None,
@@ -409,11 +414,12 @@ impl Shell {
     }
 
     fn tokens(&self) -> Tokens {
-        if self.dark {
-            Tokens::dark()
-        } else {
-            Tokens::light()
-        }
+        self.tokens
+    }
+
+    /// Whether the active theme is a dark one, judged by its page color.
+    fn is_dark(&self) -> bool {
+        self.tokens.colors.bg.luminance() < 0.5
     }
 
     fn untitled(&self) -> &'static str {
@@ -790,8 +796,16 @@ impl Shell {
     }
 
     fn set_dark(&mut self, dark: bool) {
-        self.dark = dark;
-        self.prefs.theme = if dark { "Dark" } else { "Light" }.to_owned();
+        self.set_theme(if dark { "Dark" } else { "Light" });
+    }
+
+    /// Switches to the named theme preset and remembers it for the next run.
+    fn set_theme(&mut self, name: &str) {
+        let Some(tokens) = Tokens::preset(name) else {
+            return;
+        };
+        self.tokens = tokens;
+        self.prefs.theme = name.to_owned();
         self.persist();
     }
 
@@ -1198,18 +1212,24 @@ impl Shell {
         }
     }
 
-    /// The window follows the appearance too: SetTheme is what turns the
-    /// system title bar dark on platforms that support it.
+    /// Installs the active theme's style once per switch: the egui appearance
+    /// follows the page's lightness, and the tokens replace that appearance's
+    /// default style.
     fn sync_theme(&mut self, ctx: &egui::Context) {
-        let theme = if self.dark { Theme::Dark } else { Theme::Light };
-        if ctx.theme() != theme {
-            ctx.set_theme(theme);
-            ctx.send_viewport_cmd(ViewportCommand::SetTheme(if self.dark {
-                egui::SystemTheme::Dark
-            } else {
-                egui::SystemTheme::Light
-            }));
+        let tokens = self.tokens;
+        if self.applied_theme == Some(tokens.name) {
+            return;
         }
+        self.applied_theme = Some(tokens.name);
+        let dark = self.is_dark();
+        let theme = if dark { Theme::Dark } else { Theme::Light };
+        ctx.set_style_of(theme, style::style(&tokens));
+        ctx.set_theme(theme);
+        ctx.send_viewport_cmd(ViewportCommand::SetTheme(if dark {
+            egui::SystemTheme::Dark
+        } else {
+            egui::SystemTheme::Light
+        }));
     }
 
     /// A frameless window has no system grip, so the app hands the edge to
@@ -1566,11 +1586,28 @@ impl Shell {
         let s = strings(self.lang);
         let tokens = self.tokens();
         ui.spacing_mut().button_padding.x += tokens.control.space_lg;
-        if check_item(ui, &tokens, !self.dark, s.light, "") {
-            self.set_dark(false);
+        let current = self.prefs.theme.as_str();
+        let mut chosen = None;
+        if check_item(ui, &tokens, current == "Light", s.light, "") {
+            chosen = Some("Light");
         }
-        if check_item(ui, &tokens, self.dark, s.dark, "") {
-            self.set_dark(true);
+        if check_item(ui, &tokens, current == "Dark", s.dark, "") {
+            chosen = Some("Dark");
+        }
+        ui.separator();
+        // The whole preset catalog is long, so it scrolls inside the menu.
+        ScrollArea::vertical()
+            .id_salt("theme presets")
+            .max_height(420.0)
+            .show(ui, |ui| {
+                for theme in colamd_theme::Theme::presets().into_iter().skip(2) {
+                    if check_item(ui, &tokens, current == theme.name, theme.name, "") {
+                        chosen = Some(theme.name);
+                    }
+                }
+            });
+        if let Some(name) = chosen {
+            self.set_theme(name);
         }
     }
 
@@ -2598,7 +2635,8 @@ impl Shell {
         }
 
         if self.settings {
-            let (mut lang, mut dark, mut sidebar) = (self.lang, self.dark, self.sidebar_visible);
+            let (mut lang, mut dark, mut sidebar) =
+                (self.lang, self.is_dark(), self.sidebar_visible);
             let mut close = escape;
             let shown = overlay_dialog(
                 ctx,
@@ -2639,7 +2677,7 @@ impl Shell {
             if lang != self.lang {
                 self.set_lang(lang);
             }
-            if dark != self.dark {
+            if dark != self.is_dark() {
                 self.set_dark(dark);
             }
             if sidebar != self.sidebar_visible {
