@@ -1879,7 +1879,7 @@ impl Shell {
         let bar_width = (tokens.layout.sidebar_width * 1.65)
             .min((page.width() - 2.0 * control.space_md).max(control.hit_min * 4.0));
         let field_width = (bar_width
-            - 3.0 * control.hit_min
+            - 2.0 * control.hit_min
             - counter_width
             - 8.0 * control.space_xs
             - control.border_width)
@@ -1894,6 +1894,17 @@ impl Shell {
                 style::overlay_frame(tokens, control.space_md).show(ui, |ui| {
                     ui.set_width(bar_width);
                     ui.vertical(|ui| {
+                        close = overlay_header(
+                            ui,
+                            tokens,
+                            if replacing {
+                                s.item_replace
+                            } else {
+                                s.item_find
+                            },
+                            s.close,
+                        );
+                        ui.add_space(control.space_xs);
                         ui.spacing_mut().item_spacing.x = control.space_xs;
                         ui.horizontal(|ui| {
                             let field = text_input(
@@ -1938,9 +1949,6 @@ impl Shell {
                             }
                             if icon_button(ui, tokens, find_next_icon).clicked() {
                                 next = true;
-                            }
-                            if icon_button(ui, tokens, close_icon).clicked() {
-                                close = true;
                             }
                         });
                         if replacing {
