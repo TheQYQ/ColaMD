@@ -299,6 +299,10 @@ struct Shell {
     sidebar_width: f32,
     /// Editor font size; zoom changes it.
     font_size: f32,
+    /// Line height as a multiple of the font size.
+    line_height: f32,
+    /// Width of the document column.
+    content_width: f32,
     /// Asks for the keyboard focus to move to the editor.
     focus: bool,
     /// Where the editor moves the caret to.
@@ -339,6 +343,8 @@ struct Shell {
     recovered: Vec<tabs::Recovered>,
     /// When the unsaved buffers were last written to the recovery folder.
     backup_at: std::time::Instant,
+    /// When autosave last looked at the tabs.
+    autosave_at: std::time::Instant,
     /// Last window size, saved on exit.
     window_size: egui::Vec2,
     /// The window edge the pointer is dragging, while the system resizes.
@@ -351,6 +357,8 @@ impl Shell {
         let window_size = prefs
             .window_size
             .map_or(egui::vec2(1040.0, 807.0), |(w, h)| egui::vec2(w, h));
+        let (font_size, line_height, content_width) =
+            (prefs.font_size, prefs.line_height, prefs.content_width);
         let mut shell = Self {
             lang: if prefs.lang == "zh" {
                 Lang::Zh
@@ -369,7 +377,9 @@ impl Shell {
             tree: Vec::new(),
             sidebar_tab: SidebarTab::Files,
             sidebar_width: tokens.layout.sidebar_width,
-            font_size: tokens.typography.body,
+            font_size,
+            line_height,
+            content_width,
             focus: false,
             jump: None,
             prompt: None,
@@ -391,6 +401,7 @@ impl Shell {
             versions_open: false,
             recovered: tabs::recover(&recovery_root()),
             backup_at: std::time::Instant::now(),
+            autosave_at: std::time::Instant::now(),
             window_size,
             resize: None,
         };
@@ -414,7 +425,10 @@ impl Shell {
     }
 
     fn tokens(&self) -> Tokens {
-        self.tokens
+        let mut tokens = self.tokens;
+        tokens.layout.content_max_width = self.content_width;
+        tokens.typography.line_height_body = self.line_height;
+        tokens
     }
 
     /// Whether the active theme is a dark one, judged by its page color.
@@ -780,6 +794,34 @@ impl Shell {
         }
     }
 
+    /// Saves edited documents in the background; untitled ones wait for a path.
+    /// The version history is left alone, so autosave does not bury the
+    /// versions the user saved by hand.
+    fn autosave(&mut self) {
+        if !self.prefs.autosave || self.conflict.is_some() || self.prompt.is_some() {
+            return;
+        }
+        if self.autosave_at.elapsed() < std::time::Duration::from_secs(2) {
+            return;
+        }
+        self.autosave_at = std::time::Instant::now();
+        for index in 0..self.tabs.len() {
+            let path = match &self.tabs[index] {
+                tab if tab.is_dirty() => tab.path.clone(),
+                _ => None,
+            };
+            let Some(path) = path else {
+                continue;
+            };
+            let Some(tab) = self.tabs.get_mut(index) else {
+                continue;
+            };
+            if let Err(error) = tab.save(path.clone()) {
+                self.error = Some((path, error.to_string()));
+            }
+        }
+    }
+
     // ── Preferences ───────────────────────────────────────────────────
 
     fn set_sidebar(&mut self, visible: bool) {
@@ -797,6 +839,29 @@ impl Shell {
 
     fn set_dark(&mut self, dark: bool) {
         self.set_theme(if dark { "Dark" } else { "Light" });
+    }
+
+    fn set_font_size(&mut self, size: f32) {
+        self.font_size = size.clamp(8.0, 32.0);
+        self.prefs.font_size = self.font_size;
+        self.persist();
+    }
+
+    fn set_line_height(&mut self, height: f32) {
+        self.line_height = height.clamp(1.0, 3.0);
+        self.prefs.line_height = self.line_height;
+        self.persist();
+    }
+
+    fn set_content_width(&mut self, width: f32) {
+        self.content_width = width.clamp(320.0, 1600.0);
+        self.prefs.content_width = self.content_width;
+        self.persist();
+    }
+
+    fn set_autosave(&mut self, on: bool) {
+        self.prefs.autosave = on;
+        self.persist();
     }
 
     /// Switches to the named theme preset and remembers it for the next run.
@@ -821,7 +886,7 @@ impl Shell {
     }
 
     fn reset_zoom(&mut self) {
-        self.font_size = self.tokens().typography.body;
+        self.font_size = self.prefs.font_size;
     }
 
     // ── Input ─────────────────────────────────────────────────────────
@@ -2637,6 +2702,9 @@ impl Shell {
         if self.settings {
             let (mut lang, mut dark, mut sidebar) =
                 (self.lang, self.is_dark(), self.sidebar_visible);
+            let (mut font_size, mut line_height, mut content_width) =
+                (self.font_size, self.line_height, self.content_width);
+            let mut autosave = self.prefs.autosave;
             let mut close = escape;
             let shown = overlay_dialog(
                 ctx,
@@ -2663,7 +2731,31 @@ impl Shell {
                         dark = index == 1;
                     }
                     ui.add_space(tokens.control.space_lg);
+                    stepper_row(ui, tokens, s.font_size, &mut font_size, 8.0..=32.0, 1.0, 0);
+                    ui.add_space(tokens.control.space_lg);
+                    stepper_row(
+                        ui,
+                        tokens,
+                        s.line_height,
+                        &mut line_height,
+                        1.2..=2.4,
+                        0.05,
+                        2,
+                    );
+                    ui.add_space(tokens.control.space_lg);
+                    stepper_row(
+                        ui,
+                        tokens,
+                        s.page_width,
+                        &mut content_width,
+                        480.0..=1280.0,
+                        40.0,
+                        0,
+                    );
+                    ui.add_space(tokens.control.space_lg);
                     switch_row(ui, tokens, s.show_sidebar, &mut sidebar);
+                    ui.add_space(tokens.control.space_lg);
+                    switch_row(ui, tokens, s.autosave, &mut autosave);
                     dialog_footer(ui, tokens, |ui| {
                         if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
                             close = true;
@@ -2682,6 +2774,18 @@ impl Shell {
             }
             if sidebar != self.sidebar_visible {
                 self.set_sidebar(sidebar);
+            }
+            if font_size != self.font_size {
+                self.set_font_size(font_size);
+            }
+            if line_height != self.line_height {
+                self.set_line_height(line_height);
+            }
+            if content_width != self.content_width {
+                self.set_content_width(content_width);
+            }
+            if autosave != self.prefs.autosave {
+                self.set_autosave(autosave);
             }
             if close {
                 self.settings = false;
@@ -3557,6 +3661,56 @@ fn switch_row(ui: &mut Ui, tokens: &Tokens, label: &str, on: &mut bool) {
     );
 }
 
+/// A settings row with a label and a `− value +` stepper at the trailing edge.
+fn stepper_row(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    label: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    decimals: usize,
+) {
+    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, control.button_height),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.add(egui::Label::new(
+                RichText::new(label)
+                    .font(FontId::proportional(typography.ui))
+                    .color(style::color(colors.text)),
+            ));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let size = egui::vec2(control.hit_min, control.hit_min);
+                // Steps land on clean numbers, not on float drift.
+                let quantize = |value: f32| {
+                    let scale = 10f32.powi(decimals as i32);
+                    (value * scale).round() / scale
+                };
+                if style::ghost_button(ui, tokens, "+", size).clicked() {
+                    *value = quantize((*value + step).min(*range.end()));
+                }
+                ui.add_sized(
+                    [control.space_xl * 2.0, control.button_height],
+                    egui::Label::new(
+                        RichText::new(format!("{value:.decimals$}"))
+                            .font(FontId::new(
+                                typography.ui,
+                                FontFamily::Name(fonts::BOLD.into()),
+                            ))
+                            .color(style::color(colors.text_secondary)),
+                    ),
+                );
+                if style::ghost_button(ui, tokens, "−", size).clicked() {
+                    *value = quantize((*value - step).max(*range.start()));
+                }
+            });
+        },
+    );
+}
+
 /// One column of the shortcut sheet: a section name, then its actions.
 fn shortcut_grid(ui: &mut Ui, tokens: &Tokens, id: &str, rows: &[(&str, &str)]) {
     let bold = FontId::new(tokens.typography.ui, FontFamily::Name(fonts::BOLD.into()));
@@ -4318,6 +4472,7 @@ impl eframe::App for Shell {
             self.resolve_prompt(ctx);
         }
         self.check_external_change(ctx);
+        self.autosave();
         self.shortcuts(ctx);
         if self.focus && ctx.input(|input| input.focused) {
             if let Some(tab) = self.active_tab() {

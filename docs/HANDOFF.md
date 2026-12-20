@@ -8,7 +8,7 @@
 > 三轮视觉改造（色板分层 / 按钮三档 / 无边框窗口 / 表格与空状态 / 窗口按钮字形）已合并并推送
 > （PR #210），表格列对齐 widget（PR #212）与查找条浮层统一随后完成；`main` 受保护，改动走
 > `develop` → PR → `main`。四道门禁全绿。主题菜单已接入全部 65 个预设（可切换、可记忆）。
-> 剩余按顺序：自绘圆角阴影（无边框窗口没有 DWM 阴影/圆角/吸附）→ 设置面板补内容（现在只有 3 项）→ 小项。
+> 剩余按顺序：自绘圆角阴影（无边框窗口没有 DWM 阴影/圆角/吸附）→ 小项（图标笔画、表格续行、GFM 一致性）。
 > Windows 安装包由 `packaging/windows/ColaMD.iss` 生成，`.github/workflows/release.yml` 在 `v*`
 > 标签上构建并发布 GitHub Release，也可手动触发只产出 artifact。
 > 那份文档里还有每项的 owner 文件、GUI 自动化脚本用法（`D:\code\VibeCoding_Self\ColaMD\.tmp_review\`）、
@@ -146,7 +146,7 @@ ColaMD/
 - ✅ 侧栏文件树（打开文件夹 + 点击打开文件）
 - ✅ 命令面板（Ctrl+P）
 - ✅ 搜索栏（Ctrl+F）
-- ✅ 设置面板（Ctrl+,：字体大小/行高/主题切换）
+- ✅ 设置面板（Ctrl+,：语言/主题、字号、行高、页面宽度、侧边栏、自动保存；全部持久化到 `preferences.json`）
 - ✅ 主题系统（65 个预设：build.rs 解析 CSS 生成；egui 外壳的主题菜单可切换并记忆）
 - ✅ 窗口图标 + Windows 可执行文件图标嵌入（winresource）
 - ✅ About 对话框
@@ -185,9 +185,7 @@ ColaMD/
    - 失败模式：setext 标题多行文本、转义字符丢失、缩进代码块边界
    - 语料：`crates/markdown/tests/fixtures/gfm-spec-0.29-gfm.json`（原版副本在 `D:\code\VibeCoding_Self\tmp\acrhive\packages\muya\test\spec\fixtures\`）
 
-6. **设置面板的 font_size/line_height 未持久化**
-   - 位置：`crates/app/src/main.rs`，设置只在内存中
-   - 建议：用 `directories` crate + JSON 文件持久化
+6. ✅ **设置面板的 font_size/line_height 未持久化** → 两个外壳都读写 `%APPDATA%\colamd-rs\preferences.json`。
 
 ### 🟢 优先级低
 
@@ -228,10 +226,9 @@ ColaMD/
 按优先级：
 
 1. **自绘圆角 + 阴影**（先定取舍：阴影/圆角，还是继续要"没有白色标题栏"）
-2. **设置面板补内容**（字号、行高、预览宽度、自动保存；顺手接上 font_size/line_height 持久化）
-3. **图标笔画重量统一**（窗口按钮 1.5px，应用内图标 1px：统一或在注释里说明为什么不同）
-4. **表格续行缩进**（软换行续行从 x=0 起；彻底解决需要独立的表格 widget）
-5. **提高 GFM 往返一致性**（修 serialize 的边角情况）
+2. **图标笔画重量统一**（窗口按钮 1.5px，应用内图标 1px：统一或在注释里说明为什么不同）
+3. **表格续行缩进**（软换行续行从 x=0 起；彻底解决需要独立的表格 widget）
+4. **提高 GFM 往返一致性**（修 serialize 的边角情况）
 
 打包/发布：`packaging/windows/ColaMD.iss`（Inno Setup 6，先 `cargo build --release -p colamd-app --bin colamd_egui`），
 CI/CD 见 `.github/workflows/release.yml`（推 `v*` 标签发布，或手动触发只上传 artifact）。
