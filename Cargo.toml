@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
-license = "MIT"
+license-file = "LICENSE"
 
 [workspace.dependencies]
 # `default_fonts` is off: egui's bundled set includes Ubuntu Light (UFL, not

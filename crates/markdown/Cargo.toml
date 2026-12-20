@@ -2,7 +2,7 @@
 name = "colamd-markdown"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 colamd-document = { path = "../document" }
