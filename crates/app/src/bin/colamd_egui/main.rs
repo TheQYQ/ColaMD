@@ -50,6 +50,9 @@ const SEARCH_HITS: usize = 200;
 /// Spaces one indent step adds; two matches a Markdown list's `- ` marker.
 const INDENT: usize = 2;
 
+/// The name field of the tree's new-file/new-folder/rename dialog.
+const TREE_INPUT_ID: &str = "tree edit name";
+
 /// A text command from the Paragraph or Format menus.
 #[derive(Clone, Copy)]
 enum TextCommand {
@@ -119,10 +122,27 @@ enum SidebarTab {
 }
 
 /// What waits behind the unsaved-changes prompt.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Pending {
     Close(usize),
     Quit,
+    /// Delete this path once its unsaved tabs are settled.
+    Delete(PathBuf),
+}
+
+/// A tree change waiting for a name to be typed.
+#[derive(Clone)]
+enum TreeEdit {
+    NewFile { dir: PathBuf, name: String },
+    NewFolder { dir: PathBuf, name: String },
+    Rename { path: PathBuf, name: String },
+}
+
+/// What the tree's context menu asked for, applied after the list is drawn.
+enum TreeMenu {
+    Edit(TreeEdit),
+    Delete(PathBuf),
+    Reveal(PathBuf),
 }
 
 /// A button of the unsaved-changes prompt.
@@ -313,6 +333,12 @@ struct Shell {
     error: Option<(PathBuf, String)>,
     /// A file changed on disk while its tab had unsaved edits.
     conflict: Option<PathBuf>,
+    /// A tree change waiting for its name.
+    tree_edit: Option<TreeEdit>,
+    /// Asks for the keyboard focus in the tree edit dialog.
+    tree_focus: bool,
+    /// A path waiting for the delete confirmation.
+    tree_delete: Option<PathBuf>,
     about: bool,
     /// Whether the shortcut sheet is open.
     shortcuts_help: bool,
@@ -388,6 +414,9 @@ impl Shell {
             prompt: None,
             error: None,
             conflict: None,
+            tree_edit: None,
+            tree_focus: false,
+            tree_delete: None,
             about: false,
             shortcuts_help: false,
             settings: false,
@@ -755,13 +784,16 @@ impl Shell {
 
     /// The dirty tab the prompt asks about, if any is left.
     fn prompted(&self) -> Option<usize> {
-        match self.prompt? {
+        match self.prompt.as_ref()? {
             Pending::Close(index) => self
                 .tabs
-                .get(index)
+                .get(*index)
                 .filter(|tab| tab.is_dirty())
-                .map(|_| index),
+                .map(|_| *index),
             Pending::Quit => self.tabs.iter().position(Tab::is_dirty),
+            Pending::Delete(path) => self.tabs.iter().position(|tab| {
+                tab.is_dirty() && tab.path.as_ref().is_some_and(|open| open.starts_with(path))
+            }),
         }
     }
 
@@ -770,7 +802,85 @@ impl Shell {
         match self.prompt.take() {
             Some(Pending::Close(index)) => self.remove_tab(index),
             Some(Pending::Quit) => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Some(Pending::Delete(path)) => self.delete_tree_path(path),
             None => {}
+        }
+    }
+
+    /// Applies a named tree change: creates the file or folder, or renames.
+    fn apply_tree_edit(&mut self, edit: TreeEdit, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        match edit {
+            TreeEdit::NewFile { dir, .. } => {
+                let path = dir.join(name);
+                match colamd_fs::create_file(&path) {
+                    Ok(()) => {
+                        self.refresh_tree();
+                        self.open_file(path);
+                    }
+                    Err(error) => self.error = Some((path, error.to_string())),
+                }
+            }
+            TreeEdit::NewFolder { dir, .. } => {
+                let path = dir.join(name);
+                if let Err(error) = colamd_fs::create_dir(&path) {
+                    self.error = Some((path, error.to_string()));
+                }
+                self.refresh_tree();
+            }
+            TreeEdit::Rename { path, .. } => {
+                let Some(parent) = path.parent() else {
+                    return;
+                };
+                let to = parent.join(name);
+                if to == path {
+                    return;
+                }
+                match colamd_fs::rename_path(&path, &to) {
+                    Ok(()) => {
+                        for tab in &mut self.tabs {
+                            if tab.path.as_deref() == Some(path.as_path()) {
+                                tab.moved_to(to.clone());
+                            }
+                        }
+                        let from = path.to_string_lossy().into_owned();
+                        let into = to.to_string_lossy().into_owned();
+                        for recent in &mut self.prefs.recent_files {
+                            if *recent == from {
+                                *recent = into.clone();
+                            }
+                        }
+                        self.refresh_tree();
+                    }
+                    Err(error) => self.error = Some((path, error.to_string())),
+                }
+            }
+        }
+    }
+
+    /// Deletes a path from the folder tree and closes the tabs it held.
+    fn delete_tree_path(&mut self, path: PathBuf) {
+        self.tree_delete = None;
+        match colamd_fs::delete_path(&path) {
+            Ok(()) => {
+                for index in (0..self.tabs.len()).rev() {
+                    if self.tabs[index]
+                        .path
+                        .as_ref()
+                        .is_some_and(|open| open.starts_with(&path))
+                    {
+                        self.remove_tab(index);
+                    }
+                }
+                self.prefs
+                    .recent_files
+                    .retain(|entry| !Path::new(entry).starts_with(&path));
+                self.refresh_tree();
+            }
+            Err(error) => self.error = Some((path, error.to_string())),
         }
     }
 
@@ -1800,17 +1910,64 @@ impl Shell {
             hint(ui, tokens, strings(self.lang).no_folder_open);
             return;
         }
+        let s = strings(self.lang);
         let open = self.active_tab().and_then(|tab| tab.path.as_deref());
         let mut clicked = None;
+        let mut menu = None;
         ScrollArea::vertical()
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 for (index, entry) in self.tree.iter().enumerate() {
                     let selected = open == Some(entry.path.as_path());
-                    if tree_row(ui, entry, selected, tokens).clicked() {
+                    let row = tree_row(ui, entry, selected, tokens);
+                    if row.clicked() {
                         clicked = Some(index);
                     }
+                    row.context_menu(|ui| {
+                        // A new entry goes next to the click: inside a folder,
+                        // or beside a file.
+                        let dir = if entry.dir {
+                            entry.path.clone()
+                        } else {
+                            entry.path.parent().unwrap_or(&entry.path).to_path_buf()
+                        };
+                        if ui.add(menu_item(s.item_new_file, "")).clicked() {
+                            menu = Some(TreeMenu::Edit(TreeEdit::NewFile {
+                                dir: dir.clone(),
+                                name: "untitled.md".to_string(),
+                            }));
+                            ui.close_menu();
+                        }
+                        if ui.add(menu_item(s.item_new_folder, "")).clicked() {
+                            menu = Some(TreeMenu::Edit(TreeEdit::NewFolder {
+                                dir,
+                                name: "new-folder".to_string(),
+                            }));
+                            ui.close_menu();
+                        }
+                        if ui.add(menu_item(s.item_rename, "")).clicked() {
+                            let name = entry
+                                .path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned();
+                            menu = Some(TreeMenu::Edit(TreeEdit::Rename {
+                                path: entry.path.clone(),
+                                name,
+                            }));
+                            ui.close_menu();
+                        }
+                        if ui.add(menu_item(s.item_delete, "")).clicked() {
+                            menu = Some(TreeMenu::Delete(entry.path.clone()));
+                            ui.close_menu();
+                        }
+                        if ui.add(menu_item(s.item_reveal, "")).clicked() {
+                            menu = Some(TreeMenu::Reveal(entry.path.clone()));
+                            ui.close_menu();
+                        }
+                    });
                 }
             });
         // Clicking a folder folds or unfolds it, clicking a document opens it.
@@ -1826,6 +1983,33 @@ impl Shell {
             } else {
                 self.open_file(path);
             }
+        }
+        match menu {
+            Some(TreeMenu::Edit(edit)) => {
+                self.tree_edit = Some(edit);
+                self.tree_focus = true;
+            }
+            Some(TreeMenu::Delete(path)) => {
+                // A tab with unsaved edits asks before its file goes.
+                let dirty = self.tabs.iter().any(|tab| {
+                    tab.is_dirty()
+                        && tab
+                            .path
+                            .as_ref()
+                            .is_some_and(|open| open.starts_with(&path))
+                });
+                if dirty {
+                    self.prompt = Some(Pending::Delete(path));
+                } else {
+                    self.tree_delete = Some(path);
+                }
+            }
+            Some(TreeMenu::Reveal(path)) => {
+                if let Err(error) = colamd_fs::reveal_in_explorer(&path) {
+                    self.error = Some((path, error.to_string()));
+                }
+            }
+            None => {}
         }
     }
 
@@ -2397,6 +2581,8 @@ impl Shell {
             || self.settings
             || self.versions_open
             || self.search.open
+            || self.tree_edit.is_some()
+            || self.tree_delete.is_some()
             || !self.recovered.is_empty();
         if any_modal {
             modal_backdrop(ctx, tokens, "dialog backdrop");
@@ -2795,6 +2981,113 @@ impl Shell {
                 self.settings = false;
             }
         }
+        if let Some(edit) = &self.tree_edit {
+            let (id, title, name) = match edit {
+                TreeEdit::NewFile { name, .. } => ("new file", s.item_new_file, name),
+                TreeEdit::NewFolder { name, .. } => ("new folder", s.item_new_folder, name),
+                TreeEdit::Rename { name, .. } => ("rename", s.item_rename, name),
+            };
+            let mut name = name.clone();
+            let (mut commit, mut cancel) = (false, escape);
+            let mut focus = self.tree_focus;
+            let shown = overlay_dialog(
+                ctx,
+                tokens,
+                id,
+                title,
+                s.cancel,
+                tokens.layout.sidebar_width * 1.6,
+                |ui| {
+                    let field = text_input(
+                        ui,
+                        tokens,
+                        &mut name,
+                        TextInputOptions {
+                            id: TREE_INPUT_ID,
+                            hint: "",
+                            width: ui.available_width() - 2.0 * tokens.control.space_md,
+                            font_size: tokens.typography.ui,
+                            leading: None,
+                        },
+                    );
+                    if focus {
+                        field.request_focus();
+                        focus = false;
+                    }
+                    if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                        commit = true;
+                    }
+                    dialog_footer(ui, tokens, |ui| {
+                        if style::primary_button(ui, tokens, s.confirm, egui::Vec2::ZERO).clicked()
+                        {
+                            commit = true;
+                        }
+                        if style::ghost_button(ui, tokens, s.cancel, egui::Vec2::ZERO).clicked() {
+                            cancel = true;
+                        }
+                    });
+                },
+            );
+            self.tree_focus = focus;
+            if shown.is_some_and(|(_, closed)| closed) {
+                cancel = true;
+            }
+            if commit {
+                if let Some(edit) = self.tree_edit.take() {
+                    self.apply_tree_edit(edit, &name);
+                }
+            } else if cancel {
+                self.tree_edit = None;
+            } else if let Some(edit) = self.tree_edit.as_mut() {
+                match edit {
+                    TreeEdit::NewFile { name: current, .. }
+                    | TreeEdit::NewFolder { name: current, .. }
+                    | TreeEdit::Rename { name: current, .. } => *current = name,
+                }
+            }
+        }
+
+        if let Some(path) = self.tree_delete.clone() {
+            let mut confirm = false;
+            let mut cancel = escape;
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let shown = overlay_dialog(
+                ctx,
+                tokens,
+                "delete",
+                s.item_delete,
+                s.cancel,
+                tokens.layout.sidebar_width * 1.6,
+                |ui| {
+                    dialog_copy(ui, tokens, &name);
+                    ui.add_space(tokens.control.space_xs);
+                    dialog_copy(ui, tokens, s.delete_body);
+                    dialog_footer(ui, tokens, |ui| {
+                        if style::primary_button(ui, tokens, s.confirm_delete, egui::Vec2::ZERO)
+                            .clicked()
+                        {
+                            confirm = true;
+                        }
+                        if style::ghost_button(ui, tokens, s.cancel, egui::Vec2::ZERO).clicked() {
+                            cancel = true;
+                        }
+                    });
+                },
+            );
+            if shown.is_some_and(|(_, closed)| closed) {
+                cancel = true;
+            }
+            if confirm {
+                self.delete_tree_path(path);
+            } else if cancel {
+                self.tree_delete = None;
+            }
+        }
+
         self.versions(ctx, tokens);
         self.folder_search(ctx, tokens);
 
