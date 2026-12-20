@@ -41,10 +41,19 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "markdownassociation"; Description: "Open Markdown files with ColaMD (.md, .markdown)"; GroupDescription: "File associations:"; Flags: unchecked
 
 [Files]
 Source: "{#RepoRoot}\target\release\colamd.exe"; DestDir: "{app}"; DestName: "ColaMD.exe"; Flags: ignoreversion
+Source: "{#RepoRoot}\assets\icons\document.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\ColaMD.Markdown"; ValueType: string; ValueName: ""; ValueData: "Markdown document"; Flags: uninsdeletekey; Tasks: markdownassociation
+Root: HKCU; Subkey: "Software\Classes\ColaMD.Markdown\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\document.ico,0"; Tasks: markdownassociation
+Root: HKCU; Subkey: "Software\Classes\ColaMD.Markdown\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ColaMD.exe"" ""%1"""; Tasks: markdownassociation
+Root: HKCU; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: string; ValueName: "ColaMD.Markdown"; ValueData: ""; Flags: uninsdeletevalue; Tasks: markdownassociation
+Root: HKCU; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: string; ValueName: "ColaMD.Markdown"; ValueData: ""; Flags: uninsdeletevalue; Tasks: markdownassociation
 
 [Icons]
 Name: "{group}\ColaMD"; Filename: "{app}\ColaMD.exe"

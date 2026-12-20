@@ -4581,7 +4581,7 @@ fn chevron_icon(painter: &Painter, at: Pos2, expanded: bool, stroke: Stroke) {
 }
 
 /// A document page with its corner folded.
-fn page_icon(painter: &Painter, at: Pos2, stroke: Stroke) {
+fn page_icon(painter: &Painter, at: Pos2, stroke: Stroke, markdown: bool, accent: Color32) {
     let rect = Rect::from_center_size(at, egui::vec2(8.0, 10.0));
     let (left, right, top, bottom) = (rect.left(), rect.right(), rect.top(), rect.bottom());
     let fold = 3.0;
@@ -4600,6 +4600,36 @@ fn page_icon(painter: &Painter, at: Pos2, stroke: Stroke) {
     ];
     for segment in outline.windows(2).chain(crease.windows(2)) {
         painter.line_segment([segment[0], segment[1]], stroke);
+    }
+    if markdown {
+        let ink = Stroke::new(1.1_f32, accent);
+        let y = rect.center().y + 1.2;
+        let x = left + 1.7;
+        let points = [
+            egui::pos2(x, y + 1.7),
+            egui::pos2(x, y - 1.4),
+            egui::pos2(x + 1.5, y),
+            egui::pos2(x + 3.0, y - 1.4),
+            egui::pos2(x + 3.0, y + 1.7),
+        ];
+        for pair in points.windows(2) {
+            painter.line_segment([pair[0], pair[1]], ink);
+        }
+        painter.line_segment(
+            [
+                egui::pos2(right - 2.7, y - 1.4),
+                egui::pos2(right - 2.7, y + 1.6),
+            ],
+            ink,
+        );
+        let arrow = [
+            egui::pos2(right - 3.7, y + 0.6),
+            egui::pos2(right - 2.7, y + 1.7),
+            egui::pos2(right - 1.7, y + 0.6),
+        ];
+        for pair in arrow.windows(2) {
+            painter.line_segment([pair[0], pair[1]], ink);
+        }
     }
 }
 
@@ -4630,7 +4660,20 @@ fn tree_row(ui: &mut Ui, entry: &TreeEntry, selected: bool, tokens: &Tokens) -> 
     if entry.dir {
         chevron_icon(painter, glyph, entry.expanded, stroke);
     } else {
-        page_icon(painter, glyph, stroke);
+        let markdown = entry
+            .path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                matches!(extension.to_ascii_lowercase().as_str(), "md" | "markdown")
+            });
+        page_icon(
+            painter,
+            glyph,
+            stroke,
+            markdown,
+            style::color(colors.accent),
+        );
     }
     let name = entry
         .path
