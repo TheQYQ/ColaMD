@@ -63,5 +63,7 @@ Use the issue forms in this repository. For security problems, follow
 
 ## License
 
-By contributing you agree that your contributions are licensed under the
-project's MIT license.
+By contributing you agree that your contributions may be distributed under the
+project's current MITNC-1.0 license (`LicenseRef-MITNC-1.0`), unless a separate
+written agreement with the project owner says otherwise. See [LICENSE](LICENSE).
+This change does not revoke the MIT license already granted for earlier releases.
