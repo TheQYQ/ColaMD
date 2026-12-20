@@ -10,12 +10,20 @@ and this project adheres to
 
 ### Changed
 
+- The default shell uses graphite-neutral surfaces, quieter tabs and controls,
+  and updated radii and spacing.
+- Markdown parsing and syntax highlighting are cached by document revision
+  instead of being rerun for every frame and layouter invocation.
+- The project's own license is MITNC-1.0 (`LicenseRef-MITNC-1.0`); earlier MIT
+  grants and third-party dependency/font licenses are unchanged.
 - The egui shell is now the product: the iced shell, the `colamd-editor` crate
   and the remaining `iced` dependency were removed, and the binary is
   `colamd` (`crates/app/src/bin/colamd/`).
 
 ### Added
 
+- Separate application and Markdown document icons, plus an optional per-user
+  `.md` / `.markdown` association in the Windows installer.
 - The markdown parser enables the GFM extensions (tables, strikethrough, task
   lists, GFM autolinks); tables are kept in the block model as canonical
   pipe-table markdown.
