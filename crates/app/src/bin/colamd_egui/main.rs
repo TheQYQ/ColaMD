@@ -7,6 +7,7 @@
 //! documents, a sidebar with its own tabs and a centered sheet floating over
 //! the desk, above a quiet footer.
 
+mod chrome;
 mod commands;
 mod editor;
 mod fonts;
@@ -349,6 +350,8 @@ struct Shell {
     window_size: egui::Vec2,
     /// The window edge the pointer is dragging, while the system resizes.
     resize: Option<egui::viewport::ResizeDirection>,
+    /// Whether the native window chrome was applied; it needs a window.
+    chrome_applied: bool,
 }
 
 impl Shell {
@@ -404,6 +407,7 @@ impl Shell {
             autosave_at: std::time::Instant::now(),
             window_size,
             resize: None,
+            chrome_applied: false,
         };
         // A path on the command line wins over the last session's documents.
         if std::env::args_os().len() > 1 {
@@ -4449,6 +4453,10 @@ fn outline_row(ui: &mut Ui, heading: &Heading, tokens: &Tokens, active: bool) ->
 
 impl eframe::App for Shell {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.chrome_applied {
+            // The window is only shown after the first frame, so this retries.
+            self.chrome_applied = chrome::apply();
+        }
         // Remembered for the next run; a maximized window's size is not one
         // to restore.
         if let Some(rect) = ctx.input(|input| input.viewport().inner_rect) {
