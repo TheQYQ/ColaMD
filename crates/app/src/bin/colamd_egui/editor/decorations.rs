@@ -10,6 +10,7 @@ use colamd_theme::Tokens;
 use eframe::egui::text::CCursor;
 use eframe::egui::{Align2, Color32, FontId, Galley, Pos2, Rect, Rounding, Stroke, Ui, Vec2, vec2};
 
+use super::layout::TableColumns;
 use super::markdown::{Span, Style};
 use crate::style;
 
@@ -38,7 +39,15 @@ pub struct Band {
 /// The bands for the block spans in `spans`, in galley space: the text origin
 /// is (0, 0). Code and quote bands use the left gutter beside the text, so
 /// their rects may begin left of 0; they stay inside the page padding.
-pub fn bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> Vec<Band> {
+/// `tables` is the column geometry [`super::layout::align_tables`] laid out for
+/// the same text: the table lines come from it, not from the drawn glyphs.
+pub fn bands(
+    galley: &Galley,
+    spans: &[Span],
+    width: f32,
+    tokens: &Tokens,
+    tables: &[TableColumns],
+) -> Vec<Band> {
     let mut bands = code_bands(galley, spans, width, tokens);
     for span in spans {
         let Some(rect) = span_rect(galley, span.range.clone(), width) else {
@@ -56,7 +65,7 @@ pub fn bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> Ve
         }
     }
     bands.extend(quote_bands(galley, spans, width, tokens));
-    bands.extend(table(galley, spans, width));
+    bands.extend(table(galley, spans, width, tables));
     bands
 }
 
@@ -207,6 +216,8 @@ fn quote_line_depths(text: &str, spans: &[Span]) -> Vec<usize> {
 struct TableRow {
     rect: Rect,
     header: bool,
+    /// The source line the row is on.
+    line: usize,
     /// Runs of cell spans on the row, in column order. Contiguous spans
     /// belong to the same cell.
     cells: Vec<Range<usize>>,
@@ -214,7 +225,7 @@ struct TableRow {
 
 /// A table's chrome: the background of its header, the lines between its
 /// columns, and the inline code inside its cells.
-fn table(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
+fn table(galley: &Galley, spans: &[Span], width: f32, tables: &[TableColumns]) -> Vec<Band> {
     let mut rows: Vec<TableRow> = Vec::new();
     for span in spans {
         if !(span.style.table_header || span.style.table_cell) {
@@ -223,12 +234,14 @@ fn table(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
         let Some(rect) = span_rect(galley, span.range.clone(), width) else {
             continue;
         };
+        let line = galley.text()[..span.range.start].matches('\n').count();
         let row = match rows.last_mut() {
             Some(row) if (row.rect.top() - rect.top()).abs() < 0.5 => row,
             _ => {
                 rows.push(TableRow {
                     rect,
                     header: false,
+                    line,
                     cells: Vec::new(),
                 });
                 rows.last_mut().expect("the row was just pushed")
@@ -247,23 +260,32 @@ fn table(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
     // Rows of one table are contiguous; a blank line between them splits.
     let mut bands = Vec::new();
     let mut group: Vec<&TableRow> = Vec::new();
-    let bounds = glyph_bounds(galley);
     for row in &rows {
         if let Some(last) = group.last()
             && row.rect.top() > last.rect.bottom() + 0.5
         {
-            bands.extend(table_chrome(galley, &group, &bounds));
+            bands.extend(table_chrome(&group, table_columns(tables, &group)));
             group.clear();
         }
         group.push(row);
     }
-    bands.extend(table_chrome(galley, &group, &bounds));
+    bands.extend(table_chrome(&group, table_columns(tables, &group)));
     bands
 }
 
+/// The geometry of the table a group of rows belongs to: the one whose cell
+/// lines overlap the group's.
+fn table_columns<'a>(tables: &'a [TableColumns], rows: &[&TableRow]) -> Option<&'a TableColumns> {
+    let first = rows.first()?.line;
+    let last = rows.last()?.line;
+    tables
+        .iter()
+        .find(|table| table.first_line <= last && first <= table.last_line)
+}
+
 /// One table's chrome: the background of its header and the lines between
-/// its columns.
-fn table_chrome(galley: &Galley, rows: &[&TableRow], glyphs: &[Option<(f32, f32)>]) -> Vec<Band> {
+/// its columns, each at the x the column geometry gives it.
+fn table_chrome(rows: &[&TableRow], columns: Option<&TableColumns>) -> Vec<Band> {
     let Some(first) = rows.first() else {
         return Vec::new();
     };
@@ -279,74 +301,21 @@ fn table_chrome(galley: &Galley, rows: &[&TableRow], glyphs: &[Option<(f32, f32)
             rect: row.rect,
         });
     }
-    // The box each aligned column fills, from the glyphs actually drawn: its
-    // leftmost and rightmost edge over all rows. The layout aligns cells to
-    // the same start, end or centre, so the boxes stay clear of each other;
-    // the line goes in the air between two neighbouring boxes.
-    let columns = rows.iter().map(|row| row.cells.len()).max().unwrap_or(0);
-    let mut boxes = vec![None::<(f32, f32)>; columns];
-    for row in rows {
-        for (column, range) in row.cells.iter().enumerate() {
-            let Some((left, right)) = cell_bounds(galley.text(), glyphs, range) else {
+    // The lines sit between the column boxes, not between the glyphs: each
+    // column has a definite x range, so the line exists even when a column is
+    // empty or the window squeezes the cells together.
+    if let Some(columns) = columns {
+        for column in 0..columns.starts.len().saturating_sub(1) {
+            let Some(x) = columns.separator(column) else {
                 continue;
             };
-            boxes[column] = Some(match boxes[column] {
-                Some((old_left, old_right)) => (old_left.min(left), old_right.max(right)),
-                None => (left, right),
+            bands.push(Band {
+                kind: Kind::TableColumn,
+                rect: Rect::from_min_max(Pos2::new(x, top), Pos2::new(x, bottom)),
             });
         }
     }
-    for pair in boxes.windows(2) {
-        let [Some(left), Some(right)] = pair else {
-            continue;
-        };
-        let air = right.0 - left.1;
-        if air <= 0.0 {
-            continue;
-        }
-        let x = left.1 + air / 2.0;
-        bands.push(Band {
-            kind: Kind::TableColumn,
-            rect: Rect::from_min_max(Pos2::new(x, top), Pos2::new(x, bottom)),
-        });
-    }
     bands
-}
-
-/// Each character's laid-out horizontal extent, parallel to `text.chars()`;
-/// line breaks have no glyph.
-fn glyph_bounds(galley: &Galley) -> Vec<Option<(f32, f32)>> {
-    let mut glyphs = galley.rows.iter().flat_map(|row| row.glyphs.iter());
-    galley
-        .text()
-        .chars()
-        .map(|chr| {
-            if chr == '\n' {
-                None
-            } else {
-                glyphs
-                    .next()
-                    .map(|glyph| (glyph.pos.x, glyph.pos.x + glyph.advance_width))
-            }
-        })
-        .collect()
-}
-
-/// The horizontal extent of the laid-out glyphs of `range`.
-fn cell_bounds(
-    text: &str,
-    glyphs: &[Option<(f32, f32)>],
-    range: &Range<usize>,
-) -> Option<(f32, f32)> {
-    let start = text.get(..range.start)?.chars().count();
-    let end = text.get(..range.end)?.chars().count();
-    let mut left = f32::INFINITY;
-    let mut right = f32::NEG_INFINITY;
-    for (x0, x1) in glyphs.get(start..end)?.iter().flatten() {
-        left = left.min(*x0);
-        right = right.max(*x1);
-    }
-    (left <= right).then_some((left, right))
 }
 
 /// The dot of a bullet list marker, at the start of its text. Ordered list
@@ -662,10 +631,47 @@ mod tests {
         }
     }
 
+    /// Each character's laid-out horizontal extent, parallel to `text.chars()`;
+    /// line breaks have no glyph. Test-only now: the table lines come from the
+    /// column geometry, and this is how a test checks they clear the glyphs.
+    fn glyph_bounds(galley: &Galley) -> Vec<Option<(f32, f32)>> {
+        let mut glyphs = galley.rows.iter().flat_map(|row| row.glyphs.iter());
+        galley
+            .text()
+            .chars()
+            .map(|chr| {
+                if chr == '\n' {
+                    None
+                } else {
+                    glyphs
+                        .next()
+                        .map(|glyph| (glyph.pos.x, glyph.pos.x + glyph.advance_width))
+                }
+            })
+            .collect()
+    }
+
+    /// The horizontal extent of the laid-out glyphs of `range`.
+    fn cell_bounds(
+        text: &str,
+        glyphs: &[Option<(f32, f32)>],
+        range: &Range<usize>,
+    ) -> Option<(f32, f32)> {
+        let start = text.get(..range.start)?.chars().count();
+        let end = text.get(..range.end)?.chars().count();
+        let mut left = f32::INFINITY;
+        let mut right = f32::NEG_INFINITY;
+        for (x0, x1) in glyphs.get(start..end)?.iter().flatten() {
+            left = left.min(*x0);
+            right = right.max(*x1);
+        }
+        (left <= right).then_some((left, right))
+    }
+
     #[test]
     fn no_block_spans_no_bands() {
         let text = "plain words\n";
-        assert!(bands(&galley(text), &[], WIDTH, &tokens()).is_empty());
+        assert!(bands(&galley(text), &[], WIDTH, &tokens(), &[]).is_empty());
         let inline = Style {
             strong: true,
             ..Style::default()
@@ -675,7 +681,8 @@ mod tests {
                 &galley(text),
                 &[span(text, "words", inline)],
                 WIDTH,
-                &tokens()
+                &tokens(),
+                &[]
             )
             .is_empty()
         );
@@ -691,6 +698,7 @@ mod tests {
             &[span(text, block, code_block())],
             WIDTH,
             &tokens(),
+            &[],
         );
         assert_eq!(bands.len(), 1);
         let band = &bands[0];
@@ -718,7 +726,7 @@ mod tests {
             span(text, "let y = 2;\n```\n", code_block()),
         ];
         let galley = galley(text);
-        let bands = bands(&galley, &spans, WIDTH, &tokens());
+        let bands = bands(&galley, &spans, WIDTH, &tokens(), &[]);
         let code: Vec<&Band> = bands
             .iter()
             .filter(|band| band.kind == Kind::CodeBlock)
@@ -753,6 +761,7 @@ mod tests {
             &[span(text, "first\n", code_block())],
             WIDTH,
             &tokens(),
+            &[],
         );
         let expected = row_height(&galley);
         assert!((bands[0].rect.height() - expected).abs() < 0.5);
@@ -767,6 +776,7 @@ mod tests {
             &[span(text, "中文一行", code_block())],
             WIDTH,
             &tokens(),
+            &[],
         );
         let expected = row_height(&galley);
         assert!((bands[0].rect.height() - expected).abs() < 0.5);
@@ -784,7 +794,7 @@ mod tests {
                 ..Style::default()
             },
         );
-        let bands = bands(&galley(text), &[quote], WIDTH, &tokens());
+        let bands = bands(&galley(text), &[quote], WIDTH, &tokens(), &[]);
         let kinds: Vec<Kind> = bands.iter().map(|band| band.kind).collect();
         assert_eq!(kinds, [Kind::CodeBlock, Kind::BlockQuote]);
     }
@@ -811,7 +821,7 @@ mod tests {
         ];
         let galley = galley(text);
         let tokens = tokens();
-        let quotes: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens)
+        let quotes: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens, &[])
             .into_iter()
             .filter(|band| band.kind == Kind::BlockQuote)
             .collect();
@@ -852,16 +862,17 @@ mod tests {
         crate::fonts::install(&context);
         // Fonts only exist after the context has run once.
         let _ = context.run(Default::default(), |_| {});
-        super::super::layout::align_tables(&mut job, &spans, &tokens, &|piece, format| {
-            context.fonts(|fonts| {
-                fonts
-                    .layout_no_wrap(piece.to_owned(), format.font_id.clone(), format.color)
-                    .size()
-                    .x
-            })
-        });
+        let tables =
+            super::super::layout::align_tables(&mut job, &spans, &tokens, &|piece, format| {
+                context.fonts(|fonts| {
+                    fonts
+                        .layout_no_wrap(piece.to_owned(), format.font_id.clone(), format.color)
+                        .size()
+                        .x
+                })
+            });
         let galley = context.fonts(|fonts| fonts.layout_job(job));
-        let bands = bands(&galley, &spans, WIDTH, &tokens);
+        let bands = bands(&galley, &spans, WIDTH, &tokens, &tables);
         let columns: Vec<f32> = bands
             .iter()
             .filter(|band| band.kind == Kind::TableColumn)
@@ -913,7 +924,7 @@ mod tests {
     fn break_and_table_header_get_their_own_bands() {
         let text = "---\n\n| a | b |\n|---|---|\n";
         let spans = super::super::markdown::spans(text);
-        let bands = bands(&galley(text), &spans, WIDTH, &tokens());
+        let bands = bands(&galley(text), &spans, WIDTH, &tokens(), &[]);
         let kinds: Vec<Kind> = bands.iter().map(|band| band.kind).collect();
         // The table draws no rule of its own: the header is a band of the
         // table, not a box on top of it.
@@ -925,7 +936,7 @@ mod tests {
         let text = "| a | b |\n|---|---|\n| c | d |\n";
         let spans = super::super::markdown::spans(text);
         let galley = galley(text);
-        let bands = bands(&galley, &spans, WIDTH, &tokens());
+        let bands = bands(&galley, &spans, WIDTH, &tokens(), &[]);
         let header: Vec<&Band> = bands
             .iter()
             .filter(|band| band.kind == Kind::TableHeader)
@@ -950,7 +961,7 @@ mod tests {
         let bullet = span(text, "- ", marker);
         let number = span(text, "1. ", marker);
         let galley = galley(text);
-        let bands = bands(&galley, &[bullet, number], WIDTH, &tokens());
+        let bands = bands(&galley, &[bullet, number], WIDTH, &tokens(), &[]);
         assert_eq!(bands.len(), 1);
         assert_eq!(bands[0].kind, Kind::ListBullet);
     }
@@ -963,11 +974,11 @@ mod tests {
             range: 2..2,
             style: code_block(),
         };
-        assert!(bands(&galley, &[empty], WIDTH, &tokens()).is_empty());
+        assert!(bands(&galley, &[empty], WIDTH, &tokens(), &[]).is_empty());
         let past_the_end = Span {
             range: 0..99,
             style: code_block(),
         };
-        assert!(bands(&galley, &[past_the_end], WIDTH, &tokens()).is_empty());
+        assert!(bands(&galley, &[past_the_end], WIDTH, &tokens(), &[]).is_empty());
     }
 }
