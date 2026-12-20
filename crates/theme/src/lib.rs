@@ -147,6 +147,72 @@ impl Theme {
         themes.extend(generated::all_themes());
         themes
     }
+
+    /// The design tokens for this preset: the hand-tuned palette of its
+    /// appearance (light or dark, judged by the page background), with the
+    /// preset's own colors where it has an opinion. Derived tones are mixed
+    /// from those colors and read against the page, so a preset with a weak
+    /// palette still yields legible text.
+    pub fn tokens(&self) -> Tokens {
+        let page = Rgba8::from(self.background);
+        let chrome = Rgba8::from(self.chrome_bg);
+        let ink = Rgba8::from(self.text);
+        let accent = Rgba8::from(self.accent);
+        let black = Rgba8::hex(0x000000);
+        let white = Rgba8::hex(0xFFFFFF);
+        let dark = page.luminance() < 0.5;
+        let base = if dark {
+            Tokens::dark()
+        } else {
+            Tokens::light()
+        };
+        let mut colors = base.colors;
+
+        colors.bg = page;
+        colors.surface = chrome;
+        colors.surface_alt = chrome.mix(ink, 0.08);
+        colors.overlay = chrome.mix(white, 0.06);
+        colors.canvas = chrome.mix(black, if dark { 0.3 } else { 0.06 });
+        colors.border = Rgba8::from(self.border);
+        colors.border_strong = colors.border.mix(ink, 0.35);
+        colors.divider = colors.border;
+        colors.focus_ring = colors.border_strong;
+
+        colors.text = ink.readable_on(page, 4.5);
+        colors.text_secondary = ink.mix(page, 0.25).readable_on(page, 4.5);
+        colors.text_tertiary = ink.mix(page, 0.4).readable_on(page, 4.5);
+        colors.text_disabled = ink.mix(page, 0.6);
+
+        colors.accent = accent;
+        colors.accent_hover = accent.mix(white, 0.12);
+        colors.accent_active = accent.mix(black, 0.12);
+        colors.accent_text = accent.readable_on(page, 4.5);
+        colors.accent_soft = accent.mix(page, 0.88);
+        colors.accent_soft_hover = accent.mix(page, 0.82);
+        colors.on_accent = if accent.contrast(white) >= accent.contrast(black) {
+            white
+        } else {
+            black
+        };
+        colors.accent_fill = accent.readable_on(colors.on_accent, 4.5);
+        colors.accent_fill_hover = colors.accent_fill.mix(white, 0.08);
+        colors.accent_fill_active = colors.accent_fill.mix(black, 0.1);
+
+        colors.success_text = colors.success_text.readable_on(page, 4.5);
+        colors.warning_text = colors.warning_text.readable_on(page, 4.5);
+        colors.error_text = colors.error_text.readable_on(page, 4.5);
+
+        colors.code_bg = Rgba8::from(self.code_bg);
+        colors.inline_code_bg = colors.code_bg.mix(ink, 0.06);
+        colors.table_header = colors.surface_alt;
+        colors.selection = Rgba8::from(self.selection);
+
+        Tokens {
+            name: self.name,
+            colors,
+            ..base
+        }
+    }
 }
 
 // Include build-script-generated theme list.
@@ -215,6 +281,56 @@ impl Rgba8 {
     pub fn contrast(self, other: Self) -> f32 {
         let (a, b) = (self.luminance(), other.luminance());
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Linear blend: `self` at `t = 0`, `other` at `t = 1`.
+    pub fn mix(self, other: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let blend = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+        Self {
+            r: blend(self.r, other.r),
+            g: blend(self.g, other.g),
+            b: blend(self.b, other.b),
+            a: blend(self.a, other.a),
+        }
+    }
+
+    /// This color moved toward black or white (whichever `bg` allows) until it
+    /// reaches `need` contrast against `bg`. Returns the color unchanged when
+    /// it already does.
+    pub fn readable_on(self, bg: Self, need: f32) -> Self {
+        let black = Self::hex(0x000000);
+        let white = Self::hex(0xFFFFFF);
+        // Whichever extreme the background gives more room against: a
+        // mid-tone background can favor either, and the other one may fall
+        // short of the target.
+        let target = if black.contrast(bg) >= white.contrast(bg) {
+            black
+        } else {
+            white
+        };
+        let mut ink = self;
+        while ink.contrast(bg) < need {
+            let next = ink.mix(target, 0.12);
+            if next == ink {
+                break;
+            }
+            ink = next;
+        }
+        ink
+    }
+}
+
+impl From<Color> for Rgba8 {
+    /// iced stores sRGB channels as floats; the tokens keep them as bytes.
+    fn from(color: Color) -> Self {
+        let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Self {
+            r: channel(color.r),
+            g: channel(color.g),
+            b: channel(color.b),
+            a: channel(color.a),
+        }
     }
 }
 
@@ -576,6 +692,20 @@ impl Tokens {
             control: Control::DEFAULT,
         }
     }
+
+    /// The tokens of the theme called `name`: the two hand-tuned appearances,
+    /// or any CSS preset (see [`Theme::presets`]). `None` for an unknown name,
+    /// which is how a stored theme that no longer exists falls back.
+    pub fn preset(name: &str) -> Option<Self> {
+        match name {
+            "Light" => Some(Self::light()),
+            "Dark" => Some(Self::dark()),
+            _ => Theme::presets()
+                .into_iter()
+                .find(|theme| theme.name == name)
+                .map(|theme| theme.tokens()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -621,6 +751,45 @@ mod tests {
         assert_eq!(themes[32].name, "Academic");
         assert_eq!(themes[33].name, "Liber");
         assert_eq!(themes[34].name, "Ayu Dark (Prism)");
+    }
+
+    /// A CSS preset carries its own palette, but text must still be readable
+    /// on the page it draws: the mapping mixes tones instead of trusting the
+    /// file.
+    #[test]
+    fn every_preset_maps_to_legible_tokens() {
+        for theme in Theme::presets() {
+            let tokens = theme.tokens();
+            let c = tokens.colors;
+            for (label, fg) in [
+                ("text", c.text),
+                ("text_secondary", c.text_secondary),
+                ("text_tertiary", c.text_tertiary),
+                ("accent_text", c.accent_text),
+            ] {
+                let ratio = fg.contrast(c.bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{}: {label} is {ratio:.2}:1 on the page",
+                    tokens.name
+                );
+            }
+            let ratio = c.on_accent.contrast(c.accent_fill);
+            assert!(
+                ratio >= 4.5,
+                "{}: on_accent is {ratio:.2}:1 on accent_fill",
+                tokens.name
+            );
+        }
+    }
+
+    #[test]
+    fn presets_resolve_to_tokens_by_name() {
+        assert_eq!(Tokens::preset("Light").unwrap().name, "Light");
+        assert_eq!(Tokens::preset("Dark").unwrap().name, "Dark");
+        let dracula = Tokens::preset("Dracula").expect("Dracula is a CSS preset");
+        assert_eq!(dracula.name, "Dracula");
+        assert!(Tokens::preset("No Such Theme").is_none());
     }
 }
 
