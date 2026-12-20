@@ -3233,7 +3233,10 @@ fn check_item(ui: &mut Ui, tokens: &Tokens, checked: bool, label: &str, shortcut
         check_mark(
             ui.painter(),
             center,
-            Stroke::new(1.5_f32, style::color(tokens.colors.text)),
+            Stroke::new(
+                tokens.control.border_width,
+                style::color(tokens.colors.text),
+            ),
         );
     }
     response.clicked()
@@ -4172,9 +4175,8 @@ fn window_buttons(ui: &mut Ui, tokens: &Tokens, maximized: bool) {
     let colors = &tokens.colors;
     let width = tokens.layout.window_button_width;
     let height = ui.available_height();
-    // The marks carry the ink of the interface's own letters. A hairline is
-    // mostly antialiasing and reads as a scratch, not as a mark.
-    let ink = Stroke::new(control.glyph_weight, style::color(colors.text));
+    // The marks carry the ink of the interface's own letters.
+    let ink = Stroke::new(control.border_width, style::color(colors.text));
 
     // The row runs right to left, so the close button is allocated first.
     let (rect, close) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
@@ -4187,7 +4189,7 @@ fn window_buttons(ui: &mut Ui, tokens: &Tokens, maximized: bool) {
         ui.painter(),
         rect.center(),
         Stroke::new(
-            control.glyph_weight,
+            control.border_width,
             style::color(if over_close {
                 colors.on_accent
             } else {
