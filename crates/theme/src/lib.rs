@@ -855,20 +855,6 @@ mod token_tests {
         }
     }
 
-    fn saturation(color: Rgba8) -> f32 {
-        let (r, g, b) = (
-            color.r as f32 / 255.0,
-            color.g as f32 / 255.0,
-            color.b as f32 / 255.0,
-        );
-        let max = r.max(g).max(b);
-        if max == 0.0 {
-            0.0
-        } else {
-            (max - r.min(g).min(b)) / max
-        }
-    }
-
     #[test]
     fn text_meets_wcag_aa_on_every_surface() {
         for tokens in [Tokens::light(), Tokens::dark()] {
