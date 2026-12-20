@@ -671,10 +671,14 @@ mod tests {
             Some(PathBuf::from("C:/docs/b c.png"))
         );
         assert_eq!(resolve(None, "a.png"), None);
-        assert_eq!(
-            resolve(None, "C:/pictures/a.png"),
-            Some(PathBuf::from("C:/pictures/a.png"))
-        );
+        // What counts as absolute is the platform's call: a drive letter is
+        // absolute on Windows only, so the test asks its own platform.
+        let absolute = if cfg!(windows) {
+            "C:/pictures/a.png"
+        } else {
+            "/pictures/a.png"
+        };
+        assert_eq!(resolve(None, absolute), Some(PathBuf::from(absolute)));
         assert_eq!(resolve(Some(Path::new("C:/docs")), "https://x/a.png"), None);
     }
 
