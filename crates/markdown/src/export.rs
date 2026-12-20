@@ -59,11 +59,7 @@ pub fn to_html_themed(markdown: &str, title: &str, palette: &HtmlPalette) -> Str
 
 /// GFM extensions rendered by every export entry point.
 fn gfm_options() -> Options {
-    Options::ENABLE_TABLES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_GFM
+    crate::gfm_options() | Options::ENABLE_FOOTNOTES
 }
 
 fn push_body(out: &mut String, markdown: &str) {

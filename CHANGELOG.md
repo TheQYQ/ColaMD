@@ -14,6 +14,17 @@ and this project adheres to
   and the remaining `iced` dependency were removed, and the binary is
   `colamd` (`crates/app/src/bin/colamd/`).
 
+### Added
+
+- The markdown parser enables the GFM extensions (tables, strikethrough, task
+  lists, GFM autolinks); tables are kept in the block model as canonical
+  pipe-table markdown.
+
+### Fixed
+
+- Inline end tags (emphasis, links, strikethrough) no longer end the block that
+  contains them, which used to drop the rest of the paragraph.
+
 ## [0.2.0] - 2026-12-20
 
 The first release of the pure-Rust rewrite (the previous 0.1.x releases were the
