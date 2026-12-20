@@ -4144,8 +4144,7 @@ fn hint(ui: &mut Ui, tokens: &Tokens, text: &str) {
     });
 }
 
-/// A sidebar view switch: a quiet text label with a short accent underline
-/// while it is the selected view.
+/// A sidebar view switch on a subtle selected surface.
 fn sidebar_tab(ui: &mut Ui, label: &str, active: bool, tokens: &Tokens) -> Response {
     let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
     let family = if active {
@@ -4169,6 +4168,18 @@ fn sidebar_tab(ui: &mut Ui, label: &str, active: bool, tokens: &Tokens) -> Respo
         return response;
     }
     let painter = ui.painter();
+    if active || response.hovered() {
+        let strip_rect = rect.shrink2(egui::vec2(0.0, control.space_xs));
+        painter.rect_filled(
+            strip_rect,
+            Rounding::same(control.radius_small),
+            style::color(if active {
+                colors.surface_alt
+            } else {
+                colors.surface
+            }),
+        );
+    }
     let color = style::color(if active || response.hovered() {
         colors.text
     } else {
@@ -4182,17 +4193,6 @@ fn sidebar_tab(ui: &mut Ui, label: &str, active: bool, tokens: &Tokens) -> Respo
         galley.clone(),
         color,
     );
-    if active {
-        let indicator = Rect::from_center_size(
-            egui::pos2(rect.center().x, rect.bottom() - control.space_xs),
-            egui::vec2(galley.size().x + control.space_sm, control.focus_ring_width),
-        );
-        painter.rect_filled(
-            indicator,
-            Rounding::same(control.focus_ring_width / 2.0),
-            style::color(colors.accent),
-        );
-    }
     response
 }
 
@@ -4253,8 +4253,7 @@ fn row_surface(painter: &Painter, rect: Rect, active: bool, hovered: bool, token
     }
 }
 
-/// An open document tab, drawn as a plain label with its own close button:
-/// no box around it. Selection is carried by ink, weight and an underline.
+/// An open document tab on a quiet contained surface, with its own close button.
 fn document_tab(ui: &mut Ui, label: &str, selected: bool, dirty: bool, tokens: &Tokens) -> Chip {
     let (control, colors, typography, layout) = (
         &tokens.control,
@@ -4272,8 +4271,8 @@ fn document_tab(ui: &mut Ui, label: &str, selected: bool, dirty: bool, tokens: &
     } else {
         0.0
     };
-    let close_width = control.hit_min;
-    let left_pad = control.space_lg;
+    let close_width = 24.0;
+    let left_pad = control.space_md;
     let max_text = (layout.tab_max_width - left_pad - dot - close_width).max(control.space_lg);
     let text = row_text(
         ui,
@@ -4294,19 +4293,21 @@ fn document_tab(ui: &mut Ui, label: &str, selected: bool, dirty: bool, tokens: &
     }
 
     let painter = ui.painter();
-    if !selected && response.hovered() {
-        let hover = Rect::from_min_max(
-            egui::pos2(rect.left(), rect.top() + control.space_sm),
-            egui::pos2(rect.right(), rect.bottom() - control.space_sm),
-        );
-        painter.rect_filled(
-            hover,
-            Rounding::same(control.radius_small),
-            style::color(colors.surface_alt),
-        );
-    }
+    let tab_rect = rect.shrink2(egui::vec2(control.space_xs, control.space_xs));
+    let fill = if selected {
+        colors.bg
+    } else if response.hovered() {
+        colors.surface_alt
+    } else {
+        colors.surface
+    };
+    painter.rect_filled(
+        tab_rect,
+        Rounding::same(control.radius_small),
+        style::color(fill),
+    );
     let text_pos = egui::pos2(
-        rect.left() + left_pad,
+        tab_rect.left() + left_pad,
         rect.center().y - text.size().y / 2.0,
     );
     let elided = text.elided;
@@ -4322,22 +4323,9 @@ fn document_tab(ui: &mut Ui, label: &str, selected: bool, dirty: bool, tokens: &
             style::color(colors.accent),
         );
     }
-    if selected {
-        let width = text_width.max(control.space_xl);
-        let indicator = Rect::from_center_size(
-            egui::pos2(text_pos.x + width / 2.0, rect.bottom() - control.space_xs),
-            egui::vec2(width, control.focus_ring_width),
-        );
-        painter.rect_filled(
-            indicator,
-            Rounding::same(control.focus_ring_width / 2.0),
-            style::color(colors.accent),
-        );
-    }
-
     let close_rect = Rect::from_min_size(
-        egui::pos2(text_pos.x + text_width + dot, rect.top()),
-        egui::vec2(close_width, rect.height()),
+        egui::pos2(text_pos.x + text_width + dot, tab_rect.top()),
+        egui::vec2(close_width, tab_rect.height()),
     );
     let close_response = ui.interact(close_rect, response.id.with("close"), Sense::click());
     let close_response = close_response.on_hover_cursor(egui::CursorIcon::PointingHand);

@@ -198,9 +198,9 @@ pub fn style(tokens: &Tokens) -> Style {
     w.inactive.bg_stroke = Stroke::NONE;
     w.inactive.fg_stroke = Stroke::new(1.0_f32, color(c.text));
     w.inactive.rounding = control_rounding;
-    w.hovered.weak_bg_fill = color(c.border);
-    w.hovered.bg_fill = color(c.border);
-    w.hovered.bg_stroke = Stroke::NONE;
+    w.hovered.weak_bg_fill = color(c.surface_alt);
+    w.hovered.bg_fill = color(c.surface_alt);
+    w.hovered.bg_stroke = border();
     w.hovered.fg_stroke = Stroke::new(1.0_f32, color(c.text));
     w.hovered.rounding = control_rounding;
     w.active.weak_bg_fill = color(c.border_strong);
