@@ -203,6 +203,69 @@ fn document_spans(
     parsed
 }
 
+/// The openable link for a click at `char_index` in a widget's buffer.
+///
+/// `at` resolves one character boundary to the link covering it. A press on
+/// the right half of a label's last glyph makes egui report the boundary just
+/// past the label, where no link starts, so the character before it is tried
+/// too. Relative targets and schemes [`markdown::openable`] rejects are not
+/// followed, and do not fall back to a neighbouring link.
+fn link_to_open(
+    char_index: usize,
+    at: impl Fn(usize) -> Option<markdown::Link>,
+) -> Option<markdown::Link> {
+    at(char_index)
+        .or_else(|| char_index.checked_sub(1).and_then(at))
+        .filter(|link| markdown::openable(&link.target))
+}
+
+/// The link under `pointer`, if it lands on the drawn text of a `TextEdit`
+/// and inside an openable link label.
+fn link_under_pointer(
+    pointer: Pos2,
+    galley: &Galley,
+    galley_pos: Pos2,
+    at: impl Fn(usize) -> Option<markdown::Link>,
+) -> Option<markdown::Link> {
+    if !galley
+        .rect
+        .translate(galley_pos.to_vec2())
+        .contains(pointer)
+    {
+        return None;
+    }
+    let index = galley.cursor_from_pos(pointer - galley_pos).ccursor.index;
+    link_to_open(index, at)
+}
+
+/// Opens the link under a Ctrl/Cmd+click on a `TextEdit` output, on read-only
+/// pages too. Plain clicks are left to the widget's caret and selection.
+fn open_clicked_link(
+    ui: &Ui,
+    response: &egui::Response,
+    galley: &Galley,
+    galley_pos: Pos2,
+    at: impl Fn(usize) -> Option<markdown::Link>,
+) {
+    if response.clicked()
+        && ui.input(|input| input.modifiers.command)
+        && let Some(pointer) = ui.ctx().pointer_interact_pos()
+        && let Some(link) = link_under_pointer(pointer, galley, galley_pos, at)
+    {
+        ui.ctx().open_url(egui::OpenUrl::same_tab(link.target));
+    }
+}
+
+/// The link covering a character boundary of one displayed segment.
+///
+/// `global` is the segment's byte range in the whole `text`. Its widget uses
+/// character indices, so the boundary is converted to a byte offset within
+/// the segment and then shifted into the document.
+fn segment_link(text: &str, global: &Range<usize>, char_index: usize) -> Option<markdown::Link> {
+    let segment = text.get(global.clone())?;
+    markdown::link_at(text, global.start + byte_at(segment, char_index))
+}
+
 fn text_view(
     ui: &mut Ui,
     tab: &mut Tab,
@@ -370,6 +433,11 @@ fn text_view(
         .lock_focus(true)
         .layouter(&mut layouter)
         .show(ui);
+    // Ctrl/Cmd+click opens the link under the pointer, including on read-only
+    // pages. Clicks without the command modifier keep placing the caret.
+    open_clicked_link(ui, &view.response, &view.galley, view.galley_pos, |index| {
+        markdown::link_at_char(&tab.text, index)
+    });
     // Typewriter mode: the caret's line stays in the middle of the view. Only
     // when the caret moved, so the view can still be scrolled by hand.
     let seen = egui::Id::new(("typewriter", id));
@@ -722,6 +790,15 @@ fn segment_editor(
         .lock_focus(true)
         .layouter(&mut layouter)
         .show(ui);
+    // A segment widget counts characters in its own text: map the clicked
+    // character back into the document before resolving the link there.
+    open_clicked_link(
+        ui,
+        &output.response,
+        &output.galley,
+        output.galley_pos,
+        |index| segment_link(&tab.text, global, index),
+    );
 
     draw_pictures(
         ui,
@@ -1475,8 +1552,8 @@ mod tests {
 
     use super::table_grid;
     use super::{
-        char_index, edit_id, fitted, history_available, history_step, line_at, page_padding,
-        resolve, scroll_gutter, segments,
+        char_index, edit_id, fitted, history_available, history_step, line_at, link_to_open,
+        link_under_pointer, page_padding, resolve, scroll_gutter, segment_link, segments,
     };
     use crate::commands::table_model;
     use colamd_theme::Tokens;
@@ -1888,5 +1965,245 @@ mod tests {
         assert_eq!(text, before);
         assert!(!history_step(&ctx, id, &mut text, true));
         assert_eq!(text, before);
+    }
+
+    #[test]
+    fn click_maps_to_openable_link_text_only() {
+        let text = concat!(
+            "[inline](https://example.com) <https://auto.example> https://bare.example\n",
+            "[ref][r] [shortcut] [mail](mailto:hi@example.com)\n",
+            "[rel](./local.md) [anchor](#part) [js](javascript:alert(1))\n",
+            "![alt](https://img.example) `[code](https://code.example)` $[math](https://math.example)$\n",
+            "\n",
+            "[r]: https://ref.example\n",
+            "[shortcut]: https://shortcut.example\n",
+        );
+        let links = super::markdown::links(text);
+        let mut targets: Vec<&str> = links.iter().map(|link| link.target.as_str()).collect();
+        targets.sort_unstable();
+        assert_eq!(
+            targets,
+            [
+                "#part",
+                "./local.md",
+                "https://auto.example",
+                "https://bare.example",
+                "https://example.com",
+                "https://ref.example",
+                "https://shortcut.example",
+                "javascript:alert(1)",
+                "mailto:hi@example.com",
+            ]
+        );
+        let at = |index| super::markdown::link_at_char(text, index);
+        for link in &links {
+            let first = char_index(text, link.text.start);
+            let last = char_index(text, link.text.end) - 1;
+            let edge = char_index(text, link.text.end);
+            let openable =
+                link.target.starts_with("https://") || link.target.starts_with("mailto:");
+            for index in [first, last, edge] {
+                assert_eq!(
+                    link_to_open(index, at).map(|found| found.target),
+                    openable.then(|| link.target.clone()),
+                    "target {:?} at char {index}",
+                    link.target
+                );
+            }
+        }
+        // Only the reference's visible label opens it, not the `[r]` suffix.
+        let suffix = char_index(text, text.find("[ref][r]").unwrap() + "[ref]".len());
+        for index in [suffix, suffix + 1, suffix + 3] {
+            assert!(
+                link_to_open(index, at).is_none(),
+                "reference suffix {index}"
+            );
+        }
+        let len = text.chars().count();
+        for index in [0, len] {
+            assert!(link_to_open(index, at).is_none(), "char {index}");
+        }
+        for needle in [
+            "![alt]",
+            "https://img.example",
+            "[code]",
+            "https://code.example",
+            "[math]",
+            "https://math.example",
+            "[r]:",
+            "https://ref.example",
+            "[shortcut]:",
+            "https://shortcut.example",
+            "https://example.com)",
+        ] {
+            let index = char_index(text, text.find(needle).unwrap());
+            assert!(
+                link_to_open(index, at).is_none(),
+                "{needle:?} must not open at char {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn relative_link_does_not_fall_back_to_a_previous_openable_link() {
+        let link = |start: usize, end: usize, target: &str| super::markdown::Link {
+            source: start..end,
+            text: start..end,
+            target: target.to_owned(),
+        };
+        let open = link(0, 1, "https://a.example");
+        let relative = link(1, 2, "./b.md");
+        let at = |index| match index {
+            0 => Some(open.clone()),
+            1 => Some(relative.clone()),
+            _ => None,
+        };
+        assert_eq!(
+            link_to_open(0, at).map(|found| found.target),
+            Some("https://a.example".to_owned())
+        );
+        assert!(link_to_open(1, at).is_none());
+        // Boundary retry is one character only, and a relative link there must
+        // not let the openable link before it take over.
+        assert!(link_to_open(2, at).is_none());
+    }
+
+    #[test]
+    fn segment_click_maps_characters_back_to_document_bytes() {
+        let text = concat!(
+            "before [top](https://top.example)\n\n",
+            "| A | B |\n| - | - |\n| 1 | 2 |\n\n",
+            "中文 [段内](https://segment.example) tail\n",
+        );
+        let ranges = segments(text);
+        assert_eq!(ranges.len(), 2);
+        let links = super::markdown::links(text);
+        for (range, target) in [
+            (&ranges[0], "https://top.example"),
+            (&ranges[1], "https://segment.example"),
+        ] {
+            let link = links.iter().find(|link| link.target == target).unwrap();
+            let base = char_index(text, range.start);
+            let first = char_index(text, link.text.start) - base;
+            let last = char_index(text, link.text.end) - base - 1;
+            let edge = char_index(text, link.text.end) - base;
+            for index in [first, last, edge] {
+                assert_eq!(
+                    link_to_open(index, |i| segment_link(text, range, i)).map(|found| found.target),
+                    Some(target.to_owned()),
+                    "target {target:?} at local char {index}"
+                );
+            }
+            let local_len = text[range.clone()].chars().count();
+            assert!(link_to_open(0, |i| segment_link(text, range, i)).is_none());
+            assert!(link_to_open(local_len, |i| segment_link(text, range, i)).is_none());
+        }
+        // The second segment's local index must not resolve against the first
+        // segment, nor the other way around.
+        let second = &ranges[1];
+        let second_link = links
+            .iter()
+            .find(|link| link.target == "https://segment.example")
+            .unwrap();
+        let local = char_index(text, second_link.text.start) - char_index(text, second.start);
+        assert!(link_to_open(local, |i| segment_link(text, &ranges[0], i)).is_none());
+    }
+
+    #[test]
+    fn pointer_inside_a_link_label_opens_even_on_its_trailing_edge() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let text = "[链接 label](https://example.com) after";
+        let target = "https://example.com";
+        let galley = ctx.fonts(|fonts| {
+            fonts.layout_no_wrap(
+                text.to_owned(),
+                egui::FontId::proportional(16.0),
+                egui::Color32::BLACK,
+            )
+        });
+        let origin = egui::pos2(10.0, 20.0);
+        let at = |index| super::markdown::link_at_char(text, index);
+        let links = super::markdown::links(text);
+        let link = links.iter().find(|link| link.target == target).unwrap();
+        let first = char_index(text, link.text.start);
+        let edge = char_index(text, link.text.end);
+        let y = galley.pos_from_ccursor(CCursor::new(first)).center().y;
+        let glyph = |index: usize| {
+            let left = galley.pos_from_ccursor(CCursor::new(index)).left();
+            let right = galley.pos_from_ccursor(CCursor::new(index + 1)).left();
+            (left, right)
+        };
+        let click = |local_x: f32, local_y: f32| {
+            link_under_pointer(
+                egui::pos2(origin.x + local_x, origin.y + local_y),
+                &galley,
+                origin,
+                at,
+            )
+            .map(|found| found.target)
+        };
+
+        let middle = first + 4;
+        let (left, right) = glyph(middle);
+        assert_eq!(
+            click((left + right) / 2.0, y),
+            Some(target.to_owned()),
+            "a click inside the label opens the link"
+        );
+
+        let (left, right) = glyph(edge - 1);
+        let trailing_x = left + (right - left) * 0.75;
+        assert_eq!(
+            galley
+                .cursor_from_pos(egui::vec2(trailing_x, y))
+                .ccursor
+                .index,
+            edge,
+            "the trailing half of the last glyph maps past the label"
+        );
+        assert_eq!(
+            click(trailing_x, y),
+            Some(target.to_owned()),
+            "the label's trailing boundary still opens it"
+        );
+
+        let after = char_index(text, text.find("after").unwrap());
+        let (left, right) = glyph(after);
+        assert_eq!(click((left + right) / 2.0, y), None);
+        let destination = char_index(text, text.find("https://").unwrap() + 2);
+        let (left, right) = glyph(destination);
+        assert_eq!(click((left + right) / 2.0, y), None);
+
+        // A galley ending in the link: egui clamps clicks right of it or below
+        // it to the end of the text, where the boundary fallback would find the
+        // label unless the hit test first requires the pointer inside the galley.
+        let tight_text = "[链接 label](https://example.com)";
+        let tight = ctx.fonts(|fonts| {
+            fonts.layout_no_wrap(
+                tight_text.to_owned(),
+                egui::FontId::proportional(16.0),
+                egui::Color32::BLACK,
+            )
+        });
+        let tight_at = |index| super::markdown::link_at_char(tight_text, index);
+        let tight_y = tight.pos_from_ccursor(CCursor::new(2)).center().y;
+        let inside_x = (tight.pos_from_ccursor(CCursor::new(2)).left()
+            + tight.pos_from_ccursor(CCursor::new(3)).left())
+            / 2.0;
+        let tight_click = |local_x: f32, local_y: f32| {
+            link_under_pointer(
+                egui::pos2(origin.x + local_x, origin.y + local_y),
+                &tight,
+                origin,
+                tight_at,
+            )
+            .map(|found| found.target)
+        };
+        assert_eq!(tight_click(inside_x, tight_y), Some(target.to_owned()));
+        assert_eq!(tight_click(tight.rect.right() + 5.0, tight_y), None);
+        assert_eq!(tight_click(inside_x, tight.rect.bottom() + 5.0), None);
+        assert_eq!(tight_click(-5.0, tight_y), None);
     }
 }
