@@ -380,6 +380,8 @@ struct Shell {
     focus_mode: bool,
     /// Whether the view keeps the caret's line centered.
     typewriter: bool,
+    /// Whether the page refuses edits (selection and copying still work).
+    readonly: bool,
     /// Saved versions of files, on disk.
     history: VersionHistory,
     /// The active document's versions, newest first.
@@ -453,6 +455,7 @@ impl Shell {
             source: false,
             focus_mode: false,
             typewriter: false,
+            readonly: false,
             history: VersionHistory::new(&history_root()),
             versions: Vec::new(),
             versions_open: false,
@@ -518,6 +521,9 @@ impl Shell {
     /// Applies a Paragraph or Format command to the active editor's
     /// selection and leaves the caret on the command's result.
     fn apply_command(&mut self, ctx: &egui::Context, command: TextCommand) {
+        if self.readonly {
+            return;
+        }
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
@@ -787,6 +793,15 @@ impl Shell {
         self.tabs.push(Tab::new(self.next_id));
         self.next_id += 1;
         self.activate(self.tabs.len() - 1);
+    }
+
+    /// Starts another copy of the editor in its own window.
+    fn new_window(&mut self) {
+        let result = std::env::current_exe()
+            .and_then(|exe| std::process::Command::new(&exe).spawn().map(|_| exe));
+        if let Err(error) = result {
+            self.error = Some((PathBuf::from("colamd"), error.to_string()));
+        }
     }
 
     /// Closes a tab; one with unsaved changes asks first.
@@ -1170,6 +1185,7 @@ impl Shell {
             open,
             save,
             new,
+            new_tab,
             close,
             sidebar,
             fullscreen,
@@ -1196,6 +1212,7 @@ impl Shell {
                 input.consume_key(cmd, Key::O),
                 input.consume_key(cmd, Key::S),
                 input.consume_key(cmd, Key::N),
+                input.consume_key(cmd, Key::T),
                 input.consume_key(cmd, Key::W),
                 input.consume_key(cmd | Modifiers::SHIFT, Key::B),
                 input.consume_key(Modifiers::NONE, Key::F11),
@@ -1232,7 +1249,7 @@ impl Shell {
         if save {
             self.save();
         }
-        if new {
+        if new || new_tab {
             self.new_file();
         }
         if close && let Some(index) = self.active {
@@ -1321,7 +1338,9 @@ impl Shell {
         if !(backward || forward) {
             return;
         }
-        if segmented && let Some(changed) = editor::navigate_table(ctx, id, &mut tab.text, backward)
+        if segmented
+            && !self.readonly
+            && let Some(changed) = editor::navigate_table(ctx, id, &mut tab.text, backward)
         {
             if changed {
                 tab.edited();
@@ -1708,6 +1727,9 @@ impl Shell {
         if ui.add(menu_item(s.item_open_folder, "")).clicked() {
             self.pick_folder();
         }
+        if ui.add(menu_item(s.item_new_window, "")).clicked() {
+            self.new_window();
+        }
         ui.separator();
         if ui
             .add_enabled(active, menu_item(s.item_save, "Ctrl+S"))
@@ -1810,6 +1832,10 @@ impl Shell {
         // A gutter for the check marks, so a toggle and a plain entry keep
         // their labels in one column (egui's checkbox pushes toggles right).
         ui.spacing_mut().button_padding.x += tokens.control.space_lg;
+        if ui.add(menu_item(s.item_new_tab, "Ctrl+T")).clicked() {
+            self.new_file();
+        }
+        ui.separator();
         if ui.add(menu_item(s.item_zoom_in, "Ctrl+=")).clicked() {
             self.zoom(1.0);
         }
@@ -1847,6 +1873,10 @@ impl Shell {
         let typewriter = self.typewriter;
         if check_item(ui, &tokens, typewriter, s.item_typewriter_mode, "") {
             self.typewriter = !typewriter;
+        }
+        let readonly = self.readonly;
+        if check_item(ui, &tokens, readonly, s.item_readonly_mode, "") {
+            self.readonly = !readonly;
         }
         let statusbar = self.statusbar;
         if check_item(ui, &tokens, statusbar, s.item_status_bar, "") {
@@ -2433,6 +2463,7 @@ impl Shell {
                 source: self.source,
                 focus: self.focus_mode,
                 typewriter: self.typewriter,
+                readonly: self.readonly,
             };
             editor::show(
                 &mut sheet_ui,
@@ -2654,6 +2685,9 @@ impl Shell {
     /// Replaces the current match, or every match when `every` is set, and
     /// stays on the same index so the next match follows a single replace.
     fn replace_matches(&mut self, ctx: &egui::Context, every: bool) {
+        if self.readonly {
+            return;
+        }
         if let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) {
             let matches = editor::find::all(&tab.text, &self.find.query);
             let ranges: Vec<Range<usize>> = if every {

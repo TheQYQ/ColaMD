@@ -7,6 +7,7 @@
 use std::ops::Range;
 
 use colamd_theme::Tokens;
+use eframe::egui::TextBuffer;
 use eframe::egui::text::CCursor;
 use eframe::egui::text_selection::CCursorRange;
 use eframe::egui::widgets::text_edit::TextEditState;
@@ -276,6 +277,7 @@ pub fn show_table(
     width: f32,
     state: &mut GridState,
     pending: Option<&PendingSelection>,
+    readonly: bool,
 ) -> TableOutput {
     let mut output = TableOutput::default();
     let columns = block.column_count().max(1);
@@ -311,6 +313,7 @@ pub fn show_table(
                     state,
                     pending,
                     &mut output.edits,
+                    readonly,
                 );
                 output.handled |= handled;
                 if let Some(rect) = scroll {
@@ -360,6 +363,7 @@ fn show_cell(
     state: &mut GridState,
     pending: Option<&PendingSelection>,
     edits: &mut Vec<CellEdit>,
+    readonly: bool,
 ) -> (Rect, bool, Option<Rect>) {
     let widget_id = cell_id(id, state.epoch, location);
     let encoded = &source[cell.content.clone()];
@@ -407,7 +411,14 @@ fn show_cell(
         .inner_margin(Margin::symmetric(CELL_PAD_X, CELL_PAD_Y));
     let shown = frame.show(ui, |ui| {
         ui.set_width(inner_width);
-        let response = TextEdit::multiline(&mut raw)
+        // Read-only cells keep their selection and copying but drop edits.
+        let mut readonly_text = raw.as_str();
+        let text: &mut dyn TextBuffer = if readonly {
+            &mut readonly_text
+        } else {
+            &mut raw
+        };
+        let response = TextEdit::multiline(text)
             .id(widget_id)
             .font(font)
             .text_color(style::color(tokens.colors.text))
@@ -418,7 +429,7 @@ fn show_cell(
             .lock_focus(true)
             .horizontal_align(alignment)
             .show(ui);
-        if response.response.changed() {
+        if !readonly && response.response.changed() {
             edits.push(CellEdit {
                 range: cell.content.clone(),
                 encoded: escape_cell_input(&raw),

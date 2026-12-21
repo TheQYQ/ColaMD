@@ -22,6 +22,10 @@ and this project adheres to
 
 ### Added
 
+- Read-only mode: the page still allows selecting and copying text, but
+  refuses edits, formatting commands and find-and-replace.
+- New Tab (Ctrl+T) and New Window entries: a new tab in the current window, or
+  a second editor window with its own state.
 - Menus gained the remaining Typora-style entries: Save All, Reload from Disk,
   Open File Location, Delete Line, Jump to Top/Bottom, Task Status, inline math,
   superscript/subscript, and a Status Bar toggle in the View menu.

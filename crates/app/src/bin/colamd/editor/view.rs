@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use colamd_theme::Tokens;
+use eframe::egui::TextBuffer;
 use eframe::egui::style::ScrollStyle;
 use eframe::egui::text::{CCursor, LayoutJob};
 use eframe::egui::text_selection::CCursorRange;
@@ -58,6 +59,8 @@ pub struct Page {
     pub focus: bool,
     /// Keep the caret's line in the middle of the view.
     pub typewriter: bool,
+    /// Show the text but refuse edits; selection and copying still work.
+    pub readonly: bool,
 }
 
 /// Draws the document on the page column: at most `content_max_width` wide,
@@ -347,7 +350,14 @@ fn text_view(
         }
         ui.fonts(|fonts| fonts.layout_job(job))
     };
-    let text = &mut tab.text;
+    // A read-only page hands egui an immutable `&str` buffer: the widget stays
+    // clickable (so text can be selected and copied) but every edit is a no-op.
+    let mut readonly_text = tab.text.as_str();
+    let text: &mut dyn TextBuffer = if page.readonly {
+        &mut readonly_text
+    } else {
+        &mut tab.text
+    };
     let view = TextEdit::multiline(text)
         .id(id)
         .font(FontId::new(font_size, FontFamily::Proportional))
@@ -409,10 +419,11 @@ fn text_view(
                 .ccursor
                 .index,
         );
-        if let Some(span) = spans
-            .spans
-            .iter()
-            .find(|span| span.style.task.is_some() && span.range.contains(&at))
+        if !page.readonly
+            && let Some(span) = spans
+                .spans
+                .iter()
+                .find(|span| span.style.task.is_some() && span.range.contains(&at))
             && let Some(checked) = tab
                 .text
                 .get(span.range.end - 3..span.range.end)
@@ -433,7 +444,7 @@ fn text_view(
             .translate(view.galley_pos.to_vec2());
         ui.scroll_to_rect(rect, Some(Align::Center));
     }
-    if view.response.changed() {
+    if !page.readonly && view.response.changed() {
         tab.edited();
         // Publish the new revision for the task-box click later in this frame.
         document_spans(ui.ctx(), id, tab, source);
@@ -535,6 +546,7 @@ fn segmented_view(
                 width,
                 &mut grid,
                 pending.as_ref(),
+                page.readonly,
             );
             for edit in output.edits {
                 replacements.push((edit.range, edit.encoded));
@@ -687,7 +699,14 @@ fn segment_editor(
     let mut layouter = |ui: &Ui, text: &str, width: f32| {
         ui.fonts(|fonts| fonts.layout_job(build(ui, text, width)))
     };
-    let output = TextEdit::multiline(&mut local)
+    // Same read-only buffer as the plain page: selectable but uneditable.
+    let mut readonly_text = local.as_str();
+    let text: &mut dyn TextBuffer = if page.readonly {
+        &mut readonly_text
+    } else {
+        &mut local
+    };
+    let output = TextEdit::multiline(text)
         .id(widget_id)
         .font(FontId::new(font_size, FontFamily::Proportional))
         .desired_width(f32::INFINITY)
@@ -716,7 +735,7 @@ fn segment_editor(
         tokens,
         font_size,
     );
-    if output.response.changed() {
+    if !page.readonly && output.response.changed() {
         replacements.push((global.clone(), local));
     }
     if output.response.has_focus() {

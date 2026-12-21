@@ -40,6 +40,8 @@ pub struct Strings {
 
     // ── File menu ─────────────────────────────────────────────────────
     pub item_new_file: &'static str,
+    pub item_new_tab: &'static str,
+    pub item_new_window: &'static str,
     pub item_open: &'static str,
     pub item_open_folder: &'static str,
     pub item_save: &'static str,
@@ -122,6 +124,7 @@ pub struct Strings {
     pub item_source_mode: &'static str,
     pub item_focus_mode: &'static str,
     pub item_typewriter_mode: &'static str,
+    pub item_readonly_mode: &'static str,
     pub item_status_bar: &'static str,
     /// View menu entry and palette title of the command palette.
     pub command_palette: &'static str,
@@ -308,6 +311,8 @@ pub static EN: Strings = Strings {
     menu_help: "Help",
 
     item_new_file: "New File",
+    item_new_tab: "New Tab",
+    item_new_window: "New Window",
     item_open: "Open...",
     item_open_folder: "Open Folder...",
     item_save: "Save",
@@ -381,6 +386,7 @@ pub static EN: Strings = Strings {
     item_source_mode: "Source Mode",
     item_focus_mode: "Focus Mode",
     item_typewriter_mode: "Typewriter Mode",
+    item_readonly_mode: "Read-only Mode",
     item_status_bar: "Status Bar",
     command_palette: "Command Palette",
     palette_hint: "Type a command…",
@@ -467,6 +473,8 @@ pub static ZH: Strings = Strings {
     menu_help: "帮助",
 
     item_new_file: "新建文件",
+    item_new_tab: "新建标签页",
+    item_new_window: "新建窗口",
     item_open: "打开…",
     item_open_folder: "打开文件夹…",
     item_save: "保存",
@@ -540,6 +548,7 @@ pub static ZH: Strings = Strings {
     item_source_mode: "源码模式",
     item_focus_mode: "专注模式",
     item_typewriter_mode: "打字机模式",
+    item_readonly_mode: "只读模式",
     item_status_bar: "状态栏",
     command_palette: "命令面板",
     palette_hint: "输入命令…",
