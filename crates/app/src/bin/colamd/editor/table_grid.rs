@@ -45,6 +45,20 @@ pub struct GridState {
     /// Document char range of the focused widget's content; only widgets drawn
     /// this frame may hold focus, so requests route through this range.
     pub active_range: Option<Range<usize>>,
+    /// What the active widget's own undo history was last drawn against.
+    pub(super) history: Option<HistoryAnchor>,
+}
+
+/// The widget text and document span an undo history belongs to.
+///
+/// Segmented widgets are rebuilt from the one document every frame, so a
+/// history state may only be applied while the widget still names the same
+/// text at the same span.
+#[derive(Clone, Debug)]
+pub(super) struct HistoryAnchor {
+    pub widget: Id,
+    pub range: Range<usize>,
+    pub text: String,
 }
 
 /// One cell's new source content and its original document byte range.
@@ -88,6 +102,7 @@ pub fn invalidate(ctx: &egui::Context, id: Id, selection: Option<Range<usize>>) 
     state.active_cell = None;
     state.active_segment = None;
     state.active_range = None;
+    state.history = None;
     if let Some(range) = selection {
         state.selection = Some(range.clone());
         state.pending = Some(PendingSelection { range, focus: true });
@@ -429,16 +444,28 @@ fn show_cell(
             .lock_focus(true)
             .horizontal_align(alignment)
             .show(ui);
-        if !readonly && response.response.changed() {
+        let edited_text =
+            (!readonly && response.response.changed()).then(|| escape_cell_input(&raw));
+        if let Some(edited) = &edited_text {
             edits.push(CellEdit {
                 range: cell.content.clone(),
-                encoded: escape_cell_input(&raw),
+                encoded: edited.clone(),
             });
         }
         if response.response.has_focus() {
             state.active_cell = Some(location);
             state.active_segment = None;
-            state.active_range = Some(base_char..base_char + encoded.chars().count());
+            let next_text = match &edited_text {
+                Some(edited) => decode(edited).0,
+                None => raw.clone(),
+            };
+            let source_text = match &edited_text {
+                Some(edited) => edited.as_str(),
+                None => encoded,
+            };
+            let (range, anchor) = cell_anchor(widget_id, base_char, source_text, &next_text);
+            state.active_range = Some(range);
+            state.history = Some(anchor);
             if let Some(range) = response
                 .cursor_range
                 .map(|cursor| cursor.as_sorted_char_range())
@@ -454,6 +481,84 @@ fn show_cell(
         response.response.rect
     });
     (shown.inner, handled, scroll)
+}
+
+/// Binds the cell widget's undo history to the source characters it was drawn
+/// from and the decoded text shown in it. The range is measured in the
+/// escaped source form, so edits that add or remove escapes (`\|`, `<br>`)
+/// still match the next frame's [cell_history] range only when the cell's
+/// source span really is the one the history belongs to.
+fn cell_anchor(
+    widget: Id,
+    base_char: usize,
+    encoded: &str,
+    raw: &str,
+) -> (Range<usize>, HistoryAnchor) {
+    let range = base_char..base_char + encoded.chars().count();
+    (
+        range.clone(),
+        HistoryAnchor {
+            widget,
+            range,
+            text: raw.to_owned(),
+        },
+    )
+}
+
+/// The active cell's widget id, decoded text, and whole-document char range.
+pub(super) fn cell_history(
+    id: Id,
+    epoch: u64,
+    text: &str,
+    location: CellLocation,
+) -> Option<(Id, String, Range<usize>)> {
+    let blocks = tables(text);
+    let block = blocks.get(location.table)?;
+    let cell = block.row(location.row)?.cells.get(location.col)?;
+    let encoded = text.get(cell.content.clone())?;
+    let (raw, _) = decode(encoded);
+    let start = char_index(text, cell.content.start);
+    let end = char_index(text, cell.content.end);
+    Some((cell_id(id, epoch, location), raw, start..end))
+}
+
+/// Writes a cell's decoded text back to the document and maps the undoer's
+/// local char range to selected source characters.
+pub(super) fn restore_cell(
+    id: Id,
+    epoch: u64,
+    text: &mut String,
+    location: CellLocation,
+    raw: &str,
+    local: Range<usize>,
+) -> Option<(Id, Range<usize>, HistoryAnchor)> {
+    let blocks = tables(text);
+    let block = blocks.get(location.table)?;
+    let content = block
+        .row(location.row)?
+        .cells
+        .get(location.col)?
+        .content
+        .clone();
+    let base_char = char_index(text, content.start);
+    let encoded = escape_cell_input(raw);
+    let (next_text, map) = decode(&encoded);
+    let start = map.source_for_local(local.start);
+    let end = map.source_for_local(local.end);
+    text.get(content.clone())?;
+    text.replace_range(content, &encoded);
+    let widget = cell_id(id, epoch, location);
+    let end_char = base_char + encoded.chars().count();
+    let selection = base_char + start.min(end)..base_char + start.max(end);
+    Some((
+        widget,
+        selection,
+        HistoryAnchor {
+            widget,
+            range: base_char..end_char,
+            text: next_text,
+        },
+    ))
 }
 
 fn placeholder(ui: &mut Ui, tokens: &Tokens, width: f32, font_size: f32, header: bool) -> Rect {
@@ -585,5 +690,46 @@ mod tests {
         assert!(raw.is_empty());
         assert_eq!(map.source_for_local(0), 0);
         assert_eq!(map.local_for_source(0), 0);
+    }
+
+    #[test]
+    fn cell_history_round_trips_escaped_content() {
+        use super::{cell_history, restore_cell};
+        use crate::commands::table_model::{CellLocation, tables};
+        use eframe::egui::Id;
+
+        let id = Id::new("cell-history");
+        let location = CellLocation {
+            table: 0,
+            row: 2,
+            col: 0,
+        };
+        let mut text = "| H |\n| - |\n| a \\| b<br>c | z |\n".to_owned();
+        let before = text.clone();
+        let (widget, raw, range) = cell_history(id, 3, &text, location).unwrap();
+        assert_eq!(raw, "a | b\nc");
+        let (restored_widget, selection, anchor) =
+            restore_cell(id, 3, &mut text, location, "x|y\nz", 1..1).unwrap();
+        assert_eq!(restored_widget, widget);
+        assert_eq!(text, before.replacen("a \\| b<br>c", "x\\|y<br>z", 1));
+        assert_eq!(selection, range.start + 1..range.start + 1);
+        assert_eq!(anchor.text, "x|y\nz");
+        assert_eq!(anchor.widget, widget);
+        let (_, after_raw, after_range) = cell_history(id, 3, &text, location).unwrap();
+        assert_eq!(after_raw, "x|y\nz");
+        assert_eq!(
+            after_range,
+            range.start..range.start + "x\\|y<br>z".chars().count()
+        );
+        // The live frame binds the widget to the escaped source width, not
+        // the shorter decoded text, or history would vanish after an edit
+        // that introduced `\|` or `<br>`.
+        let (anchor_range, live) = super::cell_anchor(widget, range.start, "x\\|y<br>z", "x|y\nz");
+        assert_eq!(anchor_range, after_range);
+        assert_eq!(live.range, after_range);
+        assert_eq!(live.text, after_raw);
+        // Columns after the edited cell stay untouched.
+        assert!(text.ends_with("| z |\n"));
+        assert_eq!(tables(&text).len(), 1);
     }
 }

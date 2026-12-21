@@ -739,13 +739,20 @@ fn segment_editor(
         tokens,
         font_size,
     );
-    if !page.readonly && output.response.changed() {
-        replacements.push((global.clone(), local));
+    let edited = !page.readonly && output.response.changed();
+    if edited {
+        replacements.push((global.clone(), local.clone()));
     }
     if output.response.has_focus() {
         grid.active_segment = Some(index);
         grid.active_cell = None;
-        grid.active_range = Some(global_start..global_start + original.chars().count());
+        let end_char = global_start + local.chars().count();
+        grid.active_range = Some(global_start..end_char);
+        grid.history = Some(table_grid::HistoryAnchor {
+            widget: widget_id,
+            range: global_start..end_char,
+            text: local.clone(),
+        });
         if let Some(range) = output
             .cursor_range
             .map(|cursor| cursor.as_sorted_char_range())
@@ -880,6 +887,151 @@ pub fn feed_undo(ctx: &egui::Context, id: egui::Id, text: &str) {
     undoer.feed_state(ctx.input(|input| input.time), &(range, text.to_owned()));
     state.set_undoer(undoer);
     state.store(ctx, id);
+}
+
+/// The widget whose undo history stands for the page right now.
+struct HistoryEdit {
+    widget: egui::Id,
+    text: String,
+    scope: HistoryScope,
+}
+
+enum HistoryScope {
+    Page,
+    Segment { global: Range<usize> },
+    Cell { location: table_model::CellLocation },
+}
+
+/// Binds the focused segmented widget to the document text it was drawn from.
+/// Any mismatch (stale layout, an external edit, structural changes) means
+/// its local history cannot be mapped back safely.
+fn history_edit(ctx: &egui::Context, id: egui::Id, text: &str) -> Option<HistoryEdit> {
+    let grid = table_grid::load_state(ctx, id);
+    if !grid.segmented {
+        return Some(HistoryEdit {
+            widget: id,
+            text: text.to_owned(),
+            scope: HistoryScope::Page,
+        });
+    }
+    let anchor = grid.history.clone()?;
+    let (widget, local, range, scope) = if let Some(location) = grid.active_cell {
+        let (widget, raw, range) = table_grid::cell_history(id, grid.epoch, text, location)?;
+        (widget, raw, range, HistoryScope::Cell { location })
+    } else {
+        let index = grid.active_segment?;
+        let global = segments(text).get(index)?.clone();
+        let local = text.get(global.clone())?.to_owned();
+        let range = char_index(text, global.start)..char_index(text, global.end);
+        (
+            table_grid::segment_id(id, grid.epoch, index),
+            local,
+            range,
+            HistoryScope::Segment { global },
+        )
+    };
+    if anchor.widget != widget || anchor.range != range || anchor.text != local {
+        return None;
+    }
+    Some(HistoryEdit {
+        widget,
+        text: local,
+        scope,
+    })
+}
+
+fn history_current(state: &TextEditState, text: &str) -> (CCursorRange, String) {
+    let range = state
+        .cursor
+        .char_range()
+        .unwrap_or_else(|| CCursorRange::one(CCursor::new(0)));
+    (range, text.to_owned())
+}
+
+fn clamp_cursor(range: &CCursorRange, text: &str) -> CCursorRange {
+    let max = text.chars().count();
+    CCursorRange {
+        primary: CCursor::new(range.primary.index.min(max)),
+        secondary: CCursor::new(range.secondary.index.min(max)),
+    }
+}
+
+/// Whether the page's undo and redo histories are non-empty right now.
+pub fn history_available(ctx: &egui::Context, id: egui::Id, text: &str) -> (bool, bool) {
+    let Some(edit) = history_edit(ctx, id, text) else {
+        return (false, false);
+    };
+    let state = TextEditState::load(ctx, edit.widget).unwrap_or_default();
+    let current = history_current(&state, &edit.text);
+    let undoer = state.undoer();
+    (undoer.has_undo(&current), undoer.has_redo(&current))
+}
+
+/// Steps the page's focused widget through its own undo or redo history and
+/// writes the restored text back into `text`. Returns whether text changed.
+pub fn history_step(ctx: &egui::Context, id: egui::Id, text: &mut String, redo: bool) -> bool {
+    let Some(edit) = history_edit(ctx, id, text) else {
+        return false;
+    };
+    let mut state = TextEditState::load(ctx, edit.widget).unwrap_or_default();
+    let current = history_current(&state, &edit.text);
+    let mut undoer = state.undoer();
+    let next = if redo {
+        undoer.redo(&current)
+    } else {
+        undoer.undo(&current)
+    };
+    let Some((recorded, restored)) = next.cloned() else {
+        return false;
+    };
+    let cursor = clamp_cursor(&recorded, &restored);
+    match edit.scope {
+        HistoryScope::Page => {
+            *text = restored;
+            state.cursor.set_char_range(Some(cursor));
+            state.set_undoer(undoer);
+            state.store(ctx, edit.widget);
+        }
+        HistoryScope::Segment { global } => {
+            if text.get(global.clone()).is_none() {
+                return false;
+            }
+            let start = char_index(text, global.start);
+            text.replace_range(global, &restored);
+            let mut grid = table_grid::load_state(ctx, id);
+            let end = start + restored.chars().count();
+            grid.selection = Some(
+                start + cursor.primary.index.min(cursor.secondary.index)
+                    ..start + cursor.primary.index.max(cursor.secondary.index),
+            );
+            grid.history = Some(table_grid::HistoryAnchor {
+                widget: edit.widget,
+                range: start..end,
+                text: restored,
+            });
+            state.cursor.set_char_range(Some(cursor));
+            state.set_undoer(undoer);
+            state.store(ctx, edit.widget);
+            table_grid::store_state(ctx, id, grid);
+        }
+        HistoryScope::Cell { location } => {
+            let mut grid = table_grid::load_state(ctx, id);
+            let local = cursor.primary.index.min(cursor.secondary.index)
+                ..cursor.primary.index.max(cursor.secondary.index);
+            let Some((widget, selection, anchor)) =
+                table_grid::restore_cell(id, grid.epoch, text, location, &restored, local)
+            else {
+                return false;
+            };
+            grid.selection = Some(selection);
+            grid.history = Some(anchor);
+            state.cursor.set_char_range(Some(cursor));
+            state.set_undoer(undoer);
+            state.store(ctx, widget);
+            table_grid::store_state(ctx, id, grid);
+        }
+    }
+    true
 }
 
 /// The byte offset of a char index, or the text's length past its end.
@@ -1265,7 +1417,17 @@ fn row_baseline(galley: &Galley, at: Rect, font_size: f32) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{fitted, line_at, page_padding, resolve, scroll_gutter};
+    use eframe::egui;
+    use eframe::egui::text::CCursor;
+    use eframe::egui::text_selection::CCursorRange;
+    use eframe::egui::widgets::text_edit::TextEditState;
+
+    use super::table_grid;
+    use super::{
+        char_index, edit_id, fitted, history_available, history_step, line_at, page_padding,
+        resolve, scroll_gutter, segments,
+    };
+    use crate::commands::table_model;
     use colamd_theme::Tokens;
     use eframe::egui::Vec2;
     use eframe::egui::style::ScrollStyle;
@@ -1377,5 +1539,211 @@ mod tests {
             Vec2::new(240.0, 480.0)
         );
         assert_eq!(fitted(Vec2::ZERO, max), Vec2::ZERO);
+    }
+
+    #[test]
+    fn undo_history_steps_both_ways_and_clears_redo_on_edit() {
+        use eframe::egui::util::undoer::Undoer;
+
+        let mut undoer: Undoer<(CCursorRange, String)> = Undoer::default();
+        let at =
+            |index: usize, text: &str| (CCursorRange::one(CCursor::new(index)), text.to_owned());
+        let a = at(1, "ab");
+        let b = at(2, "abc");
+        undoer.add_undo(&a);
+        undoer.add_undo(&b);
+        assert!(undoer.has_undo(&b));
+        assert!(!undoer.has_redo(&b));
+        let back = undoer.undo(&b).cloned().unwrap();
+        assert_eq!(back, a);
+        assert!(undoer.has_redo(&back));
+        let forward = undoer.redo(&back).cloned().unwrap();
+        assert_eq!(forward, b);
+        let back = undoer.undo(&b).cloned().unwrap();
+        assert_eq!(back, a);
+        // An edit after undo starts a new branch and drops the redo states.
+        let c = at(3, "abcd");
+        undoer.feed_state(1.0, &c);
+        assert!(!undoer.has_redo(&c));
+        undoer.feed_state(2.5, &c);
+        assert_eq!(undoer.undo(&c).cloned().unwrap(), a);
+    }
+
+    #[test]
+    fn page_history_restores_text_and_cursor() {
+        let ctx = egui::Context::default();
+        let id = edit_id(1);
+        let mut text = "hello world".to_owned();
+        let mut state = TextEditState::default();
+        let mut undoer = state.undoer();
+        undoer.add_undo(&(CCursorRange::one(CCursor::new(0)), String::new()));
+        undoer.add_undo(&(CCursorRange::one(CCursor::new(5)), "hello".to_owned()));
+        undoer.add_undo(&(CCursorRange::one(CCursor::new(11)), text.clone()));
+        state.set_undoer(undoer);
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(11))));
+        state.store(&ctx, id);
+
+        assert_eq!(history_available(&ctx, id, &text), (true, false));
+        assert!(history_step(&ctx, id, &mut text, false));
+        assert_eq!(text, "hello");
+        let state = TextEditState::load(&ctx, id).unwrap();
+        assert_eq!(state.cursor.char_range().unwrap().primary.index, 5);
+        assert_eq!(history_available(&ctx, id, &text), (true, true));
+
+        assert!(history_step(&ctx, id, &mut text, false));
+        assert_eq!(text, "");
+        assert_eq!(history_available(&ctx, id, &text), (false, true));
+        assert!(!history_step(&ctx, id, &mut text, false));
+
+        assert!(history_step(&ctx, id, &mut text, true));
+        assert_eq!(text, "hello");
+        assert!(history_step(&ctx, id, &mut text, true));
+        assert_eq!(text, "hello world");
+        assert_eq!(history_available(&ctx, id, &text), (true, false));
+    }
+
+    #[test]
+    fn cell_history_writes_only_the_cell_content() {
+        let ctx = egui::Context::default();
+        let id = edit_id(2);
+        let mut text = "intro\n\n| A | B |\n| - | - |\n| ab | cd |\n\noutro".to_owned();
+        let before = text.clone();
+        let blocks = table_model::tables(&text);
+        let table = &blocks[0];
+        let location = table_model::CellLocation {
+            table: 0,
+            row: 2,
+            col: 0,
+        };
+        let content = table.row(2).unwrap().cells[0].content.clone();
+        let base = char_index(&text, content.start);
+        let widget = table_grid::cell_id(id, 7, location);
+        let mut grid = table_grid::load_state(&ctx, id);
+        grid.segmented = true;
+        grid.epoch = 7;
+        grid.active_cell = Some(location);
+        grid.history = Some(table_grid::HistoryAnchor {
+            widget,
+            range: base..base + 2,
+            text: "ab".to_owned(),
+        });
+        table_grid::store_state(&ctx, id, grid);
+
+        let mut state = TextEditState::default();
+        let mut undoer = state.undoer();
+        undoer.add_undo(&(CCursorRange::one(CCursor::new(1)), "a".to_owned()));
+        undoer.add_undo(&(CCursorRange::one(CCursor::new(2)), "ab".to_owned()));
+        state.set_undoer(undoer);
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(2))));
+        state.store(&ctx, widget);
+
+        assert_eq!(history_available(&ctx, id, &text), (true, false));
+        assert!(history_step(&ctx, id, &mut text, false));
+        assert_eq!(text, before.replacen("| ab | cd |", "| a | cd |", 1));
+        assert_eq!(history_available(&ctx, id, &text), (false, true));
+        let state = TextEditState::load(&ctx, widget).unwrap();
+        assert_eq!(state.cursor.char_range().unwrap().primary.index, 1);
+
+        assert!(history_step(&ctx, id, &mut text, true));
+        assert_eq!(text, before);
+    }
+
+    #[test]
+    fn segment_history_maps_local_cursor_back_to_the_document() {
+        let ctx = egui::Context::default();
+        let id = edit_id(3);
+        let text0 = "alpha\n\n| A |\n| - |\n| x |\n\nbeta gamma\n";
+        let mut text = text0.to_owned();
+        let ranges = segments(&text);
+        assert_eq!(ranges.len(), 2);
+        let index = 1;
+        let global = ranges[index].clone();
+        let local = text[global.clone()].to_owned();
+        let start = char_index(&text, global.start);
+        let widget = table_grid::segment_id(id, 4, index);
+        let grid = table_grid::GridState {
+            segmented: true,
+            epoch: 4,
+            active_segment: Some(index),
+            history: Some(table_grid::HistoryAnchor {
+                widget,
+                range: start..start + local.chars().count(),
+                text: local.clone(),
+            }),
+            ..Default::default()
+        };
+        table_grid::store_state(&ctx, id, grid);
+
+        let mut state = TextEditState::default();
+        let mut undoer = state.undoer();
+        undoer.add_undo(&(
+            CCursorRange::one(CCursor::new(1)),
+            "beta gamma\n".to_owned(),
+        ));
+        undoer.add_undo(&(
+            CCursorRange::one(CCursor::new(local.chars().count())),
+            local.clone(),
+        ));
+        state.set_undoer(undoer);
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(local.chars().count()))));
+        state.store(&ctx, widget);
+
+        assert_eq!(history_available(&ctx, id, &text), (true, false));
+        assert!(history_step(&ctx, id, &mut text, false));
+        assert_eq!(text, format!("{}beta gamma\n", &text0[..global.start]));
+        assert_eq!(super::selection(&ctx, id), start + 1..start + 1);
+        // Two states only: this undo reached the oldest one.
+        assert_eq!(history_available(&ctx, id, &text), (false, true));
+        assert!(history_step(&ctx, id, &mut text, true));
+        assert_eq!(text, text0);
+    }
+
+    #[test]
+    fn stale_cell_history_is_refused_without_touching_text() {
+        let ctx = egui::Context::default();
+        let id = edit_id(4);
+        let mut text = "| A |\n| - |\n| new |\n| ab |\n".to_owned();
+        let location = table_model::CellLocation {
+            table: 0,
+            row: 2,
+            col: 0,
+        };
+        let widget = table_grid::cell_id(id, 1, location);
+        let grid = table_grid::GridState {
+            segmented: true,
+            epoch: 1,
+            active_cell: Some(location),
+            history: Some(table_grid::HistoryAnchor {
+                widget,
+                range: 14..16,
+                text: "ab".to_owned(),
+            }),
+            ..Default::default()
+        };
+        table_grid::store_state(&ctx, id, grid);
+        let mut state = TextEditState::default();
+        let mut undoer = state.undoer();
+        undoer.add_undo(&(CCursorRange::one(CCursor::new(1)), "a".to_owned()));
+        undoer.add_undo(&(CCursorRange::one(CCursor::new(2)), "ab".to_owned()));
+        state.set_undoer(undoer);
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(2))));
+        state.store(&ctx, widget);
+
+        // A row was inserted without the editor being told: the anchor's span
+        // and text no longer match, so the old local history must not apply.
+        let before = text.clone();
+        assert_eq!(history_available(&ctx, id, &text), (false, false));
+        assert!(!history_step(&ctx, id, &mut text, false));
+        assert_eq!(text, before);
+        assert!(!history_step(&ctx, id, &mut text, true));
+        assert_eq!(text, before);
     }
 }

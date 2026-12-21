@@ -168,6 +168,8 @@ enum Decision {
 /// One entry of the command palette; the menus offer the same actions.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Command {
+    Undo,
+    Redo,
     New,
     Open,
     OpenFolder,
@@ -202,7 +204,9 @@ enum Command {
 
 impl Command {
     /// Every command, in palette order.
-    const ALL: [Command; 30] = [
+    const ALL: [Command; 32] = [
+        Command::Undo,
+        Command::Redo,
         Command::New,
         Command::Open,
         Command::OpenFolder,
@@ -239,6 +243,8 @@ impl Command {
     fn label(self, lang: Lang) -> &'static str {
         let s = strings(lang);
         match self {
+            Command::Undo => s.item_undo,
+            Command::Redo => s.item_redo,
             Command::New => s.item_new_file,
             Command::Open => s.item_open,
             Command::OpenFolder => s.item_open_folder,
@@ -1885,6 +1891,25 @@ impl Shell {
     fn edit_menu(&mut self, ui: &mut Ui) {
         let s = strings(self.lang);
         let active = self.active.is_some();
+        let (undo, redo) = match self.active_tab() {
+            Some(tab) if !self.readonly => {
+                editor::history_available(ui.ctx(), editor::edit_id(tab.id), &tab.text)
+            }
+            _ => (false, false),
+        };
+        if ui
+            .add_enabled(undo, menu_item(s.item_undo, "Ctrl+Z"))
+            .clicked()
+        {
+            self.history(ui.ctx(), false);
+        }
+        if ui
+            .add_enabled(redo, menu_item(s.item_redo, "Ctrl+Y"))
+            .clicked()
+        {
+            self.history(ui.ctx(), true);
+        }
+        menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_copy, "Ctrl+C"))
             .clicked()
@@ -1957,6 +1982,24 @@ impl Shell {
         {
             self.open_search();
         }
+    }
+
+    /// Undoes or redoes one step in the focused editor widget.
+    fn history(&mut self, ctx: &egui::Context, redo: bool) {
+        if self.readonly {
+            return;
+        }
+        let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) else {
+            return;
+        };
+        let id = editor::edit_id(tab.id);
+        if !editor::history_step(ctx, id, &mut tab.text, redo) {
+            return;
+        }
+        tab.edited();
+        let selection = editor::selection(ctx, id);
+        self.jump = Some(editor::Jump::Range(byte_range(&tab.text, selection)));
+        self.focus = true;
     }
 
     fn paragraph_menu(&mut self, ui: &mut Ui) {
@@ -2726,6 +2769,7 @@ impl Shell {
                 return;
             }
             tab.edited();
+            editor::text_replaced(ctx, editor::edit_id(tab.id), None);
             editor::feed_undo(ctx, editor::edit_id(tab.id), &tab.text);
         }
         if every {
@@ -3681,6 +3725,8 @@ impl Shell {
     /// Runs a palette command; the menus offer the same actions.
     fn run_command(&mut self, command: Command, ctx: &egui::Context) {
         match command {
+            Command::Undo => self.history(ctx, false),
+            Command::Redo => self.history(ctx, true),
             Command::New => self.new_file(),
             Command::Open => self.pick_file(),
             Command::OpenFolder => self.pick_folder(),
