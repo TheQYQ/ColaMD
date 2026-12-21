@@ -395,13 +395,14 @@ fn text_view(
     let layouter_spans = spans.clone();
     let mut layouter = move |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
         let fallback;
-        let spans = if text == &*layouter_spans.text {
-            layouter_spans.spans.as_slice()
-        } else {
+        let edited = text != &*layouter_spans.text;
+        let spans = if edited {
             // TextEdit applies input before reporting `changed`; only that
             // one input frame needs parsing against the new buffer.
             fallback = parse_spans(text, source);
             fallback.as_slice()
+        } else {
+            layouter_spans.spans.as_slice()
         };
         let mut job: LayoutJob =
             layout::job_revealing(text, spans, tokens, font_size, width, &reveal);
@@ -409,7 +410,11 @@ fn text_view(
             measure(ui, piece, format)
         });
         layout::align_markers(&mut job, spans, &|piece, format| measure(ui, piece, format));
-        layout::image_rows(&mut job, &rows);
+        // Reserved image rows refer to byte offsets of the text they were
+        // measured from, so they cannot be placed over a just-edited buffer.
+        if !edited {
+            layout::image_rows(&mut job, &rows);
+        }
         if focus {
             layout::dim_outside(&mut job, &reveal, tokens);
         }
@@ -738,12 +743,17 @@ fn segment_editor(
     let focus = page.focus;
     let mut picture_rows = pictures.rows.clone();
     picture_rows.extend(formulas.rows.iter().cloned());
-    let build = |ui: &Ui, text: &str, width: f32| -> LayoutJob {
-        let mut job = layout::job_revealing(text, &local_spans, tokens, font_size, width, &reveal);
-        layout::image_rows(&mut job, &picture_rows);
-        layout::align_markers(&mut job, &local_spans, &|piece, format| {
-            measure(ui, piece, format)
-        });
+    let build = |ui: &Ui,
+                 text: &str,
+                 width: f32,
+                 spans: &[markdown::Span],
+                 reserve_rows: bool|
+     -> LayoutJob {
+        let mut job = layout::job_revealing(text, spans, tokens, font_size, width, &reveal);
+        if reserve_rows {
+            layout::image_rows(&mut job, &picture_rows);
+        }
+        layout::align_markers(&mut job, spans, &|piece, format| measure(ui, piece, format));
         if focus {
             layout::dim_outside(&mut job, &reveal, tokens);
         }
@@ -754,7 +764,7 @@ fn segment_editor(
     let origin = ui.cursor().min;
     // Build outside the font lock: `align_markers` measures through
     // `ui.fonts`, and re-entering the lock from inside it deadlocks.
-    let job = build(ui, &local, width);
+    let job = build(ui, &local, width, &local_spans, true);
     let galley = layout::hang(ui.fonts(|fonts| fonts.layout_job(job)), &local_spans);
     let focus_line = focus.then(|| {
         let from = galley.pos_from_ccursor(CCursor::new(char_index(original, reveal.start)));
@@ -770,8 +780,19 @@ fn segment_editor(
     );
     decorations::language_labels(ui, origin, &galley, &local_spans, width, tokens);
     let mut layouter = |ui: &Ui, text: &str, width: f32| {
-        let job = build(ui, text, width);
-        layout::hang(ui.fonts(|fonts| fonts.layout_job(job)), &local_spans)
+        let fallback;
+        // A keystroke is applied to the segment inside TextEdit before it is
+        // written back to the document. Spans and reserved rows measured from
+        // the old slice no longer cover that buffer, so lay out this one frame
+        // from the edited text alone; the next frame reparses the document.
+        let (spans, reserve_rows) = if text == original {
+            (local_spans.as_slice(), true)
+        } else {
+            fallback = parse_spans(text, false);
+            (fallback.as_slice(), false)
+        };
+        let job = build(ui, text, width, spans, reserve_rows);
+        layout::hang(ui.fonts(|fonts| fonts.layout_job(job)), spans)
     };
     // Same read-only buffer as the plain page: selectable but uneditable.
     let mut readonly_text = local.as_str();
@@ -1552,8 +1573,9 @@ mod tests {
 
     use super::table_grid;
     use super::{
-        char_index, edit_id, fitted, history_available, history_step, line_at, link_to_open,
-        link_under_pointer, page_padding, resolve, scroll_gutter, segment_link, segments,
+        Images, Jump, Page, char_index, edit_id, fitted, history_available, history_step, line_at,
+        link_to_open, link_under_pointer, page_padding, resolve, scroll_gutter, segment_link,
+        segments,
     };
     use crate::commands::table_model;
     use colamd_theme::Tokens;
@@ -2205,5 +2227,51 @@ mod tests {
         assert_eq!(tight_click(tight.rect.right() + 5.0, tight_y), None);
         assert_eq!(tight_click(inside_x, tight.rect.bottom() + 5.0), None);
         assert_eq!(tight_click(-5.0, tight_y), None);
+    }
+
+    #[test]
+    fn typing_in_a_segment_with_tables_lays_out_the_edited_text() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let mut tab = crate::tabs::Tab::new(77);
+        tab.text = concat!(
+            "第一段**中文**文字，继续写一些内容让它换行排版。\n\n",
+            "| 列 | 值 |\n| --- | --- |\n| 甲 | 乙 |\n\n",
+            "尾段中文。"
+        )
+        .to_owned();
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let page = Page {
+            jump: Some(Jump::Range(0..0)),
+            ..Page::default()
+        };
+        let input = |events: Vec<egui::Event>| egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let frame = |tab: &mut crate::tabs::Tab, images: &mut Images, events: Vec<egui::Event>| {
+            let _ = ctx.run(input(events), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::show(ui, tab, &tokens, 16.0, &page, images);
+                });
+            });
+        };
+
+        // The first frame places the caret in the paragraph before the table,
+        // which is drawn by its own segment widget.
+        frame(&mut tab, &mut images, Vec::new());
+        // The widget edits its local buffer before writing it back. Laying the
+        // result out with spans from the longer pre-edit text used to slice
+        // inside a multi-byte character.
+        frame(&mut tab, &mut images, vec![egui::Event::Text("x".into())]);
+        frame(&mut tab, &mut images, Vec::new());
+        assert_eq!(tab.text.matches('x').count(), 1, "{}", tab.text);
+        assert!(tab.text.starts_with("x第一段**中文**文字"), "{}", tab.text);
+        assert!(tab.text.contains("| 列 | 值 |"), "{}", tab.text);
     }
 }
