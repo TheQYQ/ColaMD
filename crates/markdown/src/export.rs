@@ -211,12 +211,11 @@ fn finish_events(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
     // as one `<strong>foo</strong>`, while nested `<em>` stays nested. Only a
     // direct `<strong>` parent collapses, so `<strong><em><strong>` is kept.
     let mut strong_stack: Vec<bool> = Vec::new();
-    // Autolink boundaries span text events, so keep the last emitted character.
-    let mut last: Option<char> = None;
+    // Adjacent `Text` events were merged above, so each remaining one is a
+    // whole text node. GitHub's literal autolinks are scanned per text node:
+    // any other event (line break, inline code/HTML, a table cell's rewritten
+    // tags) ends the previous node, so the next text starts at a boundary.
     for event in events {
-        if matches!(event, Event::Start(_) | Event::End(_)) {
-            last = None;
-        }
         match &event {
             Event::Start(tag) => {
                 let strong = matches!(tag, Tag::Strong);
@@ -263,11 +262,9 @@ fn finish_events(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
                 out.push(event);
             }
             Event::Text(text) if link_depth == 0 && code_depth == 0 && !in_image_alt => {
-                push_autolinks(&mut out, &text, last);
-                last = text.chars().next_back();
+                push_autolinks(&mut out, &text);
             }
             Event::Text(text) => {
-                last = text.chars().next_back();
                 if text.contains('"') {
                     out.push(raw_event(escape_gfm_text(&text)));
                 } else {
@@ -333,7 +330,8 @@ fn push_text<'a>(out: &mut Vec<Event<'a>>, text: &str) {
 }
 
 /// Splits one text event into plain text and GFM autolink literals.
-fn push_autolinks<'a>(out: &mut Vec<Event<'a>>, text: &str, mut prev: Option<char>) {
+fn push_autolinks<'a>(out: &mut Vec<Event<'a>>, text: &str) {
+    let mut prev: Option<char> = None;
     let mut rest = text;
     while let Some(link) = next_autolink(rest, prev) {
         push_text(out, &rest[..link.start]);
@@ -802,6 +800,63 @@ mod tests {
         assert!(
             html.contains("<a href=\"mailto:me@example.com\">me@example.com</a>"),
             "{html}"
+        );
+    }
+
+    #[test]
+    fn autolinks_literals_after_soft_and_hard_breaks() {
+        let cases = [
+            (
+                "line one\nhttps://next-line.example",
+                "https://next-line.example",
+            ),
+            ("line one  \nhttps://hard.example", "https://hard.example"),
+            (
+                "- line one\n  www.in-list.example",
+                "http://www.in-list.example",
+            ),
+            (
+                "> line one\n> mail@quote.example",
+                "mailto:mail@quote.example",
+            ),
+        ];
+        for (markdown, href) in cases {
+            let html = to_html_gfm(markdown);
+            assert!(
+                html.contains(&format!("<a href=\"{href}\">")),
+                "{markdown:?} rendered as {html}"
+            );
+        }
+        // A literal glued to preceding text in the same text node is still
+        // rejected, while an inline code span ends that text node.
+        let glued = to_html_gfm("wordhttps://glued.example");
+        assert!(!glued.contains("<a "), "{glued}");
+        let after_code = to_html_gfm("see `code`www.after-code.example");
+        assert!(
+            after_code.contains("<a href=\"http://www.after-code.example\">"),
+            "{after_code}"
+        );
+    }
+
+    #[test]
+    fn autolinks_literals_inside_table_cells() {
+        let markdown = "| https://head.example | b |\n| --- | --- |\n| https://literal.example | www.literal.example |\n| mail@cell.example | https://second-row.example |";
+        let html = to_html_gfm(markdown);
+        for href in [
+            "https://head.example",
+            "https://literal.example",
+            "http://www.literal.example",
+            "mailto:mail@cell.example",
+            "https://second-row.example",
+        ] {
+            assert!(
+                html.contains(&format!("<a href=\"{href}\">")),
+                "missing {href} in {html}"
+            );
+        }
+        assert!(
+            to_html(markdown).contains("<a href=\"https://literal.example\">"),
+            "{markdown}"
         );
     }
 
