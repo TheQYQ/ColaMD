@@ -52,8 +52,8 @@ Source: "{#RepoRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Root: HKCU; Subkey: "Software\Classes\ColaMD.Markdown"; ValueType: string; ValueName: ""; ValueData: "Markdown document"; Flags: uninsdeletekey; Tasks: markdownassociation
 Root: HKCU; Subkey: "Software\Classes\ColaMD.Markdown\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\document.ico,0"; Tasks: markdownassociation
 Root: HKCU; Subkey: "Software\Classes\ColaMD.Markdown\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ColaMD.exe"" ""%1"""; Tasks: markdownassociation
-Root: HKCU; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: binary; ValueName: "ColaMD.Markdown"; ValueData: "00"; Flags: uninsdeletevalue; Tasks: markdownassociation
-Root: HKCU; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: binary; ValueName: "ColaMD.Markdown"; ValueData: "00"; Flags: uninsdeletevalue; Tasks: markdownassociation
+Root: HKCU; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: string; ValueName: "ColaMD.Markdown"; ValueData: ""; Flags: uninsdeletevalue; Tasks: markdownassociation
+Root: HKCU; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: string; ValueName: "ColaMD.Markdown"; ValueData: ""; Flags: uninsdeletevalue; Tasks: markdownassociation
 
 [Icons]
 Name: "{group}\ColaMD"; Filename: "{app}\ColaMD.exe"
