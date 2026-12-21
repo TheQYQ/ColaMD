@@ -777,6 +777,12 @@ struct LinePrefix {
     /// The prefix (indentation, quote markers and list marker) of the next
     /// line, without its line break.
     next: String,
+    /// Whether CommonMark lets the line interrupt a paragraph: blockquotes
+    /// always can; list items only when they are non-empty, and ordered ones
+    /// only when they are numbered 1.
+    interrupts: bool,
+    /// Number of blockquote markers around the content.
+    quotes: usize,
 }
 
 /// Continues a bullet, ordered or task list item, a blockquote, or a list
@@ -806,7 +812,14 @@ pub fn continue_block(text: &str, selection: Range<usize>) -> Option<Outcome> {
         Some(line) => (line, true),
         None => (raw, false),
     };
-    let prefix = block_prefix(line)?;
+    let prev_nonblank = (0..index)
+        .rev()
+        .map(|i| text[lines[i].0..lines[i].1].trim_end_matches('\r'))
+        .find(|line| !line.trim().is_empty());
+    let prefix = block_prefix(line, prev_nonblank)?;
+    if !prefix.interrupts && paragraph_before(text, &lines, index, prefix.quotes) {
+        return None;
+    }
     let caret_in_line = (caret - line_start).min(line.len());
     if caret_in_line < prefix.content {
         return None;
@@ -838,17 +851,36 @@ pub fn continue_block(text: &str, selection: Range<usize>) -> Option<Outcome> {
 }
 
 /// Reads the blockquote chain and list marker opening `line`, if any.
-fn block_prefix(line: &str) -> Option<LinePrefix> {
+/// `prev_nonblank` is the closest earlier line with content; it decides
+/// whether four columns of indentation continue a list item or open an
+/// indented code block.
+fn block_prefix(line: &str, prev_nonblank: Option<&str>) -> Option<LinePrefix> {
     let indent_len = line
         .bytes()
         .take_while(|byte| matches!(byte, b' ' | b'\t'))
         .count();
+    let indent = indent_columns(&line[..indent_len]);
+    if indent >= 4 {
+        // Four columns at the top level are an indented code block. They stay
+        // list indentation only when the previous line opened a list item
+        // whose content begins fewer than four columns to the left.
+        let nested = prev_nonblank
+            .and_then(list_item_content_indent)
+            .is_some_and(|content| indent >= content && indent - content < 4);
+        if !nested {
+            return None;
+        }
+        let mut list = list_prefix(&line[indent_len..])?;
+        list.content += indent_len;
+        list.next = format!("{}{}", &line[..indent_len], list.next);
+        list.quotes = 0;
+        return Some(list);
+    }
     let mut at = indent_len;
     let mut quote = String::new();
     quote.push_str(&line[..indent_len]);
-    let mut quoted = false;
+    let mut depth = 0;
     if line[at..].starts_with('>') {
-        quoted = true;
         loop {
             if !line[at..].starts_with('>') {
                 break;
@@ -858,6 +890,7 @@ fn block_prefix(line: &str) -> Option<LinePrefix> {
                 at += 1;
             }
             quote.push_str("> ");
+            depth += 1;
             let spaces = line[at..]
                 .bytes()
                 .take_while(|&byte| byte == b' ')
@@ -871,13 +904,32 @@ fn block_prefix(line: &str) -> Option<LinePrefix> {
         }
     }
     let rest = &line[at..];
-    if let Some(list) = list_prefix(rest) {
-        return Some(LinePrefix {
-            content: at + list.content,
-            next: format!("{quote}{}", list.next),
-        });
+    if indent_columns(rest) >= 4 {
+        // Inside a blockquote four columns are an indented code block too,
+        // unless they are still in the content of a list item opened above.
+        let nested = prev_nonblank
+            .and_then(|prev| strip_quotes(prev, depth))
+            .and_then(list_item_content_indent)
+            .is_some_and(|content| {
+                let indent = indent_columns(rest);
+                indent >= content && indent - content < 4
+            });
+        if !nested {
+            return None;
+        }
+        let mut list = list_prefix(rest)?;
+        list.content += at;
+        list.next = format!("{quote}{}", list.next);
+        list.quotes = depth;
+        return Some(list);
     }
-    if !quoted {
+    if let Some(mut list) = list_prefix(rest) {
+        list.content += at;
+        list.next = format!("{quote}{}", list.next);
+        list.quotes = depth;
+        return Some(list);
+    }
+    if depth == 0 {
         return None;
     }
     let spaces = rest
@@ -887,7 +939,112 @@ fn block_prefix(line: &str) -> Option<LinePrefix> {
     Some(LinePrefix {
         content: at + spaces,
         next: quote,
+        interrupts: true,
+        quotes: depth,
     })
+}
+
+/// Columns of leading spaces and tabs, with tab stops every four columns.
+fn indent_columns(text: &str) -> usize {
+    let mut columns = 0;
+    for byte in text.bytes() {
+        match byte {
+            b' ' => columns += 1,
+            b'\t' => columns += 4 - columns % 4,
+            _ => break,
+        }
+    }
+    columns
+}
+
+/// Strips `depth` blockquote markers from `line`, or `None` when the line is
+/// not inside that many blockquotes.
+fn strip_quotes(line: &str, depth: usize) -> Option<&str> {
+    let mut at = 0;
+    for _ in 0..depth {
+        let spaces = line[at..].bytes().take_while(|&byte| byte == b' ').count();
+        if spaces > 3 || !line[at + spaces..].starts_with('>') {
+            return None;
+        }
+        at += spaces + 1;
+        if line[at..].starts_with(' ') {
+            at += 1;
+        }
+    }
+    Some(&line[at..])
+}
+
+/// How many blockquote markers enclose `line`.
+fn quote_depth(line: &str) -> usize {
+    let mut depth = 0;
+    while strip_quotes(line, depth + 1).is_some() {
+        depth += 1;
+    }
+    depth
+}
+
+/// The column where a list item's content starts when `line` opens one (after
+/// its blockquote prefix has been stripped), or `None` for other blocks.
+fn list_item_content_indent(line: &str) -> Option<usize> {
+    let indent_len = line
+        .bytes()
+        .take_while(|byte| matches!(byte, b' ' | b'\t'))
+        .count();
+    let indent = indent_columns(&line[..indent_len]);
+    let body = &line[indent_len..];
+    if body.is_empty() || body.starts_with('>') || thematic_break(body) {
+        return None;
+    }
+    let bytes = body.as_bytes();
+    let marker = if let Some(&(b'-' | b'+' | b'*')) = bytes.first() {
+        if bytes.len() > 1 && !matches!(bytes[1], b' ' | b'\t') {
+            return None;
+        }
+        1
+    } else {
+        let digits = bytes
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        if !(1..=9).contains(&digits) {
+            return None;
+        }
+        let delim = *bytes.get(digits)?;
+        if !matches!(delim, b'.' | b')') {
+            return None;
+        }
+        if bytes.len() > digits + 1 && !matches!(bytes[digits + 1], b' ' | b'\t') {
+            return None;
+        }
+        digits + 1
+    };
+    let mut column = indent + marker;
+    let mut at = marker;
+    let mut spaces = 0;
+    while let Some(&byte) = bytes.get(at) {
+        match byte {
+            b' ' => {
+                column += 1;
+                spaces += 1;
+                at += 1;
+            }
+            b'\t' => {
+                let width = 4 - column % 4;
+                column += width;
+                spaces += width;
+                at += 1;
+            }
+            _ => break,
+        }
+    }
+    if spaces == 0 {
+        Some(indent + marker)
+    } else if spaces <= 4 {
+        Some(indent + marker + spaces)
+    } else {
+        // Five or more spaces after a marker count as one space of padding.
+        Some(indent + marker + 1)
+    }
 }
 
 /// Reads a list marker (with its following space and task box, if any) and
@@ -903,11 +1060,11 @@ fn list_prefix(rest: &str) -> Option<LinePrefix> {
         return None;
     }
     let bytes = body.as_bytes();
-    let marker = if let Some(&byte @ (b'-' | b'+' | b'*')) = bytes.first() {
+    let (marker, may_interrupt) = if let Some(&byte @ (b'-' | b'+' | b'*')) = bytes.first() {
         if bytes.len() > 1 && !matches!(bytes[1], b' ' | b'\t') {
             return None;
         }
-        format!("{} ", byte as char)
+        (format!("{} ", byte as char), true)
     } else {
         let digits = bytes
             .iter()
@@ -924,16 +1081,19 @@ fn list_prefix(rest: &str) -> Option<LinePrefix> {
             return None;
         }
         let number: u64 = body[..digits].parse().ok()?;
+        let next = number.checked_add(1)?;
+        // CommonMark ordered markers have at most nine digits.
+        if next > 999_999_999 {
+            return None;
+        }
         let width = if digits > 1 && body.starts_with('0') {
             digits
         } else {
             0
         };
-        format!(
-            "{:0width$}{} ",
-            number.checked_add(1)?,
-            delim as char,
-            width = width
+        (
+            format!("{:0width$}{} ", next, delim as char, width = width),
+            number == 1,
         )
     };
     let mut content = indent_len + marker.len() - 1;
@@ -941,13 +1101,31 @@ fn list_prefix(rest: &str) -> Option<LinePrefix> {
         content += 1;
     }
     let tail = &rest[content..];
-    let task = tail.starts_with("[ ] ") || tail.starts_with("[x] ") || tail.starts_with("[X] ");
+    let mut task = false;
+    if matches!(tail.get(..3), Some("[ ]" | "[x]" | "[X]")) {
+        match rest.as_bytes().get(content + 3) {
+            None => {
+                task = true;
+                content += 3;
+            }
+            Some(byte) if byte.is_ascii_whitespace() => {
+                task = true;
+                content += 4;
+            }
+            _ => {}
+        }
+    }
+    let interrupts = may_interrupt && !rest[content..].trim().is_empty();
     let mut next = format!("{indent}{marker}");
     if task {
-        content += 4;
         next.push_str("[ ] ");
     }
-    Some(LinePrefix { content, next })
+    Some(LinePrefix {
+        content,
+        next,
+        interrupts,
+        quotes: 0,
+    })
 }
 
 /// Whether a line is a thematic break (`---`, `* * *`, ...), which takes
@@ -970,37 +1148,148 @@ fn thematic_break(body: &str) -> bool {
     count >= 3
 }
 
+/// An opening code fence line, after its container prefix.
+#[derive(Clone, Copy)]
+struct OpenFence {
+    ch: u8,
+    count: usize,
+    quotes: usize,
+}
+
+/// A fence opening `line` itself: its character and run length.
+fn fence_open(line: &str) -> Option<(u8, usize)> {
+    let trimmed = line.trim_start_matches(' ');
+    if line.len() - trimmed.len() > 3 {
+        return None;
+    }
+    let Some(&ch @ (b'`' | b'~')) = trimmed.as_bytes().first() else {
+        return None;
+    };
+    let count = trimmed.bytes().take_while(|&byte| byte == ch).count();
+    if count < 3 {
+        return None;
+    }
+    // A backtick fence's info string cannot contain backticks.
+    if ch == b'`' && trimmed[count..].contains('`') {
+        return None;
+    }
+    Some((ch, count))
+}
+
+/// Whether `line` (with its containers stripped) closes the fence.
+fn fence_closes(line: &str, ch: u8, count: usize) -> bool {
+    let trimmed = line.trim_start_matches(' ');
+    if line.len() - trimmed.len() > 3 {
+        return false;
+    }
+    let run = trimmed.bytes().take_while(|&byte| byte == ch).count();
+    run >= count && trimmed[run..].trim().is_empty()
+}
+
+/// A fence opened directly inside a list item (`- ````, `1. ~~~`).
+fn list_fence(line: &str) -> Option<(u8, usize)> {
+    let body = line.trim_start_matches([' ', '\t']);
+    let bytes = body.as_bytes();
+    let marker = if let Some(&(b'-' | b'+' | b'*')) = bytes.first() {
+        if bytes.len() > 1 && !matches!(bytes[1], b' ' | b'\t') {
+            return None;
+        }
+        1
+    } else {
+        let digits = bytes
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        if !(1..=9).contains(&digits) {
+            return None;
+        }
+        let delim = *bytes.get(digits)?;
+        if !matches!(delim, b'.' | b')') {
+            return None;
+        }
+        if bytes.len() > digits + 1 && !matches!(bytes[digits + 1], b' ' | b'\t') {
+            return None;
+        }
+        digits + 1
+    };
+    let mut at = marker;
+    while matches!(bytes.get(at), Some(b' ' | b'\t')) {
+        at += 1;
+    }
+    if at == marker {
+        return None;
+    }
+    fence_open(&body[at..])
+}
+
+/// A fence opened at `line`'s own blockquote depth, either directly or in a
+/// list item of that depth.
+fn fence_opening(line: &str) -> Option<(u8, usize, usize)> {
+    let quotes = quote_depth(line);
+    let rest = strip_quotes(line, quotes)?;
+    let (ch, count) = fence_open(rest).or_else(|| list_fence(rest))?;
+    Some((ch, count, quotes))
+}
+
 /// Whether the line at `index` is inside a fenced code block opened on an
-/// earlier line. Fences are matched by their own character and minimum
-/// length, so a ````-line inside a ```-block is content, not a closing fence.
+/// earlier line. Fences are matched by their own character, minimum length
+/// and blockquote depth, so a longer run or another container is content.
 fn in_fenced_code(text: &str, lines: &[(usize, usize)], index: usize) -> bool {
-    let mut fence: Option<(u8, usize)> = None;
+    let mut fence: Option<OpenFence> = None;
     for &(start, end) in &lines[..index] {
         let line = text[start..end].trim_end_matches('\r');
-        let trimmed = line.trim_start_matches(' ');
-        if line.len() - trimmed.len() > 3 {
-            continue;
-        }
-        if let Some((ch, count)) = fence {
-            let run = trimmed.bytes().take_while(|&byte| byte == ch).count();
-            if run >= count && trimmed[run..].trim().is_empty() {
-                fence = None;
+        if let Some(open) = fence {
+            if let Some(rest) = strip_quotes(line, open.quotes) {
+                if fence_closes(rest, open.ch, open.count) {
+                    fence = None;
+                }
+                continue;
             }
-            continue;
+            // The blockquote ended, so it contains no further content.
+            fence = None;
         }
-        let Some(&ch @ (b'`' | b'~')) = trimmed.as_bytes().first() else {
-            continue;
-        };
-        let count = trimmed.bytes().take_while(|&byte| byte == ch).count();
-        if count < 3 {
-            continue;
+        if let Some((ch, count, quotes)) = fence_opening(line) {
+            fence = Some(OpenFence { ch, count, quotes });
         }
-        if ch == b'`' && trimmed[count..].contains('`') {
-            continue;
-        }
-        fence = Some((ch, count));
     }
     fence.is_some()
+}
+
+/// Whether `line` (after its blockquote prefix is stripped) is an ATX heading.
+fn atx_heading(line: &str) -> bool {
+    let hashes = line.bytes().take_while(|&byte| byte == b'#').count();
+    (1..=6).contains(&hashes)
+        && (line.len() == hashes || matches!(line.as_bytes()[hashes], b' ' | b'\t'))
+}
+
+/// Whether the line before `index` is paragraph text that a lazy line can
+/// continue. Inside `quotes` blockquotes only that container's lines count.
+fn paragraph_before(text: &str, lines: &[(usize, usize)], index: usize, quotes: usize) -> bool {
+    if index == 0 {
+        return false;
+    }
+    let (start, end) = lines[index - 1];
+    let prev = text[start..end].trim_end_matches('\r');
+    if prev.trim().is_empty() {
+        return false;
+    }
+    let Some(rest) = strip_quotes(prev, quotes) else {
+        return false;
+    };
+    if rest.trim().is_empty() || indent_columns(rest) >= 4 {
+        return false;
+    }
+    let body = rest.trim_start_matches([' ', '\t']);
+    let underline = body.trim_end_matches([' ', '\t']);
+    let underline =
+        !underline.is_empty() && underline.bytes().all(|byte| matches!(byte, b'=' | b'-'));
+    !(body.starts_with('>')
+        || atx_heading(body)
+        || thematic_break(body)
+        || underline
+        || is_delimiter(rest)
+        || fence_open(rest).is_some()
+        || list_item_content_indent(rest).is_some())
 }
 
 #[cfg(test)]
@@ -1495,10 +1784,13 @@ mod tests {
                 selection: 19..19,
             })
         );
-        // A checkbox without its trailing space is ordinary content.
+        // A bare checkbox is an empty task item, so Enter exits the list.
         assert_eq!(
-            continue_block("- [ ]", 5..5).map(|out| out.text),
-            Some("- [ ]\n- ".into())
+            continue_block("- [ ]", 5..5),
+            Some(Outcome {
+                text: String::new(),
+                selection: 0..0,
+            })
         );
     }
 
@@ -1513,10 +1805,11 @@ mod tests {
             assert_eq!(out.selection, 0..0, "{line:?}");
         }
         // Only the caret's line is cleared; the lines around it stay.
-        let text = "intro\n- \nend";
-        let out = continue_block(text, 8..8).unwrap();
-        assert_eq!(out.text, "intro\n\nend");
-        assert_eq!(out.selection, 6..6);
+        // A heading is not paragraph text, so the empty item can still exit.
+        let text = "# intro\n- \nend";
+        let out = continue_block(text, 10..10).unwrap();
+        assert_eq!(out.text, "# intro\n\nend");
+        assert_eq!(out.selection, 8..8);
         // Trailing spaces after the prefix are an empty item too.
         assert_eq!(
             continue_block("-   ", 4..4).map(|out| out.text),
@@ -1591,5 +1884,159 @@ mod tests {
         let out = continue_block("- one\r\nnext", 5..5).unwrap();
         assert_eq!(out.text, "- one\r\n- \r\nnext");
         assert_eq!(out.selection, 9..9);
+    }
+
+    fn enter_at_end(text: &str) -> Option<Outcome> {
+        let caret = text.chars().count();
+        continue_block(text, caret..caret)
+    }
+
+    #[test]
+    fn enter_rejects_indented_code_blocks_but_keeps_nested_lists() {
+        for text in [
+            "    - x",
+            "\t- x",
+            "    > q",
+            ">     code",
+            "text\n    - x",
+            "text\n\t- x",
+        ] {
+            assert_eq!(enter_at_end(text), None, "{text:?}");
+        }
+        let text = "- a\n  - b\n    - c";
+        let out = enter_at_end(text).unwrap();
+        assert_eq!(out.text, "- a\n  - b\n    - c\n    - ");
+        assert_eq!(
+            out.selection,
+            out.text.chars().count()..out.text.chars().count()
+        );
+        let out = enter_at_end("- a\n    - b").unwrap();
+        assert_eq!(out.text, "- a\n    - b\n    - ");
+        let out = enter_at_end("> - a\n>     - b").unwrap();
+        assert_eq!(out.text, "> - a\n>     - b\n>     - ");
+    }
+
+    #[test]
+    fn enter_task_boxes_follow_the_renderer_whitespace() {
+        let out = enter_at_end("- [ ]\ttab").unwrap();
+        assert_eq!(out.text, "- [ ]\ttab\n- [ ] ");
+        assert_eq!(out.selection, 16..16);
+        // Only one whitespace separator belongs to the checkbox.
+        let out = enter_at_end("- [ ]  two").unwrap();
+        assert_eq!(out.text, "- [ ]  two\n- [ ] ");
+        assert_eq!(out.selection, 17..17);
+        for line in ["- [ ]\t", "- [ ]", "- [x]", "- [X]", "1. [ ]\t", "* [x]"] {
+            let caret = line.chars().count();
+            let out = continue_block(line, caret..caret).expect(line);
+            assert_eq!(out.text, "", "{line:?}");
+            assert_eq!(out.selection, 0..0, "{line:?}");
+        }
+        // No whitespace after the box: ordinary list text.
+        assert_eq!(
+            enter_at_end("- [x]done").map(|out| out.text),
+            Some("- [x]done\n- ".into())
+        );
+    }
+
+    #[test]
+    fn enter_does_not_overflow_ordered_markers() {
+        for text in ["999999999. x", "999999999) x"] {
+            assert_eq!(enter_at_end(text), None, "{text:?}");
+        }
+        assert_eq!(
+            enter_at_end("999999998. x").map(|out| out.text),
+            Some("999999998. x\n999999999. ".into())
+        );
+        assert_eq!(
+            enter_at_end("099999999. x").map(|out| out.text),
+            Some("099999999. x\n100000000. ".into())
+        );
+    }
+
+    #[test]
+    fn enter_does_not_interrupt_paragraphs() {
+        for text in [
+            "text\n2. x",
+            "text\n- ",
+            "text\n1. ",
+            "text\n2) x",
+            "text\n- [ ] ",
+            "text\n- [ ]\t",
+            "> text\n> 2. x",
+        ] {
+            assert_eq!(enter_at_end(text), None, "{text:?}");
+        }
+        assert_eq!(
+            enter_at_end("text\n1. x").map(|out| out.text),
+            Some("text\n1. x\n2. ".into())
+        );
+        assert_eq!(
+            enter_at_end("text\n- x").map(|out| out.text),
+            Some("text\n- x\n- ".into())
+        );
+        assert_eq!(
+            enter_at_end("text\n- [ ] x").map(|out| out.text),
+            Some("text\n- [ ] x\n- [ ] ".into())
+        );
+        assert_eq!(
+            enter_at_end("text\n\n2. x").map(|out| out.text),
+            Some("text\n\n2. x\n3. ".into())
+        );
+        assert_eq!(
+            enter_at_end("# heading\n2. x").map(|out| out.text),
+            Some("# heading\n2. x\n3. ".into())
+        );
+        assert_eq!(
+            enter_at_end("> quote\n2. x").map(|out| out.text),
+            Some("> quote\n2. x\n3. ".into())
+        );
+        assert_eq!(
+            enter_at_end("- one\n2. x").map(|out| out.text),
+            Some("- one\n2. x\n3. ".into())
+        );
+        assert_eq!(
+            enter_at_end("> text\n> 1. x").map(|out| out.text),
+            Some("> text\n> 1. x\n> 2. ".into())
+        );
+        assert_eq!(
+            enter_at_end("text\n\n- ").map(|out| out.text),
+            Some("text\n\n".into())
+        );
+        assert_eq!(
+            enter_at_end("- one\n- ").map(|out| out.text),
+            Some("- one\n".into())
+        );
+    }
+
+    #[test]
+    fn enter_respects_fences_inside_quotes_and_lists() {
+        let quoted = "> ```\n> - not a list\n> ```\n> - yes";
+        let caret = "> ```\n> - not a list".chars().count();
+        assert_eq!(continue_block(quoted, caret..caret), None);
+        let out = enter_at_end(quoted).unwrap();
+        assert_eq!(out.text, "> ```\n> - not a list\n> ```\n> - yes\n> - ");
+        for text in [
+            "> ````\n> ```\n> - x",
+            "> ~~~\n> - x",
+            "> ```js\n> - x",
+            "> ~~~\n> - x\n> ```",
+        ] {
+            assert_eq!(enter_at_end(text), None, "{text:?}");
+        }
+        assert_eq!(enter_at_end("```\n> ```\n- one"), None);
+        // A fence in a quote does not leak into top-level content.
+        assert_eq!(
+            enter_at_end("> ```\n> code\n\n- x").map(|out| out.text),
+            Some("> ```\n> code\n\n- x\n- ".into())
+        );
+        for text in ["> - ```\n> - code\n> ```", "- ```\n- code\n```"] {
+            let caret = text.rfind('\n').unwrap();
+            assert_eq!(continue_block(text, caret..caret), None, "{text:?}");
+        }
+        let text = "- ```\n  code\n  - not a list\n  ```\n- next";
+        let middle = text.find("  - not a list").unwrap();
+        assert_eq!(continue_block(text, middle..middle), None);
+        let out = enter_at_end(text).unwrap();
+        assert_eq!(out.text, "- ```\n  code\n  - not a list\n  ```\n- next\n- ");
     }
 }
