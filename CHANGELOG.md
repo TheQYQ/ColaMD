@@ -10,6 +10,9 @@ and this project adheres to
 
 ### Changed
 
+- Dropdown menus draw compact full-width rows with a marker gutter,
+  right-aligned shortcuts and a scrolling body, so every entry lines up and
+  long menus stay reachable.
 - The default shell uses graphite-neutral surfaces, quieter tabs and controls,
   and updated radii and spacing.
 - Markdown parsing and syntax highlighting are cached by document revision

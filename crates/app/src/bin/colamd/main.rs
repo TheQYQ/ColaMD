@@ -1696,22 +1696,19 @@ impl Shell {
 
     fn menu_bar(&mut self, ui: &mut Ui) {
         let s = strings(self.lang);
-        ui.menu_button(s.menu_file, |ui| self.file_menu(ui));
-        ui.menu_button(s.menu_edit, |ui| self.edit_menu(ui));
-        ui.menu_button(s.menu_paragraph, |ui| self.paragraph_menu(ui));
-        ui.menu_button(s.menu_format, |ui| self.format_menu(ui));
-        ui.menu_button(s.menu_view, |ui| self.view_menu(ui));
-        ui.menu_button(s.theme, |ui| self.theme_menu(ui));
-        ui.menu_button(s.menu_help, |ui| self.help_menu(ui));
-    }
-
-    fn file_menu(&mut self, ui: &mut Ui) {
-        // With many recent files the menu can outgrow a short window; let it
-        // scroll instead of having the popup pushed off the top edge.
-        let height = (ui.ctx().screen_rect().height() - 90.0).max(200.0);
-        egui::ScrollArea::vertical()
-            .max_height(height)
-            .show(ui, |ui| self.file_menu_items(ui));
+        ui.menu_button(s.menu_file, |ui| {
+            menu_frame(ui, |ui| self.file_menu_items(ui))
+        });
+        ui.menu_button(s.menu_edit, |ui| menu_frame(ui, |ui| self.edit_menu(ui)));
+        ui.menu_button(s.menu_paragraph, |ui| {
+            menu_frame(ui, |ui| self.paragraph_menu(ui))
+        });
+        ui.menu_button(s.menu_format, |ui| {
+            menu_frame(ui, |ui| self.format_menu(ui))
+        });
+        ui.menu_button(s.menu_view, |ui| menu_frame(ui, |ui| self.view_menu(ui)));
+        ui.menu_button(s.theme, |ui| menu_frame(ui, |ui| self.theme_menu(ui)));
+        ui.menu_button(s.menu_help, |ui| menu_frame(ui, |ui| self.help_menu(ui)));
     }
 
     fn file_menu_items(&mut self, ui: &mut Ui) {
@@ -1730,7 +1727,7 @@ impl Shell {
         if ui.add(menu_item(s.item_new_window, "")).clicked() {
             self.new_window();
         }
-        ui.separator();
+        menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_save, "Ctrl+S"))
             .clicked()
@@ -1753,7 +1750,7 @@ impl Shell {
         {
             self.save_all();
         }
-        ui.separator();
+        menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_reload, ""))
             .clicked()
@@ -1766,7 +1763,7 @@ impl Shell {
         {
             self.reveal_active();
         }
-        ui.separator();
+        menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_export_html, "Ctrl+Shift+E"))
             .clicked()
@@ -1798,12 +1795,12 @@ impl Shell {
         {
             self.close_tab(index);
         }
-        ui.separator();
+        menu_separator(ui);
         if ui.add(menu_item(s.settings, "Ctrl+,")).clicked() {
             self.settings = true;
         }
         if !self.prefs.recent_files.is_empty() {
-            ui.separator();
+            menu_separator(ui);
             ui.add(egui::Label::new(
                 RichText::new(s.recent_files)
                     .text_style(TextStyle::Small)
@@ -1828,14 +1825,10 @@ impl Shell {
 
     fn view_menu(&mut self, ui: &mut Ui) {
         let s = strings(self.lang);
-        let tokens = self.tokens();
-        // A gutter for the check marks, so a toggle and a plain entry keep
-        // their labels in one column (egui's checkbox pushes toggles right).
-        ui.spacing_mut().button_padding.x += tokens.control.space_lg;
         if ui.add(menu_item(s.item_new_tab, "Ctrl+T")).clicked() {
             self.new_file();
         }
-        ui.separator();
+        menu_separator(ui);
         if ui.add(menu_item(s.item_zoom_in, "Ctrl+=")).clicked() {
             self.zoom(1.0);
         }
@@ -1848,10 +1841,9 @@ impl Shell {
         if ui.add(menu_item(s.item_fullscreen, "F11")).clicked() {
             toggle_fullscreen(ui.ctx());
         }
-        ui.separator();
+        menu_separator(ui);
         if check_item(
             ui,
-            &tokens,
             self.sidebar_visible,
             s.item_toggle_sidebar,
             "Ctrl+Shift+B",
@@ -1859,27 +1851,27 @@ impl Shell {
             self.set_sidebar(!self.sidebar_visible);
         }
         let outline = self.sidebar_visible && self.sidebar_tab == SidebarTab::Outline;
-        if check_item(ui, &tokens, outline, s.outline, "") {
+        if check_item(ui, outline, s.outline, "") {
             self.toggle_outline();
         }
         let source = self.source;
-        if check_item(ui, &tokens, source, s.item_source_mode, "Ctrl+/") {
+        if check_item(ui, source, s.item_source_mode, "Ctrl+/") {
             self.source = !source;
         }
         let focus = self.focus_mode;
-        if check_item(ui, &tokens, focus, s.item_focus_mode, "") {
+        if check_item(ui, focus, s.item_focus_mode, "") {
             self.focus_mode = !focus;
         }
         let typewriter = self.typewriter;
-        if check_item(ui, &tokens, typewriter, s.item_typewriter_mode, "") {
+        if check_item(ui, typewriter, s.item_typewriter_mode, "") {
             self.typewriter = !typewriter;
         }
         let readonly = self.readonly;
-        if check_item(ui, &tokens, readonly, s.item_readonly_mode, "") {
+        if check_item(ui, readonly, s.item_readonly_mode, "") {
             self.readonly = !readonly;
         }
         let statusbar = self.statusbar;
-        if check_item(ui, &tokens, statusbar, s.item_status_bar, "") {
+        if check_item(ui, statusbar, s.item_status_bar, "") {
             self.statusbar = !statusbar;
         }
         if ui
@@ -1911,7 +1903,7 @@ impl Shell {
         {
             self.select_all(ui.ctx());
         }
-        ui.separator();
+        menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_move_line_up, "Alt+↑"))
             .clicked()
@@ -1930,7 +1922,7 @@ impl Shell {
         {
             self.apply_command(ui.ctx(), TextCommand::DeleteLine);
         }
-        ui.separator();
+        menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_jump_top, "Ctrl+Home"))
             .clicked()
@@ -1943,7 +1935,7 @@ impl Shell {
         {
             self.jump(ui.ctx(), true);
         }
-        ui.separator();
+        menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_find, "Ctrl+F"))
             .clicked()
@@ -1972,62 +1964,74 @@ impl Shell {
         let active = self.active.is_some();
         for level in 1..=6u8 {
             let label = format!("{} {level}", s.item_heading);
-            if ui.add_enabled(active, menu_item(&label, "")).clicked() {
+            if ui
+                .add_enabled(
+                    active,
+                    menu_item(&label, "").marker(HEADING_MARKERS[level as usize - 1]),
+                )
+                .clicked()
+            {
                 self.apply_command(ui.ctx(), TextCommand::Heading(Some(level)));
             }
         }
         if ui
-            .add_enabled(active, menu_item(s.item_paragraph, ""))
+            .add_enabled(active, menu_item(s.item_paragraph, "").marker("¶"))
             .clicked()
         {
             self.apply_command(ui.ctx(), TextCommand::Heading(None));
         }
-        ui.separator();
+        menu_separator(ui);
         if ui
-            .add_enabled(active, menu_item(s.item_heading_up, ""))
+            .add_enabled(active, menu_item(s.item_heading_up, "").marker("↑"))
             .clicked()
         {
             self.apply_command(ui.ctx(), TextCommand::ShiftHeading(1));
         }
         if ui
-            .add_enabled(active, menu_item(s.item_heading_down, ""))
+            .add_enabled(active, menu_item(s.item_heading_down, "").marker("↓"))
             .clicked()
         {
             self.apply_command(ui.ctx(), TextCommand::ShiftHeading(-1));
         }
-        ui.separator();
+        menu_separator(ui);
         let prefixes = [
-            (s.item_bullet_list, "- "),
-            (s.item_ordered_list, "1. "),
-            (s.item_task_list, "- [ ] "),
-            (s.item_block_quote, "> "),
+            (s.item_bullet_list, "- ", "•"),
+            (s.item_ordered_list, "1. ", "1."),
+            (s.item_task_list, "- [ ] ", "[ ]"),
+            (s.item_block_quote, "> ", ">"),
         ];
-        for (label, prefix) in prefixes {
-            if ui.add_enabled(active, menu_item(label, "")).clicked() {
+        for (label, prefix, marker) in prefixes {
+            if ui
+                .add_enabled(active, menu_item(label, "").marker(marker))
+                .clicked()
+            {
                 self.apply_command(ui.ctx(), TextCommand::LinePrefix(prefix));
             }
         }
         if ui
-            .add_enabled(active, menu_item(s.item_task_status, ""))
+            .add_enabled(active, menu_item(s.item_task_status, "").marker("[x]"))
             .clicked()
         {
             self.apply_command(ui.ctx(), TextCommand::TaskStatus);
         }
         if ui
-            .add_enabled(active, menu_item(s.item_code_block, ""))
+            .add_enabled(active, menu_item(s.item_code_block, "").marker("</>"))
             .clicked()
         {
             self.apply_command(ui.ctx(), TextCommand::Wrap("```\n", "\n```"));
         }
         if ui
-            .add_enabled(active, menu_item(s.item_math_block, "Ctrl+Shift+M"))
+            .add_enabled(
+                active,
+                menu_item(s.item_math_block, "Ctrl+Shift+M").marker("$$"),
+            )
             .clicked()
         {
             self.apply_command(ui.ctx(), TextCommand::InsertBlock("$$\n\n$$", 3));
         }
-        ui.separator();
+        menu_separator(ui);
         if ui
-            .add_enabled(active, menu_item(s.item_table, ""))
+            .add_enabled(active, menu_item(s.item_table, "").marker("T"))
             .clicked()
         {
             self.apply_command(ui.ctx(), TextCommand::Table);
@@ -2051,17 +2055,20 @@ impl Shell {
                 self.apply_command(ui.ctx(), TextCommand::AlignColumn(align));
             }
         }
-        ui.separator();
+        menu_separator(ui);
         if ui
-            .add_enabled(active, menu_item(s.item_horizontal_rule, ""))
+            .add_enabled(active, menu_item(s.item_horizontal_rule, "").marker("---"))
             .clicked()
         {
             self.apply_command(ui.ctx(), TextCommand::InsertBlock("---", 3));
         }
-        if ui.add_enabled(active, menu_item(s.item_toc, "")).clicked() {
+        if ui
+            .add_enabled(active, menu_item(s.item_toc, "").marker("TOC"))
+            .clicked()
+        {
             self.apply_command(ui.ctx(), TextCommand::InsertBlock("[TOC]", 5));
         }
-        ui.separator();
+        menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_indent, "Ctrl+]"))
             .clicked()
@@ -2080,29 +2087,42 @@ impl Shell {
         let s = strings(self.lang);
         let active = self.active.is_some();
         let items = [
-            (s.item_bold, "Ctrl+B", TextCommand::Wrap("**", "**")),
-            (s.item_italic, "Ctrl+I", TextCommand::Wrap("*", "*")),
-            (s.item_underline, "", TextCommand::Wrap("<u>", "</u>")),
-            (s.item_strikethrough, "", TextCommand::Wrap("~~", "~~")),
-            (s.item_inline_code, "", TextCommand::Wrap("`", "`")),
-            (s.item_inline_math, "", TextCommand::Wrap("$", "$")),
-            (s.item_superscript, "", TextCommand::Wrap("<sup>", "</sup>")),
-            (s.item_subscript, "", TextCommand::Wrap("<sub>", "</sub>")),
-            (s.item_link, "Ctrl+K", TextCommand::Link),
+            (s.item_bold, "Ctrl+B", "B", TextCommand::Wrap("**", "**")),
+            (s.item_italic, "Ctrl+I", "I", TextCommand::Wrap("*", "*")),
+            (s.item_underline, "", "U", TextCommand::Wrap("<u>", "</u>")),
+            (s.item_strikethrough, "", "S", TextCommand::Wrap("~~", "~~")),
+            (s.item_inline_code, "", "</>", TextCommand::Wrap("`", "`")),
+            (s.item_inline_math, "", "$$", TextCommand::Wrap("$", "$")),
+            (
+                s.item_superscript,
+                "",
+                "x²",
+                TextCommand::Wrap("<sup>", "</sup>"),
+            ),
+            (
+                s.item_subscript,
+                "",
+                "x₂",
+                TextCommand::Wrap("<sub>", "</sub>"),
+            ),
+            (s.item_link, "Ctrl+K", "→", TextCommand::Link),
         ];
-        for (label, shortcut, command) in items {
-            if ui.add_enabled(active, menu_item(label, shortcut)).clicked() {
+        for (label, shortcut, marker, command) in items {
+            if ui
+                .add_enabled(active, menu_item(label, shortcut).marker(marker))
+                .clicked()
+            {
                 self.apply_command(ui.ctx(), command);
             }
         }
-        ui.separator();
+        menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_comment, ""))
             .clicked()
         {
             self.apply_command(ui.ctx(), TextCommand::Wrap("<!-- ", " -->"));
         }
-        ui.separator();
+        menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_line_ending, ""))
             .clicked()
@@ -2114,28 +2134,21 @@ impl Shell {
 
     fn theme_menu(&mut self, ui: &mut Ui) {
         let s = strings(self.lang);
-        let tokens = self.tokens();
-        ui.spacing_mut().button_padding.x += tokens.control.space_lg;
         let current = self.prefs.theme.as_str();
         let mut chosen = None;
-        if check_item(ui, &tokens, current == "Light", s.light, "") {
+        if check_item(ui, current == "Light", s.light, "") {
             chosen = Some("Light");
         }
-        if check_item(ui, &tokens, current == "Dark", s.dark, "") {
+        if check_item(ui, current == "Dark", s.dark, "") {
             chosen = Some("Dark");
         }
-        ui.separator();
-        // The whole preset catalog is long, so it scrolls inside the menu.
-        ScrollArea::vertical()
-            .id_salt("theme presets")
-            .max_height(420.0)
-            .show(ui, |ui| {
-                for theme in colamd_theme::Theme::presets().into_iter().skip(2) {
-                    if check_item(ui, &tokens, current == theme.name, theme.name, "") {
-                        chosen = Some(theme.name);
-                    }
-                }
-            });
+        menu_separator(ui);
+        // The menu frame already scrolls, so the preset catalog just flows.
+        for theme in colamd_theme::Theme::presets().into_iter().skip(2) {
+            if check_item(ui, current == theme.name, theme.name, "") {
+                chosen = Some(theme.name);
+            }
+        }
         if let Some(name) = chosen {
             self.set_theme(name);
         }
@@ -3707,15 +3720,93 @@ impl Shell {
 
 // ── Small parts ────────────────────────────────────────────────────────
 
-/// A flat menu entry with its shortcut right-aligned.
-struct MenuItem<'a> {
+/// One entry of a dropdown menu: a full-width row with a marker gutter, the
+/// label and a right-aligned shortcut. Menus draw these instead of buttons so
+/// every entry lines up, rows stay compact and shortcuts share one edge.
+struct MenuRow<'a> {
     label: &'a str,
     shortcut: &'a str,
+    marker: &'a str,
+    checked: bool,
 }
 
-impl Widget for MenuItem<'_> {
+impl MenuRow<'_> {
+    /// Puts a short glyph (`H1`, `•`, `$$`, ...) in the left gutter.
+    fn marker(mut self, marker: &'static str) -> Self {
+        self.marker = marker;
+        self
+    }
+}
+
+impl Widget for MenuRow<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        let response = ui.add(egui::Button::new(self.label).shortcut_text(self.shortcut));
+        let spacing = ui.spacing().clone();
+        let height = spacing.interact_size.y;
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if !ui.is_rect_visible(rect) {
+            return response;
+        }
+        let visuals = ui.visuals().clone();
+        let enabled = ui.is_enabled();
+        if enabled && response.hovered() {
+            ui.painter().rect_filled(
+                rect,
+                visuals.widgets.hovered.rounding,
+                visuals.widgets.hovered.weak_bg_fill,
+            );
+        }
+        let text_color = if enabled {
+            visuals.widgets.inactive.fg_stroke.color
+        } else {
+            visuals.weak_text_color()
+        };
+        let muted = visuals.weak_text_color();
+        let (label_font, small_font) = (
+            TextStyle::Button.resolve(ui.style()),
+            TextStyle::Small.resolve(ui.style()),
+        );
+        // Wide enough for a three-character marker (`[ ]`, `</>`, `TOC`)
+        // while keeping every label on one column.
+        let gutter = spacing.interact_size.y;
+        let left = rect.left() + spacing.button_padding.x;
+        let middle = rect.center().y;
+        let painter = ui.painter();
+        if self.checked {
+            check_mark(
+                painter,
+                egui::pos2(left + gutter / 2.0, middle),
+                Stroke::new(spacing.interact_size.y / 16.0, text_color),
+            );
+        } else if !self.marker.is_empty() {
+            let marker = painter.layout_no_wrap(self.marker.to_owned(), small_font.clone(), muted);
+            painter.galley(
+                egui::pos2(
+                    left + (gutter - marker.size().x) / 2.0,
+                    middle - marker.size().y / 2.0,
+                ),
+                marker,
+                muted,
+            );
+        }
+        let label = painter.layout_no_wrap(self.label.to_owned(), label_font, text_color);
+        painter.galley(
+            egui::pos2(left + gutter, middle - label.size().y / 2.0),
+            label,
+            text_color,
+        );
+        if !self.shortcut.is_empty() {
+            let shortcut = painter.layout_no_wrap(self.shortcut.to_owned(), small_font, muted);
+            painter.galley(
+                egui::pos2(
+                    rect.right() - spacing.button_padding.x - shortcut.size().x,
+                    middle - shortcut.size().y / 2.0,
+                ),
+                shortcut,
+                muted,
+            );
+        }
         if response.clicked() {
             ui.close_menu();
         }
@@ -3723,9 +3814,41 @@ impl Widget for MenuItem<'_> {
     }
 }
 
-fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> MenuItem<'a> {
-    MenuItem { label, shortcut }
+fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> MenuRow<'a> {
+    MenuRow {
+        label,
+        shortcut,
+        marker: "",
+        checked: false,
+    }
 }
+
+/// One dropdown's body: rows sit flush (each keeps its own hit area), the
+/// popup has a stable width, and a menu taller than the window scrolls instead
+/// of running off the screen.
+fn menu_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let screen = ui.ctx().screen_rect();
+    let width = (screen.width() / 4.0).clamp(220.0, 320.0);
+    ui.set_min_width(width);
+    ui.set_max_width(width);
+    let height = (screen.height() - 90.0).max(200.0);
+    // A popup starts as a small default Area on its first frame; without
+    // growing the body the scroll area would measure against that first guess
+    // and the Area would keep the same size forever.
+    ui.set_max_height(ui.available_height().max(height));
+    egui::ScrollArea::vertical()
+        .max_height(height)
+        .show(ui, add);
+}
+
+/// A group divider with its own breathing room, since rows sit flush.
+fn menu_separator(ui: &mut Ui) {
+    ui.add(egui::Separator::default().spacing(ui.spacing().interact_size.y * 0.4));
+}
+
+/// Gutter markers for the six heading levels.
+const HEADING_MARKERS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
 
 /// A hairline that separates groups inside a horizontal toolbar.
 fn vertical_rule(ui: &mut Ui, tokens: &Tokens) {
@@ -3874,21 +3997,14 @@ fn palette_row(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool) -> Res
 
 /// A toggling menu entry: a plain check mark in the gutter when `checked`,
 /// with no box around it. Returns whether it was clicked.
-fn check_item(ui: &mut Ui, tokens: &Tokens, checked: bool, label: &str, shortcut: &str) -> bool {
-    let response = ui.add(menu_item(label, shortcut));
-    if checked {
-        let gutter = ui.spacing().button_padding.x - tokens.control.space_lg / 2.0;
-        let center = egui::pos2(response.rect.left() + gutter, response.rect.center().y);
-        check_mark(
-            ui.painter(),
-            center,
-            Stroke::new(
-                tokens.control.border_width,
-                style::color(tokens.colors.text),
-            ),
-        );
-    }
-    response.clicked()
+fn check_item(ui: &mut Ui, checked: bool, label: &str, shortcut: &str) -> bool {
+    let row = MenuRow {
+        label,
+        shortcut,
+        marker: "",
+        checked,
+    };
+    ui.add(row).clicked()
 }
 
 /// A check mark centered on `center`: a short stroke down, a long one up.
