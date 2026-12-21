@@ -20,7 +20,7 @@ use eframe::egui::{
 
 use super::images::Images;
 use super::table_grid::{self, GridState};
-use super::{decorations, layout, markdown, syntax};
+use super::{decorations, layout, markdown, math, syntax};
 use crate::commands::table_model;
 use crate::style;
 use crate::tabs::Tab;
@@ -287,6 +287,11 @@ fn text_view(
             &reveal,
         )
     };
+    let formulas = if source {
+        Formulas::default()
+    } else {
+        formulas(ui, &tab.text, &spans.spans, tokens, font_size, &reveal)
+    };
     let focus = page.focus;
     let mut job: LayoutJob =
         layout::job_revealing(&tab.text, &spans.spans, tokens, font_size, width, &reveal);
@@ -296,7 +301,9 @@ fn text_view(
     layout::align_markers(&mut job, &spans.spans, &|piece, format| {
         measure(ui, piece, format)
     });
-    layout::image_rows(&mut job, &pictures.rows);
+    let mut reserved = pictures.rows.clone();
+    reserved.extend(formulas.rows.iter().cloned());
+    layout::image_rows(&mut job, &reserved);
     let galley = ui.fonts(|fonts| fonts.layout_job(job));
     // In focus mode the chrome off the caret's line fades with the text.
     let focus_line = focus.then(|| {
@@ -316,7 +323,7 @@ fn text_view(
     }
     decorations::language_labels(ui, origin, &galley, &spans.spans, width, tokens);
 
-    let rows = pictures.rows.clone();
+    let rows = reserved;
     let layouter_spans = spans.clone();
     let mut layouter = move |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
         let fallback;
@@ -380,6 +387,15 @@ fn text_view(
         width,
         tokens,
         images,
+    );
+    draw_formulas(
+        ui,
+        &view.galley,
+        view.galley_pos,
+        &formulas.drawn,
+        width,
+        tokens,
+        font_size,
     );
     // A task item's box is chrome, not text: a click on it flips the source
     // instead of only placing the caret.
@@ -636,8 +652,10 @@ fn segment_editor(
         images,
         &reveal,
     );
+    let formulas = formulas(ui, original, &local_spans, tokens, font_size, &reveal);
     let focus = page.focus;
-    let picture_rows = pictures.rows.clone();
+    let mut picture_rows = pictures.rows.clone();
+    picture_rows.extend(formulas.rows.iter().cloned());
     let build = |ui: &Ui, text: &str, width: f32| -> LayoutJob {
         let mut job = layout::job_revealing(text, &local_spans, tokens, font_size, width, &reveal);
         layout::image_rows(&mut job, &picture_rows);
@@ -688,6 +706,15 @@ fn segment_editor(
         width,
         tokens,
         images,
+    );
+    draw_formulas(
+        ui,
+        &output.galley,
+        output.galley_pos,
+        &formulas.drawn,
+        width,
+        tokens,
+        font_size,
     );
     if output.response.changed() {
         replacements.push((global.clone(), local));
@@ -1055,6 +1082,151 @@ fn draw_pictures(
             Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+    }
+}
+
+/// A formula drawn over its hidden source.
+struct Formula {
+    source: Range<usize>,
+    layout: math::MathLayout,
+    centered: bool,
+}
+
+/// What the page does with the formulas of a document.
+#[derive(Default)]
+struct Formulas {
+    /// Source ranges and the space each formula takes, for the text layout.
+    rows: Vec<layout::Reserve>,
+    /// The formulas to paint over their hidden source.
+    drawn: Vec<Formula>,
+}
+
+/// Finds the math spans of a document and measures their formulas. The line
+/// holding the caret, `reveal`, shows its source instead, so the formula can
+/// be edited; math spanning several lines keeps its source too.
+fn formulas(
+    ui: &Ui,
+    text: &str,
+    spans: &[markdown::Span],
+    tokens: &Tokens,
+    font_size: f32,
+    reveal: &Range<usize>,
+) -> Formulas {
+    let mut formulas = Formulas::default();
+    let margin = tokens.control.space_md;
+    let color = style::color(tokens.colors.text);
+    for span in spans
+        .iter()
+        .filter(|span| span.style.math && !span.style.marker)
+    {
+        let line = line_at(text, char_index(text, span.range.start));
+        if line.start <= reveal.end && reveal.start < line.end {
+            continue;
+        }
+        // A line of a code block is code, even when it looks like math.
+        if spans.iter().any(|other| {
+            other.style.code_block && other.range.start < line.end && line.start < other.range.end
+        }) {
+            continue;
+        }
+        let Some(tex) = text.get(span.range.clone()) else {
+            continue;
+        };
+        if tex.contains('\n') {
+            continue;
+        }
+        let Some(layout) = math::layout(ui, tex, font_size, color) else {
+            continue;
+        };
+        // Display math alone on its line is centered like an image; otherwise
+        // it sits where its source is.
+        let trimmed = text[line.clone()].trim();
+        let centered =
+            span.style.math_display && trimmed.starts_with("$$") && trimmed.ends_with("$$");
+        if centered {
+            formulas.rows.push(layout::Reserve {
+                source: line.clone(),
+                size: Vec2::new(0.0, layout.size.y + 2.0 * margin),
+            });
+            formulas.drawn.push(Formula {
+                source: line,
+                layout,
+                centered,
+            });
+        } else {
+            // image_rows spreads `target - chars` over the gaps of the hidden
+            // source, whose glyphs keep their natural advance at 1pt. Asking
+            // for `formula + chars - natural` makes the source end up exactly
+            // one formula wide.
+            let natural = ui.fonts(|fonts| {
+                fonts
+                    .layout_no_wrap(
+                        tex.to_owned(),
+                        FontId::new(1.0, FontFamily::Proportional),
+                        Color32::WHITE,
+                    )
+                    .size()
+                    .x
+            });
+            let chars = tex.chars().count() as f32;
+            formulas.rows.push(layout::Reserve {
+                source: span.range.clone(),
+                size: Vec2::new(layout.size.x + chars - natural, layout.size.y),
+            });
+            formulas.drawn.push(Formula {
+                source: span.range.clone(),
+                layout,
+                centered,
+            });
+        }
+    }
+    formulas
+}
+
+/// Paints each formula over its hidden source: centered in `width` for display
+/// math, in place otherwise.
+fn draw_formulas(
+    ui: &Ui,
+    galley: &Galley,
+    galley_pos: Pos2,
+    formulas: &[Formula],
+    width: f32,
+    tokens: &Tokens,
+    font_size: f32,
+) {
+    let painter = ui.painter();
+    let color = style::color(tokens.colors.text);
+    // The formula's baseline must land on the row's text baseline. Row glyphs
+    // are bottom-aligned, so the text baseline sits one descent above the
+    // row's bottom.
+    let descent = {
+        let font = FontId::new(font_size, FontFamily::Proportional);
+        let probe = ui.fonts(|fonts| fonts.layout_no_wrap("x".to_owned(), font, Color32::WHITE));
+        let height = probe.size().y;
+        let ascent = probe
+            .rows
+            .first()
+            .and_then(|row| row.glyphs.first())
+            .map_or(height, |glyph| glyph.font_ascent);
+        (height - ascent).max(0.0)
+    };
+    for formula in formulas {
+        let Some(before) = galley.text().get(..formula.source.start) else {
+            continue;
+        };
+        let at = galley.pos_from_ccursor(CCursor::new(before.chars().count()));
+        let origin = if formula.centered {
+            egui::pos2(
+                galley_pos.x + (width - formula.layout.size.x) / 2.0,
+                at.top() + galley_pos.y + tokens.control.space_md,
+            )
+        } else {
+            egui::pos2(
+                at.left() + galley_pos.x,
+                at.bottom() + galley_pos.y - descent - formula.layout.baseline,
+            )
+        };
+        math::paint(painter, origin, &formula.layout, color);
     }
 }
 

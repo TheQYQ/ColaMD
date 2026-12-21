@@ -9,6 +9,7 @@ pub mod find;
 pub mod images;
 mod layout;
 mod markdown;
+mod math;
 mod syntax;
 mod table_grid;
 mod view;

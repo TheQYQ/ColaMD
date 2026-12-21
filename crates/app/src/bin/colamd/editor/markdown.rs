@@ -59,6 +59,10 @@ pub struct Style {
     pub footnote: bool,
     /// A footnote definition block (`[^1]: …`).
     pub footnote_definition: bool,
+    /// Math content (`$…$`), drawn as a formula.
+    pub math: bool,
+    /// Display math (`$$…$$`), drawn centered on its line.
+    pub math_display: bool,
     /// A marker on the caret's line: shown as source, still muted.
     pub revealed: bool,
     /// What kind of code this is, for syntax colouring inside a code block.
@@ -86,8 +90,10 @@ pub fn spans(text: &str) -> Vec<Span> {
     let mut raw: Vec<(Range<usize>, Style)> = Vec::new();
     // Tables are enabled because the `TableHead` spans below need their events;
     // footnotes so a reference and its definition are not just literal text.
-    let options =
-        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES;
+    let options = Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_MATH;
     for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
         match event {
             Event::Start(tag) => {
@@ -160,6 +166,14 @@ pub fn spans(text: &str) -> Vec<Span> {
                 let mut style = active(&frames);
                 style.footnote = true;
                 raw.push((range, style));
+            }
+            Event::InlineMath(_) => {
+                record_content(&mut frames, &range);
+                push_math(&mut raw, range, false, active(&frames));
+            }
+            Event::DisplayMath(_) => {
+                record_content(&mut frames, &range);
+                push_math(&mut raw, range, true, active(&frames));
             }
             Event::Rule => {
                 record_content(&mut frames, &range);
@@ -330,6 +344,8 @@ fn merge(a: Style, b: Style) -> Style {
         marker: a.marker || b.marker,
         footnote: a.footnote || b.footnote,
         footnote_definition: a.footnote_definition || b.footnote_definition,
+        math: a.math || b.math,
+        math_display: a.math_display || b.math_display,
         revealed: a.revealed || b.revealed,
         task: a.task.or(b.task),
         code_token: a.code_token.or(b.code_token),
@@ -443,6 +459,32 @@ fn code_content(text: &str, range: &Range<usize>) -> Range<usize> {
         end -= 1;
     }
     start..end
+}
+
+/// Records a math event: the `$` delimiters become markers, the TeX between
+/// them keeps a math style so the view can draw the formula over its source.
+fn push_math(
+    raw: &mut Vec<(Range<usize>, Style)>,
+    range: Range<usize>,
+    display: bool,
+    mut style: Style,
+) {
+    let delimiter = if display { 2 } else { 1 };
+    let start = (range.start + delimiter).min(range.end);
+    let end = range.end.saturating_sub(delimiter).max(start);
+    style.math = true;
+    style.math_display = display;
+    let mut marker = style;
+    marker.marker = true;
+    if range.start < start {
+        raw.push((range.start..start, marker));
+    }
+    if start < end {
+        raw.push((start..end, style));
+    }
+    if end < range.end {
+        raw.push((end..range.end, marker));
+    }
 }
 
 /// An image in the text: the range of its whole source (`![alt](target)`) and
