@@ -536,13 +536,25 @@ struct Shell {
 
 impl Shell {
     fn new(prefs: colamd_config::Preferences) -> Self {
+        let mut shell = Self::blank(prefs);
+        // A path on the command line wins over the last session's documents.
+        if std::env::args_os().len() > 1 {
+            shell.open_arguments();
+        } else {
+            shell.open_session();
+        }
+        shell
+    }
+
+    /// A fresh shell with no documents; [`Shell::new`] restores the session.
+    fn blank(prefs: colamd_config::Preferences) -> Self {
         let tokens = Tokens::preset(&prefs.theme).unwrap_or_else(Tokens::light);
         let window_size = prefs
             .window_size
             .map_or(egui::vec2(1040.0, 807.0), |(w, h)| egui::vec2(w, h));
         let (font_size, line_height, content_width) =
             (prefs.font_size, prefs.line_height, prefs.content_width);
-        let mut shell = Self {
+        Self {
             lang: if prefs.lang == "zh" {
                 Lang::Zh
             } else {
@@ -595,14 +607,7 @@ impl Shell {
             export_status: None,
             resize: None,
             chrome_applied: false,
-        };
-        // A path on the command line wins over the last session's documents.
-        if std::env::args_os().len() > 1 {
-            shell.open_arguments();
-        } else {
-            shell.open_session();
         }
-        shell
     }
 
     /// Reopens the documents of the last run, skipping ones that are gone.
@@ -1521,6 +1526,9 @@ impl Shell {
     /// both. Only while the editor has the focus, so fields and menus keep
     /// their own meaning for the key.
     fn handle_tab(&mut self, ctx: &egui::Context) {
+        if self.readonly || self.source || self.palette.open || self.modal_open() {
+            return;
+        }
         let Some(index) = self.active else {
             return;
         };
@@ -1573,12 +1581,12 @@ impl Shell {
     /// the next line, and clears an empty item to leave the block. Runs before
     /// the editor draws, so the TextEdit sees the final text and cursor.
     fn handle_enter(&mut self, ctx: &egui::Context) {
+        if self.readonly || self.source || self.palette.open || self.modal_open() {
+            return;
+        }
         let Some(index) = self.active else {
             return;
         };
-        if self.readonly {
-            return;
-        }
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
@@ -1596,13 +1604,16 @@ impl Shell {
                     .iter()
                     .any(|event| matches!(event, Event::Ime(_)))
         });
-        if !plain || !ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter)) {
+        if !plain {
             return;
         }
         let selection = editor::selection(ctx, id);
         let Some(outcome) = commands::continue_block(&tab.text, selection) else {
             return;
         };
+        if !ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter)) {
+            return;
+        }
         tab.text = outcome.text;
         tab.edited();
         editor::select_chars(ctx, id, outcome.selection, true);
@@ -6086,5 +6097,90 @@ mod tests {
         assert_ne!(en.item_image, zh.item_image);
         assert!(!en.image_filter.trim().is_empty());
         assert!(!zh.image_filter.trim().is_empty());
+    }
+
+    fn key_event(key: egui::Key) -> egui::RawInput {
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn shell_with_tab(id: u64, text: &str) -> (Shell, egui::Id) {
+        let mut shell = Shell::blank(colamd_config::Preferences::default());
+        let mut tab = Tab::new(id);
+        tab.text = text.to_owned();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        (shell, editor::edit_id(id))
+    }
+
+    #[test]
+    fn enter_is_left_to_the_text_edit_when_no_marker_continues() {
+        let ctx = egui::Context::default();
+        let (mut shell, id) = shell_with_tab(1, "hello");
+        let mut still_queued = false;
+        let _ = ctx.run(key_event(egui::Key::Enter), |ctx| {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            shell.handle_enter(ctx);
+            still_queued = ctx.input(|input| input.key_pressed(egui::Key::Enter));
+        });
+        assert!(
+            still_queued,
+            "ordinary paragraphs must keep Enter for the TextEdit"
+        );
+        assert_eq!(shell.tabs[0].text, "hello");
+    }
+
+    #[test]
+    fn enter_continues_a_list_and_consumes_the_key() {
+        let ctx = egui::Context::default();
+        let (mut shell, id) = shell_with_tab(2, "- item");
+        let mut still_queued = true;
+        let _ = ctx.run(key_event(egui::Key::Enter), |ctx| {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            editor::select_chars(ctx, id, 6..6, false);
+            shell.handle_enter(ctx);
+            still_queued = ctx.input(|input| input.key_pressed(egui::Key::Enter));
+        });
+        assert!(
+            !still_queued,
+            "handled Enter must not also reach the TextEdit"
+        );
+        assert_eq!(shell.tabs[0].text, "- item\n- ");
+        assert!(shell.tabs[0].is_dirty());
+    }
+
+    #[test]
+    fn shortcuts_leave_keys_alone_under_a_dialog_or_in_source_mode() {
+        let ctx = egui::Context::default();
+        let (mut shell, id) = shell_with_tab(3, "- item");
+        shell.about = true;
+        let mut dialog_enter = true;
+        let _ = ctx.run(key_event(egui::Key::Enter), |ctx| {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            editor::select_chars(ctx, id, 6..6, false);
+            shell.handle_enter(ctx);
+            dialog_enter = ctx.input(|input| input.key_pressed(egui::Key::Enter));
+        });
+        assert!(dialog_enter, "a dialog keeps Enter for its own controls");
+        assert_eq!(shell.tabs[0].text, "- item");
+
+        shell.about = false;
+        shell.source = true;
+        let mut source_tab = true;
+        let _ = ctx.run(key_event(egui::Key::Tab), |ctx| {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            shell.handle_tab(ctx);
+            source_tab = ctx.input(|input| input.key_pressed(egui::Key::Tab));
+        });
+        assert!(source_tab, "Tab in source mode belongs to the TextEdit");
+        assert_eq!(shell.tabs[0].text, "- item");
     }
 }
