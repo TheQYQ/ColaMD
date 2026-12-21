@@ -7,9 +7,11 @@
 //! Loading never fails: a missing, unreadable or corrupt file simply yields
 //! [`Preferences::default`].
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -81,30 +83,44 @@ impl Default for Preferences {
 /// `~/.config/colamd-rs`. The `-rs` suffix keeps the Rust rewrite away from
 /// the original Electron app's own preferences file in `%APPDATA%\colamd`.
 fn config_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os(CONFIG_DIR_ENV) {
+    resolve_config_dir(
+        non_empty(std::env::var_os(CONFIG_DIR_ENV)),
+        platform_config_dir(),
+        non_empty(std::env::var_os("XDG_CONFIG_HOME")),
+        non_empty(std::env::var_os("HOME")),
+    )
+}
+
+/// Applies the documented precedence: explicit override, platform directory,
+/// `$XDG_CONFIG_HOME`, then `~/.config`.
+fn resolve_config_dir(
+    explicit: Option<OsString>,
+    platform: Option<PathBuf>,
+    xdg: Option<OsString>,
+    home: Option<OsString>,
+) -> Option<PathBuf> {
+    if let Some(dir) = explicit {
         return Some(PathBuf::from(dir));
     }
-    platform_config_dir()
-        .or_else(xdg_config_dir)
-        .or_else(home_config_dir)
+    platform
+        .or_else(|| xdg.map(|base| PathBuf::from(base).join("colamd-rs")))
+        .or_else(|| home.map(|home| PathBuf::from(home).join(".config").join("colamd-rs")))
+}
+
+/// An empty variable (e.g. `COLAMD_CONFIG_DIR=`) would resolve to the current
+/// directory, so it counts as unset.
+fn non_empty(value: Option<OsString>) -> Option<OsString> {
+    value.filter(|value| !value.is_empty())
 }
 
 #[cfg(windows)]
 fn platform_config_dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|base| PathBuf::from(base).join("colamd-rs"))
+    non_empty(std::env::var_os("APPDATA")).map(|base| PathBuf::from(base).join("colamd-rs"))
 }
 
 #[cfg(not(windows))]
 fn platform_config_dir() -> Option<PathBuf> {
     None
-}
-
-fn xdg_config_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME").map(|base| PathBuf::from(base).join("colamd-rs"))
-}
-
-fn home_config_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config").join("colamd-rs"))
 }
 
 /// Path of the preferences file, or `None` when no config directory can be
@@ -125,7 +141,10 @@ pub fn load() -> Preferences {
 pub fn load_from(path: &Path) -> Preferences {
     fs::read_to_string(path)
         .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(|text| {
+            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+            serde_json::from_str(text).ok()
+        })
         .unwrap_or_default()
 }
 
@@ -169,8 +188,13 @@ pub fn save_to(path: &Path, prefs: &Preferences) -> io::Result<()> {
 
 /// Sibling temporary path used for the atomic write.
 fn temp_path(path: &Path) -> PathBuf {
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}.tmp", std::process::id()));
+    name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     path.with_file_name(name)
 }
 
@@ -334,5 +358,57 @@ mod tests {
                 Some(CONFIG_FILE_NAME)
             );
         }
+    }
+
+    #[test]
+    fn utf8_bom_is_stripped_before_parsing() {
+        let dir = TempDir::new("bom");
+        let path = dir.join("preferences.json");
+        fs::write(&path, "\u{feff}{\"theme\": \"Dark\"}").expect("write bom file");
+
+        assert_eq!(load_from(&path).theme, "Dark");
+    }
+
+    #[test]
+    fn temp_paths_are_unique_and_cleaned_up() {
+        let dir = TempDir::new("temp-names");
+        let path = dir.join("preferences.json");
+
+        let first = temp_path(&path);
+        let second = temp_path(&path);
+        assert_ne!(first, second);
+        assert_eq!(first.parent(), path.parent());
+
+        save_to(&path, &sample()).expect("save preferences");
+        let names: Vec<String> = fs::read_dir(&dir.0)
+            .expect("read scratch dir")
+            .map(|entry| {
+                entry
+                    .expect("dir entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, vec!["preferences.json".to_owned()]);
+    }
+
+    #[test]
+    fn empty_env_values_are_treated_as_unset() {
+        let home = OsString::from("/home/user");
+        let xdg = non_empty(Some(OsString::new()));
+        assert_eq!(xdg, None);
+        assert_eq!(
+            resolve_config_dir(None, None, xdg, Some(home.clone())),
+            Some(
+                PathBuf::from(home.clone())
+                    .join(".config")
+                    .join("colamd-rs")
+            )
+        );
+        assert_eq!(
+            resolve_config_dir(Some(OsString::from("/portable")), None, Some(home), None),
+            Some(PathBuf::from("/portable"))
+        );
     }
 }
