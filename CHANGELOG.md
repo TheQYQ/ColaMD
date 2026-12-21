@@ -47,7 +47,8 @@ and this project adheres to
 - Wrapped list, task and blockquote items keep a hanging indent aligned with the
   item text. Enter continues those blocks (including nested and ordered markers)
   and exits empty items, including ordered items after multi-line items or table
-  rows; Ctrl+Click opens links, including in table cells.
+  rows; malformed or non-table pipe lines (headings, fences, lists, HTML-starting
+  headers) are not mistaken for tables. Ctrl+Click opens links, including in table cells.
 - The Edit menu offers Undo/Redo across whole documents and table cells. The
   command palette now lists 72 commands including heading levels 1–6 and
   paragraph/format/edit commands, Ctrl+Shift+M inserts a math block, zoom is

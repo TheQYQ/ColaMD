@@ -100,11 +100,12 @@
 >   与删除；原子写使用唯一临时名并清理失败残留；允许仅改大小写的重命名；大纲修正多行 Setext 标题、
 >   表格/HTML 边界与引用识别，并收窄表格近似判定（ATX 标题、围栏、HTML 块、列数不匹配、不打断段落）；
 >   配置加载剥 UTF-8 BOM 并安全处理空环境目录；版本历史失败时不留孤儿。Enter 续写还覆盖多行列表项之后
->   与表格行之后的有序标记。
+>   与表格行之后的有序标记，且不会把畸形表头、标题、围栏、列表或 HTML 开头的管道文本误当表格。
 > - 当前限制：LaTeX 仍是内嵌字体的子集（不支持的语法保留源码）；表格内展示公式与 `\begin{…}` 环境
 >   等仍按源码显示；悬挂缩进由排版层完成，极宽内容在窄窗口可能触及右侧裁切；大纲的表格识别是近似
->   模型（表体遇到不含 `|` 的行即结束，与 pulldown-cmark 对无管道表体行的处理不同）。
-> 四道门禁全绿（fmt / clippy / test / build），测试 404 项。
+>   模型（表体遇到不含 `|` 的行即结束，与 pulldown-cmark 对无管道表体行的处理不同）；Enter 续写
+>   保守地把以 `<` 开头的候选表头排除，因此列表不会在内联 HTML 表头之后自动续号。
+> 四道门禁全绿（fmt / clippy / test / build），测试 405 项。
 
 ---
 
@@ -139,7 +140,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（404 个）
+**测试**：`cargo test --workspace` 全绿（405 个）
 
 **CI**：`.github/workflows/ci.yml`（fmt / clippy / test / build，ubuntu + windows 双腿）。
 
