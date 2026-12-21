@@ -2,6 +2,9 @@
 
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Reads a file and decodes its text content.
 pub fn read_text_file(path: &Path) -> io::Result<crate::encoding::DetectedEncoding> {
@@ -19,13 +22,30 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
     let filename = path.file_name().unwrap_or_default();
 
     // Temp file in the same directory (rename across filesystems fails).
+    // A pid + counter suffix keeps concurrent writers (other ColaMD windows,
+    // another app's sibling temp file) from clobbering each other's temp.
     let mut temp_path = parent.to_path_buf();
-    temp_path.push(format!(".{}.tmp", filename.to_string_lossy()));
+    temp_path.push(format!(
+        ".{}.{}.{}.tmp",
+        filename.to_string_lossy(),
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
 
-    std::fs::write(&temp_path, data)?;
-    std::fs::rename(&temp_path, path)?;
+    let result = std::fs::write(&temp_path, data).and_then(|()| {
+        // Renaming over the target would otherwise reset its permissions to
+        // the process defaults on Unix.
+        #[cfg(unix)]
+        if let Ok(metadata) = std::fs::metadata(path) {
+            let _ = std::fs::set_permissions(&temp_path, metadata.permissions());
+        }
+        std::fs::rename(&temp_path, path)
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp_path);
+    }
 
-    Ok(())
+    result
 }
 
 #[cfg(test)]
@@ -63,5 +83,59 @@ mod tests {
         assert_eq!(entries.len(), 1, "temp file should be renamed away");
 
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn failed_atomic_write_leaves_no_temp_file() {
+        let dir = std::env::temp_dir().join(format!("colamd-fs-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Renaming a file over an existing directory fails.
+        let target = dir.join("taken.md");
+        std::fs::create_dir(&target).unwrap();
+
+        assert!(atomic_write(&target, b"data").is_err());
+
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, [std::ffi::OsString::from("taken.md")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn atomic_write_leaves_similar_named_file_alone() {
+        let dir = std::env::temp_dir().join(format!("colamd-fs-near-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("note.md");
+        let neighbour = dir.join(".note.md.tmp");
+        std::fs::write(&neighbour, "keep").unwrap();
+
+        atomic_write(&path, b"note").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&neighbour).unwrap(), "keep");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "note");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_preserves_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("colamd-fs-perm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("private.md");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        atomic_write(&path, b"new").unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
