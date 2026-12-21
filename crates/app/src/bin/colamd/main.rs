@@ -5,14 +5,14 @@
 //! the desk, above a quiet footer.
 
 mod chrome;
-#[path = "pdf_export.rs"]
-mod pdf_export;
 mod commands;
 mod editor;
 mod fonts;
 #[path = "../../i18n.rs"]
 #[allow(dead_code)]
 mod i18n;
+#[path = "pdf_export.rs"]
+mod pdf_export;
 mod style;
 mod tabs;
 
@@ -798,6 +798,7 @@ impl Shell {
         };
         let title = tab.name(self.untitled()).to_owned();
         let markdown = tab.text.clone();
+        let source = tab.path.clone();
         let default_name = title
             .strip_suffix(".md")
             .or_else(|| title.strip_suffix(".markdown"))
@@ -809,7 +810,7 @@ impl Shell {
         else {
             return;
         };
-        match pdf_export::write_pdf(&markdown, &title, &path) {
+        match pdf_export::write_pdf(&markdown, &title, &path, source.as_deref()) {
             Ok(()) => {
                 self.export_status = Some(format!("PDF: {}", path.display()));
             }
@@ -823,6 +824,7 @@ impl Shell {
         };
         let title = tab.name(self.untitled()).to_owned();
         let markdown = tab.text.clone();
+        let source = tab.path.clone();
         let path = std::env::temp_dir().join(format!(
             "colamd-print-{}-{}-{}.pdf",
             std::process::id(),
@@ -832,12 +834,13 @@ impl Shell {
                 .map(|elapsed| elapsed.as_millis())
                 .unwrap_or(0)
         ));
-        if let Err(error) = pdf_export::write_pdf(&markdown, &title, &path) {
+        if let Err(error) = pdf_export::write_pdf(&markdown, &title, &path, source.as_deref()) {
             self.error = Some((path, error));
             return;
         }
-        if let Err(error) = chrome::print_pdf(&path) {
-            self.error = Some((path.clone(), error));
+        if chrome::print_pdf(&path).is_err() {
+            let message = strings(self.lang).print_failed.to_string();
+            self.error = Some((path.clone(), message));
         }
         self.print_temps.push(path);
     }

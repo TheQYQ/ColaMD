@@ -13,10 +13,19 @@ pub fn apply() -> bool {
     true
 }
 
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug)]
+pub enum PrintError {
+    Shell,
+}
+
 /// Asks the platform shell to print a PDF using its registered print handler.
 #[cfg(not(windows))]
-pub fn print_pdf(_path: &std::path::Path) -> Result<(), String> {
-    Err("System printing is unavailable on this platform; export PDF instead.".to_string())
+pub fn print_pdf(_path: &std::path::Path) -> Result<(), std::io::Error> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "system printing is unavailable; export PDF instead",
+    ))
 }
 
 #[cfg(windows)]
@@ -24,7 +33,7 @@ pub use win::{apply, print_pdf};
 
 #[cfg(windows)]
 mod win {
-    use std::ffi::{c_void, OsStr};
+    use std::ffi::{OsStr, c_void};
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
 
@@ -116,7 +125,7 @@ mod win {
     }
 
     /// ShellExecute returns a value <= 32 when no print handler accepted.
-    pub fn print_pdf(path: &Path) -> Result<(), String> {
+    pub fn print_pdf(path: &Path) -> Result<(), super::PrintError> {
         let operation = wide(OsStr::new("print"));
         let file = path
             .canonicalize()
@@ -141,9 +150,7 @@ mod win {
         if result > 32 {
             Ok(())
         } else {
-            Err(format!(
-                "The system could not print this PDF (ShellExecute code {result}). Export the PDF and print it from a PDF reader."
-            ))
+            Err(super::PrintError::Shell)
         }
     }
 }
