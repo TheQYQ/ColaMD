@@ -537,6 +537,7 @@ struct Shell {
 impl Shell {
     fn new(prefs: colamd_config::Preferences) -> Self {
         let mut shell = Self::blank(prefs);
+        shell.recovered = tabs::recover(&recovery_root());
         // A path on the command line wins over the last session's documents.
         if std::env::args_os().len() > 1 {
             shell.open_arguments();
@@ -599,7 +600,7 @@ impl Shell {
             history: VersionHistory::new(&history_root()),
             versions: Vec::new(),
             versions_open: false,
-            recovered: tabs::recover(&recovery_root()),
+            recovered: Vec::new(),
             backup_at: std::time::Instant::now(),
             autosave_at: std::time::Instant::now(),
             window_size,
