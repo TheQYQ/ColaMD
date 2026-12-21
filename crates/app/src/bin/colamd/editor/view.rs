@@ -359,20 +359,27 @@ fn text_view(
         formulas(ui, &tab.text, &spans.spans, tokens, font_size, &reveal)
     };
     let focus = page.focus;
-    let mut job: LayoutJob =
-        layout::job_revealing(&tab.text, &spans.spans, tokens, font_size, width, &reveal);
-    let tables = layout::align_tables(&mut job, &spans.spans, tokens, &|piece, format| {
-        measure(ui, piece, format)
-    });
-    layout::align_markers(&mut job, &spans.spans, &|piece, format| {
-        measure(ui, piece, format)
-    });
     let mut reserved = pictures.rows.clone();
     reserved.extend(formulas.rows.iter().cloned());
-    layout::image_rows(&mut job, &reserved);
-    // Chrome and the widget must measure the same rows, so every galley gets
-    // the hanging indent: this pre-layout and the layouter below alike.
-    let galley = layout::hang(ui.fonts(|fonts| fonts.layout_job(job)), &spans.spans);
+    // Chrome and the widget must measure the same rows, so both hang the same
+    // way: a hung row wraps at the width left beside its indent.
+    let mut tables = None;
+    let galley = layout::hang_fitted(width, &spans.spans, |wrap| {
+        let mut job: LayoutJob =
+            layout::job_revealing(&tab.text, &spans.spans, tokens, font_size, wrap, &reveal);
+        tables = Some(layout::align_tables(
+            &mut job,
+            &spans.spans,
+            tokens,
+            &|piece, format| measure(ui, piece, format),
+        ));
+        layout::align_markers(&mut job, &spans.spans, &|piece, format| {
+            measure(ui, piece, format)
+        });
+        layout::image_rows(&mut job, &reserved);
+        ui.fonts(|fonts| fonts.layout_job(job))
+    });
+    let tables = tables.unwrap_or_default();
     // In focus mode the chrome off the caret's line fades with the text.
     let focus_line = focus.then(|| {
         let from = galley.pos_from_ccursor(CCursor::new(char_index(&tab.text, reveal.start)));
@@ -404,21 +411,23 @@ fn text_view(
         } else {
             layouter_spans.spans.as_slice()
         };
-        let mut job: LayoutJob =
-            layout::job_revealing(text, spans, tokens, font_size, width, &reveal);
-        layout::align_tables(&mut job, spans, tokens, &|piece, format| {
-            measure(ui, piece, format)
-        });
-        layout::align_markers(&mut job, spans, &|piece, format| measure(ui, piece, format));
-        // Reserved image rows refer to byte offsets of the text they were
-        // measured from, so they cannot be placed over a just-edited buffer.
-        if !edited {
-            layout::image_rows(&mut job, &rows);
-        }
-        if focus {
-            layout::dim_outside(&mut job, &reveal, tokens);
-        }
-        layout::hang(ui.fonts(|fonts| fonts.layout_job(job)), spans)
+        layout::hang_fitted(width, spans, |wrap| {
+            let mut job: LayoutJob =
+                layout::job_revealing(text, spans, tokens, font_size, wrap, &reveal);
+            layout::align_tables(&mut job, spans, tokens, &|piece, format| {
+                measure(ui, piece, format)
+            });
+            layout::align_markers(&mut job, spans, &|piece, format| measure(ui, piece, format));
+            // Reserved image rows refer to byte offsets of the text they were
+            // measured from, so they cannot be placed over a just-edited buffer.
+            if !edited {
+                layout::image_rows(&mut job, &rows);
+            }
+            if focus {
+                layout::dim_outside(&mut job, &reveal, tokens);
+            }
+            ui.fonts(|fonts| fonts.layout_job(job))
+        })
     };
     // A read-only page hands egui an immutable `&str` buffer: the widget stays
     // clickable (so text can be selected and copied) but every edit is a no-op.
@@ -764,8 +773,10 @@ fn segment_editor(
     let origin = ui.cursor().min;
     // Build outside the font lock: `align_markers` measures through
     // `ui.fonts`, and re-entering the lock from inside it deadlocks.
-    let job = build(ui, &local, width, &local_spans, true);
-    let galley = layout::hang(ui.fonts(|fonts| fonts.layout_job(job)), &local_spans);
+    let galley = layout::hang_fitted(width, &local_spans, |wrap| {
+        let job = build(ui, &local, wrap, &local_spans, true);
+        ui.fonts(|fonts| fonts.layout_job(job))
+    });
     let focus_line = focus.then(|| {
         let from = galley.pos_from_ccursor(CCursor::new(char_index(original, reveal.start)));
         let to = galley.pos_from_ccursor(CCursor::new(char_index(original, reveal.end)));
@@ -791,8 +802,10 @@ fn segment_editor(
             fallback = parse_spans(text, false);
             (fallback.as_slice(), false)
         };
-        let job = build(ui, text, width, spans, reserve_rows);
-        layout::hang(ui.fonts(|fonts| fonts.layout_job(job)), spans)
+        layout::hang_fitted(width, spans, |wrap| {
+            let job = build(ui, text, wrap, spans, reserve_rows);
+            ui.fonts(|fonts| fonts.layout_job(job))
+        })
     };
     // Same read-only buffer as the plain page: selectable but uneditable.
     let mut readonly_text = local.as_str();
@@ -1403,11 +1416,6 @@ fn formulas(
         // The end is the first byte of the closing `$$`, which may be on a
         // later line than the last TeX byte.
         let multiline = tex.contains('\n');
-        // A row break would flatten to a space in this one-line math layout;
-        // keep multi-line source visible until rows can be laid out.
-        if multiline && tex.contains("\\\\") {
-            continue;
-        }
         // Multi-line math ends before the line break ahead of its closing `$$`.
         let closing = if text[span.range.end..].starts_with("\r\n") {
             span.range.end + 2
@@ -1643,11 +1651,35 @@ mod tests {
     }
 
     #[test]
-    fn multiline_display_math_with_row_break_keeps_its_source() {
+    fn multiline_display_math_with_row_break_is_one_centered_formula() {
         let text = "before\n$$\na=b \\\\ c=d\n$$\nafter";
         let formulas = formulas_in(text, &(text.len()..text.len()));
-        assert!(formulas.rows.is_empty());
-        assert!(formulas.drawn.is_empty());
+        assert_eq!(formulas.rows.len(), 3);
+        assert_eq!(formulas.rows[0].source, 7..9);
+        assert_eq!(formulas.rows[1].source, 10..20);
+        assert_eq!(formulas.rows[2].source, 21..23);
+        assert!(formulas.rows[0].size.y > 0.0);
+        assert_eq!(formulas.rows[1].size, Vec2::ZERO);
+        assert_eq!(formulas.rows[2].size, Vec2::ZERO);
+        assert_eq!(formulas.drawn.len(), 1);
+        assert!(formulas.drawn[0].centered);
+        assert_eq!(formulas.drawn[0].source, 7..23);
+    }
+
+    #[test]
+    fn multiline_display_math_with_matrix_is_one_centered_formula() {
+        let text = "before\n$$\n\\begin{pmatrix}\na & b \\\\\nc & d\n\\end{pmatrix}\n$$\nafter";
+        let formulas = formulas_in(text, &(text.len()..text.len()));
+        assert_eq!(formulas.rows.len(), 6);
+        assert_eq!(formulas.drawn.len(), 1);
+        assert!(formulas.drawn[0].centered);
+        assert!(formulas.rows[0].size.y > 0.0);
+        for row in &formulas.rows[1..] {
+            assert_eq!(row.size, Vec2::ZERO);
+        }
+        let plain_text = "before\n$$\na=b\n$$\nafter";
+        let plain = formulas_in(plain_text, &(plain_text.len()..plain_text.len()));
+        assert!(formulas.rows[0].size.y > plain.rows[0].size.y);
     }
 
     #[test]
@@ -2273,5 +2305,126 @@ mod tests {
         assert_eq!(tab.text.matches('x').count(), 1, "{}", tab.text);
         assert!(tab.text.starts_with("x第一段**中文**文字"), "{}", tab.text);
         assert!(tab.text.contains("| 列 | 值 |"), "{}", tab.text);
+    }
+
+    /// Paints `text` on a `width` wide page and returns the galleys the page
+    /// drew, as the widget handed them to the painter.
+    fn painted_galleys(text: &str, width: f32) -> Vec<std::sync::Arc<egui::Galley>> {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let mut tab = crate::tabs::Tab::new(78);
+        tab.text = text.to_owned();
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let page = Page::default();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut painted = Vec::new();
+        for _ in 0..3 {
+            let output = ctx.run(input(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::show(ui, &mut tab, &tokens, 16.0, &page, &mut images);
+                });
+            });
+            painted.clear();
+            for clipped in output.shapes {
+                if let egui::Shape::Text(text) = clipped.shape {
+                    painted.push(text.galley);
+                }
+            }
+        }
+        painted
+    }
+
+    /// Every row the widget painted stays inside the width it wrapped at.
+    fn assert_painted_fits(galley: &egui::Galley, what: &str) {
+        let wrap = galley.job.wrap.max_width;
+        assert!(wrap > 0.0 && wrap.is_finite(), "{what}: wrap {wrap}");
+        for (index, row) in galley.rows.iter().enumerate() {
+            let line: String = row.glyphs.iter().map(|glyph| glyph.chr).collect();
+            assert!(
+                row.rect.max.x <= wrap + 0.01,
+                "{what}: row {index} ends at {} past its {wrap} wrap: {line:?}",
+                row.rect.max.x
+            );
+            assert!(
+                row.visuals.mesh_bounds.max.x <= wrap + 0.01,
+                "{what}: row {index} mesh ends at {} past {wrap}",
+                row.visuals.mesh_bounds.max.x
+            );
+        }
+        assert!(
+            galley.rect.max.x <= wrap + 0.01,
+            "{what}: the galley ends at {} past {wrap}",
+            galley.rect.max.x
+        );
+    }
+
+    /// The item's first row keeps its marker and text column, every row after
+    /// it starts at that column, and at least one row continues it.
+    fn assert_painted_hangs(galley: &egui::Galley, what: &str) -> f32 {
+        let start = galley
+            .rows
+            .iter()
+            .position(|row| !row.glyphs.is_empty())
+            .expect("the item has rows");
+        let first = &galley.rows[start];
+        let content = first
+            .glyphs
+            .iter()
+            .position(|glyph| !glyph.chr.is_whitespace() && glyph.chr != '-')
+            .expect("the item has content");
+        let column = first.glyphs[content].pos.x;
+        assert!(column > 4.0, "{what}: the text column is {column}");
+        let mut continued = 0;
+        for (index, row) in galley.rows.iter().enumerate().skip(start + 1) {
+            if row.glyphs.is_empty() || galley.rows[index - 1].ends_with_newline {
+                continue;
+            }
+            assert_eq!(
+                row.rect.min.x, column,
+                "{what}: row {index} hangs from its content"
+            );
+            continued += 1;
+        }
+        assert!(continued >= 1, "{what}: the item wraps");
+        column
+    }
+
+    #[test]
+    fn a_narrow_page_wraps_a_long_list_item_inside_its_width() {
+        let text = "- alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon\n";
+        let galleys = painted_galleys(text, 320.0);
+        let galley = galleys
+            .iter()
+            .find(|galley| galley.text() == text)
+            .expect("the page paints the paragraph");
+        assert!(
+            galley.job.wrap.max_width < 320.0,
+            "the page column is narrower than the window"
+        );
+        assert_painted_fits(galley, "list");
+        assert_painted_hangs(galley, "list");
+    }
+
+    #[test]
+    fn a_narrow_page_wraps_a_long_list_item_after_a_table_inside_its_width() {
+        let text = concat!(
+            "| 列 | 值 |\n| --- | --- |\n| 甲 | 乙 |\n\n",
+            "- alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon\n"
+        );
+        let galleys = painted_galleys(text, 320.0);
+        let galley = galleys
+            .iter()
+            .find(|galley| galley.text().contains("alpha beta") && galley.text().len() < text.len())
+            .expect("the segment paints its paragraph");
+        assert_painted_fits(galley, "segment");
+        assert_painted_hangs(galley, "segment");
     }
 }

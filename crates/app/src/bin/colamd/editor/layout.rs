@@ -748,6 +748,87 @@ pub fn hang(mut galley: Arc<Galley>, spans: &[Span]) -> Arc<Galley> {
     galley
 }
 
+/// How many times a layout whose hung rows overflow `width` may be wrapped
+/// again. One retry normally fits: wrapping at `wrap - shift` leaves exactly
+/// the hanging indent free, so another retry only matters when the rows that
+/// overflow hang from different columns.
+const HANG_RETRIES: usize = 4;
+
+/// A retry never wraps narrower than this, egui's own `MIN_WIDTH` for a text
+/// edit: below it the content column could not hold a word anyway.
+const MIN_HANG_WRAP: f32 = 24.0;
+
+/// Lays a job out, hangs its continuation rows, and keeps them inside `width`.
+///
+/// epaint wraps every row at the job's `max_width`, and [`hang`] then moves
+/// the continuation rows of a prefixed line right by the width of its prefix:
+/// a wrapped list item, task or quote ends at `width + content_x`, where the
+/// widget clips it. Wrapping the job at `width - shift` instead leaves room
+/// for the indent, so the hung rows end at `width` again. `layout` builds the
+/// job for a given wrap width. A galley with nothing to hang, or whose hung
+/// rows already fit, is returned after one layout. Otherwise the job is laid
+/// out again at `width - shift`, where `shift` is the rightmost content
+/// column of the rows that overflow; the retries stop as soon as the overflow
+/// stops shrinking or the wrap width would fall below [`MIN_HANG_WRAP`].
+pub fn hang_fitted(
+    width: f32,
+    spans: &[Span],
+    mut layout: impl FnMut(f32) -> Arc<Galley>,
+) -> Arc<Galley> {
+    let raw = layout(width);
+    let hung = hang(raw.clone(), spans);
+    if Arc::ptr_eq(&raw, &hung) {
+        return hung;
+    }
+    let mut best = hung;
+    let mut best_over = hang_overflow(&raw, &best, width);
+    let mut wrap = width;
+    let mut shift = hang_shift(&raw, &best, width);
+    for _ in 0..HANG_RETRIES {
+        if best_over <= 0.0 || shift <= 0.0 {
+            break;
+        }
+        let next = wrap - shift;
+        if next < MIN_HANG_WRAP || next >= wrap {
+            break;
+        }
+        let raw = layout(next);
+        let candidate = hang(raw.clone(), spans);
+        let over = hang_overflow(&raw, &candidate, width);
+        if over >= best_over {
+            // A layout that does not get any narrower would only take room
+            // from the rows that do fit.
+            break;
+        }
+        best = candidate;
+        best_over = over;
+        wrap = next;
+        shift = hang_shift(&raw, &best, width);
+    }
+    best
+}
+
+/// How far the rows [`hang`] moved end past `width` (negative when they fit).
+fn hang_overflow(raw: &Galley, hung: &Galley, width: f32) -> f32 {
+    raw.rows
+        .iter()
+        .zip(&hung.rows)
+        .filter(|(raw, row)| row.rect.min.x != raw.rect.min.x)
+        .map(|(_, row)| row.rect.max.x - width)
+        .fold(f32::NEG_INFINITY, f32::max)
+}
+
+/// The rightmost content column among the rows [`hang`] moved past `width`:
+/// wrapping the job `shift` narrower leaves room for their indent.
+fn hang_shift(raw: &Galley, hung: &Galley, width: f32) -> f32 {
+    raw.rows
+        .iter()
+        .zip(&hung.rows)
+        .filter(|(raw, row)| row.rect.min.x != raw.rect.min.x && row.rect.max.x > width)
+        .map(|(_, row)| row.rect.min.x)
+        .fold(0.0, f32::max)
+}
+
 /// Whether a span is a structural line prefix: a list marker, a task box, or
 /// a block quote's `>`. Delimiters of inline constructs inside a quote also
 /// carry `block_quote` and `marker`; those are content syntax, and treating
@@ -1816,8 +1897,12 @@ mod tests {
         assert_eq!(new.ends_with_newline, old.ends_with_newline);
     }
 
+    /// `hang` only shifts the continuation rows and moves their bounds with
+    /// them; it leaves the wrap width alone, so the shifted rows can end past
+    /// the width. Keeping them inside it is `hang_fitted`'s job, covered by
+    /// the `hung_*_fit_the_available_width` tests below.
     #[test]
-    fn list_continuation_rows_hang_from_the_content() {
+    fn hang_shifts_continuation_rows_and_their_paint() {
         let text = "- one two three four five six seven eight nine ten eleven twelve";
         let spans = markdown::spans(text);
         let raw = laid_out(text, &spans, 150.0);
@@ -2113,5 +2198,422 @@ mod tests {
         let raw = context.fonts(|fonts| fonts.layout_job(job));
         assert!(raw.elided, "the job fits one row");
         assert!(Arc::ptr_eq(&raw, &hang(raw.clone(), &spans)));
+    }
+
+    /// The galley the editor shows: laid out, hung, and wrapped again when
+    /// the hanging indent would push a row past `width`.
+    fn fitted(text: &str, spans: &[Span], width: f32, reveal: &Range<usize>) -> Arc<Galley> {
+        let context = context();
+        let theme = tokens();
+        hang_fitted(width, spans, |wrap| {
+            let mut job = job_revealing(text, spans, &theme, 16.0, wrap, reveal);
+            align_markers(&mut job, spans, &|piece, format| {
+                context.fonts(|fonts| {
+                    fonts
+                        .layout_no_wrap(piece.to_owned(), format.font_id.clone(), format.color)
+                        .size()
+                        .x
+                })
+            });
+            context.fonts(|fonts| fonts.layout_job(job))
+        })
+    }
+
+    /// Every row and the galley as a whole stay inside the available width.
+    fn assert_fits(galley: &Galley, width: f32) {
+        for (index, row) in galley.rows.iter().enumerate() {
+            let line: String = row.glyphs.iter().map(|glyph| glyph.chr).collect();
+            assert!(
+                row.rect.max.x <= width + 0.01,
+                "row {index} ends at {} past the {width} available: {line:?}",
+                row.rect.max.x
+            );
+            assert!(
+                row.visuals.mesh_bounds.max.x <= width + 0.01,
+                "row {index} mesh ends at {} past {width}",
+                row.visuals.mesh_bounds.max.x
+            );
+        }
+        assert!(
+            galley.rect.max.x <= width + 0.01,
+            "the galley ends at {} past {width}",
+            galley.rect.max.x
+        );
+        assert!(
+            galley.mesh_bounds.max.x <= width + 0.01,
+            "the galley mesh ends at {} past {width}",
+            galley.mesh_bounds.max.x
+        );
+    }
+
+    /// Every row in `rows` starts at `x`.
+    fn assert_rows_start_at(galley: &Galley, rows: std::ops::Range<usize>, x: f32) {
+        for (index, row) in galley
+            .rows
+            .iter()
+            .enumerate()
+            .take(rows.end)
+            .skip(rows.start)
+        {
+            assert_eq!(row.rect.min.x, x, "row {index}");
+        }
+    }
+
+    /// The paragraph `needle` sits in wraps, and every row after its first
+    /// starts at the column `needle` sits at.
+    fn assert_hangs(galley: &Galley, text: &str, needle: &str) {
+        let at = text.find(needle).unwrap();
+        let (row, column) = row_column(galley, text[..at].chars().count());
+        let x = galley.rows[row].glyphs[column].pos.x;
+        assert!(x > 0.0, "{needle} sits at {x}");
+        let mut index = row + 1;
+        while index < content_rows(galley) && !galley.rows[index - 1].ends_with_newline {
+            assert_eq!(
+                galley.rows[index].rect.min.x, x,
+                "{needle}: row {index} hangs from its content"
+            );
+            assert_eq!(
+                galley.rows[index].glyphs[0].pos.x, x,
+                "{needle}: row {index} glyphs hang from its content"
+            );
+            index += 1;
+        }
+        assert!(index > row + 1, "{needle} did not wrap");
+    }
+
+    #[test]
+    fn hung_list_rows_fit_the_available_width() {
+        let text = "- one two three four five six seven eight nine ten eleven twelve";
+        let spans = markdown::spans(text);
+        let width = 150.0;
+        let raw = laid_out(text, &spans, width);
+        let hung = hang(raw.clone(), &spans);
+        let widest = hung
+            .rows
+            .iter()
+            .map(|row| row.rect.max.x)
+            .fold(f32::MIN, f32::max);
+        assert!(
+            widest > width,
+            "the old layout: a hung row ends at {widest}, past {width}"
+        );
+
+        let galley = fitted(text, &spans, width, &(0..0));
+        assert!(content_rows(&galley) >= 3, "{} rows", content_rows(&galley));
+        assert_fits(&galley, width);
+        assert_eq!(galley.text(), text);
+        assert_hangs(&galley, text, "one");
+        let content = text.find("one").unwrap();
+        let (_, column) = row_column(&galley, text[..content].chars().count());
+        assert_eq!(column, 2, "the content starts after `- `");
+        let x = galley.rows[0].glyphs[column].pos.x;
+        assert_eq!(x, raw.rows[0].glyphs[column].pos.x, "the first row stays");
+        assert_eq!(galley.rows[0].rect.min.x, raw.rows[0].rect.min.x);
+        // The galley still covers the rows that moved right...
+        let right = galley
+            .rows
+            .iter()
+            .map(|row| row.rect.max.x)
+            .fold(f32::MIN, f32::max);
+        assert_eq!(galley.rect.max.x, right, "the galley covers the moved rows");
+        assert_eq!(galley.rect.min.x, 0.0);
+        let bounds = galley.rows.iter().fold(Rect::NOTHING, |bounds, row| {
+            bounds.union(row.visuals.mesh_bounds)
+        });
+        assert_eq!(galley.mesh_bounds, bounds);
+        assert_eq!(galley.rect.max.y, raw.rect.max.y);
+        // ...and stays inside the width the widget gives it.
+        assert!(right <= width, "{right} > {width}");
+        // Cursor geometry and hit-testing read the same moved rows.
+        let content_char = text[..content].chars().count();
+        assert_eq!(galley.pos_from_ccursor(CCursor::new(content_char)).min.x, x);
+        let cursor = galley.cursor_from_pos(Vec2::new(x + 1.0, galley.rows[1].rect.center().y));
+        assert_eq!((cursor.rcursor.row, cursor.rcursor.column), (1, 0));
+    }
+
+    #[test]
+    fn hung_task_rows_fit_the_available_width() {
+        let text = "- [ ] an unchecked task with enough words to wrap over lines\n\
+                    - [x] a checked task with enough words to wrap over lines\n";
+        let spans = markdown::spans(text);
+        let width = 180.0;
+        let galley = fitted(text, &spans, width, &(0..0));
+        assert_fits(&galley, width);
+        let (first_row, first_column) = row_column(&galley, text.find("an unchecked").unwrap());
+        let (second_row, second_column) = row_column(&galley, text.find("a checked").unwrap());
+        assert_eq!((first_row, first_column), (0, 6), "after `- [ ] `");
+        assert_eq!(second_column, 6, "after `- [x] `");
+        assert!(second_row > first_row + 1, "the first task wraps");
+        assert!(
+            content_rows(&galley) > second_row + 1,
+            "the second task wraps"
+        );
+        let first_x = galley.rows[first_row].glyphs[first_column].pos.x;
+        let second_x = galley.rows[second_row].glyphs[second_column].pos.x;
+        assert!((first_x - second_x).abs() < 0.01);
+        assert_rows_start_at(&galley, first_row + 1..second_row, first_x);
+        assert_rows_start_at(&galley, second_row + 1..content_rows(&galley), second_x);
+    }
+
+    #[test]
+    fn hung_quote_rows_fit_the_available_width_before_and_after_reveal() {
+        let text = "> quoted words that are long enough to wrap over several lines\n";
+        let spans = markdown::spans(text);
+        let width = 160.0;
+        let content = text.find("quoted").unwrap();
+        for reveal in [0..0, 0..text.trim_end().len()] {
+            let galley = fitted(text, &spans, width, &reveal);
+            assert_fits(&galley, width);
+            assert!(content_rows(&galley) >= 2);
+            assert_eq!(row_column(&galley, text[..content].chars().count()), (0, 2));
+            assert_hangs(&galley, text, "quoted");
+        }
+    }
+
+    #[test]
+    fn hung_ordered_rows_fit_the_available_width() {
+        let text = "1. alpha beta gamma delta epsilon zeta eta theta\n\
+                    10. iota kappa lambda mu nu xi omicron pi\n";
+        let spans = markdown::spans(text);
+        let width = 170.0;
+        let galley = fitted(text, &spans, width, &(0..0));
+        assert_fits(&galley, width);
+        let (first_row, first_column) = row_column(&galley, text.find("alpha").unwrap());
+        let (second_row, second_column) = row_column(&galley, text.find("iota").unwrap());
+        assert_eq!((first_row, first_column), (0, 3));
+        assert_eq!(second_column, 4);
+        assert!(second_row > first_row + 1, "the first item wraps");
+        assert!(
+            content_rows(&galley) > second_row + 1,
+            "the second item wraps"
+        );
+        let first_x = galley.rows[first_row].glyphs[first_column].pos.x;
+        let second_x = galley.rows[second_row].glyphs[second_column].pos.x;
+        assert!((first_x - second_x).abs() < 0.01);
+        assert_rows_start_at(&galley, first_row + 1..second_row, first_x);
+        assert_rows_start_at(&galley, second_row + 1..content_rows(&galley), second_x);
+    }
+
+    #[test]
+    fn nested_hung_rows_fit_the_available_width() {
+        let text = "- outer item with enough words to wrap around the line\n\
+                    \x20 - inner item with enough words to wrap around too\n";
+        let spans = markdown::spans(text);
+        let width = 170.0;
+        let galley = fitted(text, &spans, width, &(0..0));
+        assert_fits(&galley, width);
+        let (outer_row, outer_column) = row_column(&galley, text.find("outer").unwrap());
+        let (inner_row, inner_column) = row_column(&galley, text.find("inner").unwrap());
+        assert_eq!((outer_row, outer_column), (0, 2));
+        assert_eq!(inner_column, 4);
+        assert!(inner_row > outer_row + 1, "the outer item wraps");
+        assert!(
+            content_rows(&galley) > inner_row + 1,
+            "the inner item wraps"
+        );
+        let outer_x = galley.rows[outer_row].glyphs[outer_column].pos.x;
+        let inner_x = galley.rows[inner_row].glyphs[inner_column].pos.x;
+        assert!(inner_x > outer_x);
+        assert_rows_start_at(&galley, outer_row + 1..inner_row, outer_x);
+        assert_rows_start_at(&galley, inner_row + 1..content_rows(&galley), inner_x);
+    }
+
+    #[test]
+    fn a_mixed_document_fits_its_rows_without_losing_text() {
+        let text = "- alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu\n\n\
+                    A plain paragraph with enough words to wrap over more than one line.\n\n\
+                    > a quoted line with enough words to wrap onto a second row\n\n\
+                    1. first ordered item with enough words to wrap onto another row\n\
+                    10. tenth ordered item with enough words to wrap too\n\n\
+                    - [ ] task with enough words to wrap onto a second row\n";
+        let spans = markdown::spans(text);
+        let width = 150.0;
+        let galley = fitted(text, &spans, width, &(0..0));
+        assert_fits(&galley, width);
+        assert_eq!(galley.text(), text);
+        assert!(
+            content_rows(&galley) >= 12,
+            "{} rows",
+            content_rows(&galley)
+        );
+        for needle in ["alpha", "a quoted", "first", "tenth", "task"] {
+            assert_hangs(&galley, text, needle);
+        }
+    }
+
+    #[test]
+    fn fitting_only_relays_out_when_a_hung_row_overflows() {
+        use std::cell::Cell;
+
+        let context = context();
+        let theme = tokens();
+        let count = |text: &'static str, spans: &[Span], width: f32| -> (usize, Arc<Galley>) {
+            let calls = Cell::new(0);
+            let galley = hang_fitted(width, spans, |wrap| {
+                calls.set(calls.get() + 1);
+                let mut job = job_revealing(text, spans, &theme, 16.0, wrap, &(0..0));
+                align_markers(&mut job, spans, &|piece, format| {
+                    context.fonts(|fonts| {
+                        fonts
+                            .layout_no_wrap(piece.to_owned(), format.font_id.clone(), format.color)
+                            .size()
+                            .x
+                    })
+                });
+                context.fonts(|fonts| fonts.layout_job(job))
+            });
+            (calls.get(), galley)
+        };
+
+        let plain = "one two three four five six seven eight nine ten eleven twelve";
+        let spans = markdown::spans(plain);
+        let (calls, galley) = count(plain, &spans, 150.0);
+        assert!(content_rows(&galley) > 1, "the paragraph wraps");
+        assert_eq!(calls, 1, "no prefix to hang: one layout");
+
+        let short = "- short";
+        let spans = markdown::spans(short);
+        let (calls, galley) = count(short, &spans, 150.0);
+        assert_eq!(calls, 1, "nothing wraps: one layout");
+        assert_eq!(galley.rows.len(), 1);
+
+        let list = "- one two three four five six seven eight nine ten eleven twelve";
+        let spans = markdown::spans(list);
+        let (calls, galley) = count(list, &spans, 150.0);
+        assert_eq!(calls, 2, "one re-wrap leaves room for the indent");
+        assert_fits(&galley, 150.0);
+    }
+
+    #[test]
+    fn an_elided_job_is_laid_out_once_and_kept() {
+        use std::cell::{Cell, RefCell};
+
+        let context = context();
+        let theme = tokens();
+        let text = "- one two three four five six seven eight nine ten eleven twelve";
+        let spans = markdown::spans(text);
+        let raw = RefCell::new(None);
+        let calls = Cell::new(0);
+        let galley = hang_fitted(150.0, &spans, |wrap| {
+            calls.set(calls.get() + 1);
+            let mut job = job_revealing(text, &spans, &theme, 16.0, wrap, &(0..0));
+            job.wrap.max_rows = 1;
+            let laid = context.fonts(|fonts| fonts.layout_job(job));
+            *raw.borrow_mut() = Some(laid.clone());
+            laid
+        });
+        assert!(galley.elided);
+        assert_eq!(
+            calls.get(),
+            1,
+            "an elided galley is never hung or re-wrapped"
+        );
+        assert!(
+            Arc::ptr_eq(raw.borrow().as_ref().unwrap(), &galley),
+            "the elided galley is returned without copying"
+        );
+    }
+
+    #[test]
+    fn a_long_word_without_spaces_is_wrapped_and_fits() {
+        // epaint breaks an overlong word between glyphs when it has no space
+        // to break at, so even this text can be wrapped beside the indent.
+        let text = "- supercalifragilisticexpialidocious_and_a_very_long_tail_that_cannot_break";
+        let spans = markdown::spans(text);
+        let width = 120.0;
+        let galley = fitted(text, &spans, width, &(0..0));
+        assert_fits(&galley, width);
+        assert_eq!(galley.text(), text);
+        assert!(content_rows(&galley) >= 4, "{} rows", content_rows(&galley));
+        assert_hangs(&galley, text, "supercalifragilisticexpialidocious");
+    }
+
+    #[test]
+    fn a_layout_that_does_not_improve_ends_the_retries() {
+        use std::cell::Cell;
+
+        let text = "- one two three four five six seven eight nine ten eleven twelve";
+        let spans = markdown::spans(text);
+        let width = 150.0;
+        let raw = laid_out(text, &spans, width);
+        let calls = Cell::new(0);
+        let galley = hang_fitted(width, &spans, |_wrap| {
+            calls.set(calls.get() + 1);
+            raw.clone()
+        });
+        assert_eq!(calls.get(), 2, "one retry, then the same overflow ends it");
+        assert!(
+            galley.rows.iter().any(|row| row.rect.max.x > width),
+            "the best attempt is kept when no retry fits better"
+        );
+    }
+
+    #[test]
+    fn a_width_too_narrow_for_the_indent_keeps_the_first_layout() {
+        use std::cell::Cell;
+
+        let context = context();
+        let theme = tokens();
+        let text = "- one two three four five six seven eight nine ten";
+        let spans = markdown::spans(text);
+        let calls = Cell::new(0);
+        let galley = hang_fitted(24.0, &spans, |wrap| {
+            calls.set(calls.get() + 1);
+            let job = job_revealing(text, &spans, &theme, 16.0, wrap, &(0..0));
+            context.fonts(|fonts| fonts.layout_job(job))
+        });
+        assert_eq!(calls.get(), 1, "no wrap width below the minimum");
+        assert_eq!(galley.text(), text);
+        assert!(content_rows(&galley) > 1);
+    }
+
+    #[test]
+    fn an_empty_list_item_does_not_hang_or_overflow() {
+        let text = "- \n- an item with enough words to wrap around the available line\n";
+        let spans = markdown::spans(text);
+        let width = 150.0;
+        let galley = fitted(text, &spans, width, &(0..0));
+        assert_fits(&galley, width);
+        assert_eq!(galley.text(), text);
+        assert_eq!(galley.rows[0].rect.min.x, 0.0);
+        assert_hangs(&galley, text, "an item");
+    }
+
+    #[test]
+    fn a_hung_item_with_an_inline_image_keeps_its_height_and_fits() {
+        let text = "- see ![a](b.png) and then enough words to wrap around the line\n";
+        let spans = markdown::spans(text);
+        let at = text.find("![a](b.png)").unwrap();
+        let reserve = Reserve {
+            source: at..at + "![a](b.png)".len(),
+            size: Vec2::new(80.0, 40.0),
+        };
+        let context = context();
+        let theme = tokens();
+        let width = 170.0;
+        let mut calls = 0;
+        let galley = hang_fitted(width, &spans, |wrap| {
+            calls += 1;
+            let mut job = job_revealing(text, &spans, &theme, 16.0, wrap, &(0..0));
+            align_markers(&mut job, &spans, &|piece, format| {
+                context.fonts(|fonts| {
+                    fonts
+                        .layout_no_wrap(piece.to_owned(), format.font_id.clone(), format.color)
+                        .size()
+                        .x
+                })
+            });
+            // The view rebuilds the job for every wrap width, so the image
+            // reservation has to be applied to the retried job as well.
+            image_rows(&mut job, std::slice::from_ref(&reserve));
+            context.fonts(|fonts| fonts.layout_job(job))
+        });
+        assert!(calls >= 2, "the image row wraps and hangs again: {calls}");
+        assert_fits(&galley, width);
+        assert_eq!(galley.text(), text);
+        assert_hangs(&galley, text, "see");
+        let image_row = row_column(&galley, text[..at].chars().count()).0;
+        let height = galley.rows[image_row].rect.height();
+        assert!(height >= 40.0, "the image row is {height} high");
     }
 }
