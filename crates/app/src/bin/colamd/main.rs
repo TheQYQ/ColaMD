@@ -36,9 +36,9 @@ use colamd_document::{
 use colamd_theme::Tokens;
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
-    self, Align, Align2, Color32, FontFamily, FontId, Key, Layout, Modifiers, Painter, Pos2, Rect,
-    Response, RichText, Rounding, ScrollArea, Sense, Stroke, TextFormat, TextStyle, Theme, Ui,
-    UiBuilder, ViewportCommand, Widget,
+    self, Align, Align2, Color32, Event, FontFamily, FontId, Key, Layout, Modifiers, Painter, Pos2,
+    Rect, Response, RichText, Rounding, ScrollArea, Sense, Stroke, TextFormat, TextStyle, Theme,
+    Ui, UiBuilder, ViewportCommand, Widget,
 };
 use i18n::{Lang, strings};
 use tabs::{Tab, TreeEntry};
@@ -1313,6 +1313,7 @@ impl Shell {
             self.apply_command(ctx, TextCommand::MoveLines(false));
         }
         self.handle_tab(ctx);
+        self.handle_enter(ctx);
         if ctx.input_mut(|input| input.consume_key(cmd, Key::Comma)) {
             self.settings = true;
         }
@@ -1368,6 +1369,47 @@ impl Shell {
                 },
             );
         }
+    }
+
+    /// Enter on a list item, task or blockquote line continues its marker on
+    /// the next line, and clears an empty item to leave the block. Runs before
+    /// the editor draws, so the TextEdit sees the final text and cursor.
+    fn handle_enter(&mut self, ctx: &egui::Context) {
+        let Some(index) = self.active else {
+            return;
+        };
+        if self.readonly {
+            return;
+        }
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        let id = editor::edit_id(tab.id);
+        if editor::is_segmented(ctx, id) || !ctx.memory(|memory| memory.has_focus(id)) {
+            return;
+        }
+        // `consume_key` ignores extra Shift/Alt, so require plain Enter and no
+        // IME composition first; an IME uses Enter to accept its candidate.
+        let plain = ctx.input(|input| {
+            input.modifiers == Modifiers::NONE
+                && input.key_pressed(Key::Enter)
+                && !input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, Event::Ime(_)))
+        });
+        if !plain || !ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter)) {
+            return;
+        }
+        let selection = editor::selection(ctx, id);
+        let Some(outcome) = commands::continue_block(&tab.text, selection) else {
+            return;
+        };
+        tab.text = outcome.text;
+        tab.edited();
+        editor::select_chars(ctx, id, outcome.selection, true);
+        // The edit came from outside the TextEdit; tell its undo history.
+        editor::feed_undo(ctx, id, &tab.text);
     }
 
     fn open_palette(&mut self) {
