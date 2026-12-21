@@ -30,9 +30,7 @@ use colamd_document::{
     outline::Heading,
 };
 use colamd_theme::Tokens;
-use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text::{LayoutJob, TextWrapping};
-use eframe::egui::widgets::text_edit::TextEditState;
 use eframe::egui::{
     self, Align, Align2, Color32, FontFamily, FontId, Key, Layout, Modifiers, Painter, Pos2, Rect,
     Response, RichText, Rounding, ScrollArea, Sense, Stroke, TextFormat, TextStyle, Theme, Ui,
@@ -504,7 +502,7 @@ impl Shell {
             return;
         };
         let id = editor::edit_id(tab.id);
-        let selection = char_selection(ctx, id);
+        let selection = editor::selection(ctx, id);
         let outcome = match command {
             TextCommand::Wrap(prefix, suffix) => {
                 Some(commands::toggle_wrap(&tab.text, selection, prefix, suffix))
@@ -539,7 +537,8 @@ impl Shell {
         };
         tab.text = outcome.text;
         tab.edited();
-        store_selection(ctx, id, outcome.selection);
+        editor::select_chars(ctx, id, outcome.selection, true);
+        editor::text_replaced(ctx, id, None);
         // The edit came from outside the TextEdit; tell its undo history.
         editor::feed_undo(ctx, id, &tab.text);
     }
@@ -551,7 +550,7 @@ impl Shell {
             return;
         };
         let id = editor::edit_id(tab.id);
-        let selection = char_selection(ctx, id);
+        let selection = editor::selection(ctx, id);
         if selection.is_empty() {
             return;
         }
@@ -560,7 +559,8 @@ impl Shell {
         if cut {
             tab.text.replace_range(bytes, "");
             tab.edited();
-            store_selection(ctx, id, selection.start..selection.start);
+            editor::select_chars(ctx, id, selection.start..selection.start, true);
+            editor::text_replaced(ctx, id, None);
         }
     }
 
@@ -568,8 +568,15 @@ impl Shell {
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
+        let id = editor::edit_id(tab.id);
+        // In segmented mode the whole document is split across editors, so
+        // "all" means the focused cell or text segment.
+        if let Some(range) = editor::active_range(ctx, id) {
+            editor::select_chars(ctx, id, range, true);
+            return;
+        }
         let chars = tab.text.chars().count();
-        store_selection(ctx, editor::edit_id(tab.id), 0..chars);
+        editor::select_chars(ctx, id, 0..chars, true);
     }
 
     // ── Documents ─────────────────────────────────────────────────────
@@ -687,7 +694,7 @@ impl Shell {
                 tab.revision = self.tabs[index].revision.wrapping_add(1);
                 self.tabs[index] = tab;
                 // The old cursor pointed into text that no longer exists.
-                TextEditState::default().store(ctx, editor::edit_id(id));
+                editor::reset_state(ctx, editor::edit_id(id));
             }
             Err(error) => self.error = Some((path, error.to_string())),
         }
@@ -1198,29 +1205,50 @@ impl Shell {
     /// both. Only while the editor has the focus, so fields and menus keep
     /// their own meaning for the key.
     fn handle_tab(&mut self, ctx: &egui::Context) {
-        let Some(tab) = self.active_tab() else {
+        let Some(index) = self.active else {
+            return;
+        };
+        let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
         let id = editor::edit_id(tab.id);
-        if !ctx.memory(|memory| memory.has_focus(id)) {
+        let segmented = editor::is_segmented(ctx, id);
+        let focused = if segmented {
+            editor::has_editor_focus(ctx, id)
+        } else {
+            ctx.memory(|memory| memory.has_focus(id))
+        };
+        if !focused {
             return;
         }
-        let selection = char_selection(ctx, id);
-        let table = commands::in_table(&tab.text, selection);
         let backward = ctx.input_mut(|input| input.consume_key(Modifiers::SHIFT, Key::Tab));
         let forward =
             !backward && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Tab));
         if !(backward || forward) {
             return;
         }
-        self.apply_command(
-            ctx,
-            match (table, backward) {
-                (true, backward) => TextCommand::TableCell(backward),
-                (false, true) => TextCommand::Outdent,
-                (false, false) => TextCommand::Indent,
-            },
-        );
+        if segmented && let Some(changed) = editor::navigate_table(ctx, id, &mut tab.text, backward)
+        {
+            if changed {
+                tab.edited();
+                editor::feed_undo(ctx, id, &tab.text);
+            }
+            return;
+        }
+        let selection = editor::selection(ctx, id);
+        let table = commands::in_table(&tab.text, selection);
+        if segmented && table {
+            self.apply_command(ctx, TextCommand::TableCell(backward));
+        } else {
+            self.apply_command(
+                ctx,
+                if backward {
+                    TextCommand::Outdent
+                } else {
+                    TextCommand::Indent
+                },
+            );
+        }
     }
 
     fn open_palette(&mut self) {
@@ -1457,7 +1485,7 @@ impl Shell {
         self.find.open = false;
         self.find.focus = false;
         if let Some(tab) = self.active_tab() {
-            ctx.memory_mut(|memory| memory.request_focus(editor::edit_id(tab.id)));
+            editor::focus(ctx, editor::edit_id(tab.id));
         }
     }
 
@@ -2105,15 +2133,12 @@ impl Shell {
         }
         // The section the caret is in: its heading is the last one above it.
         let line = self.active_tab().map_or(0, |tab| {
-            TextEditState::load(ui.ctx(), editor::edit_id(tab.id))
-                .and_then(|state| state.cursor.char_range())
-                .map_or(0, |range| {
-                    tab.text
-                        .chars()
-                        .take(range.primary.index)
-                        .filter(|char| *char == '\n')
-                        .count()
-                })
+            let caret = editor::selection(ui.ctx(), editor::edit_id(tab.id)).start;
+            tab.text
+                .chars()
+                .take(caret)
+                .filter(|char| *char == '\n')
+                .count()
         });
         let current = headings
             .iter()
@@ -2189,9 +2214,7 @@ impl Shell {
         if let Some(tab) = tab {
             // Find matches jump while the query field keeps the keyboard.
             if jump.is_some() && !self.find.open {
-                sheet_ui
-                    .ctx()
-                    .memory_mut(|memory| memory.request_focus(editor::edit_id(tab.id)));
+                editor::focus(sheet_ui.ctx(), editor::edit_id(tab.id));
             }
             let page = editor::Page {
                 jump,
@@ -2650,7 +2673,7 @@ impl Shell {
         tab.text = text;
         tab.edited();
         // The old cursor points into text that no longer exists.
-        TextEditState::default().store(ctx, editor::edit_id(tab.id));
+        editor::reset_state(ctx, editor::edit_id(tab.id));
         self.versions = self.history.list(&path);
         self.focus = true;
     }
@@ -3382,7 +3405,7 @@ impl Shell {
         self.palette.open = false;
         self.palette.focus = false;
         if let Some(tab) = self.active_tab() {
-            ctx.memory_mut(|memory| memory.request_focus(editor::edit_id(tab.id)));
+            editor::focus(ctx, editor::edit_id(tab.id));
         }
     }
 
@@ -4193,29 +4216,6 @@ fn size(bytes: usize) -> String {
     }
 }
 
-/// The active editor's selection in chars, or an empty one at the start.
-fn char_selection(ctx: &egui::Context, id: egui::Id) -> Range<usize> {
-    TextEditState::load(ctx, id)
-        .and_then(|state| state.cursor.char_range())
-        .map_or(0..0, |range| {
-            let (a, b) = (range.primary.index, range.secondary.index);
-            a.min(b)..a.max(b)
-        })
-}
-
-/// Stores a char selection for the editor and focuses it.
-fn store_selection(ctx: &egui::Context, id: egui::Id, selection: Range<usize>) {
-    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
-    let range = if selection.is_empty() {
-        CCursorRange::one(CCursor::new(selection.start))
-    } else {
-        CCursorRange::two(CCursor::new(selection.start), CCursor::new(selection.end))
-    };
-    state.cursor.set_char_range(Some(range));
-    state.store(ctx, id);
-    ctx.memory_mut(|memory| memory.request_focus(id));
-}
-
 /// The byte range of a char range.
 fn byte_range(text: &str, chars: Range<usize>) -> Range<usize> {
     let byte_at = |index: usize| {
@@ -4899,7 +4899,7 @@ impl eframe::App for Shell {
         if self.focus && ctx.input(|input| input.focused) {
             if let Some(tab) = self.active_tab() {
                 let id = editor::edit_id(tab.id);
-                ctx.memory_mut(|memory| memory.request_focus(id));
+                editor::focus(ctx, id);
             }
             self.focus = false;
         }

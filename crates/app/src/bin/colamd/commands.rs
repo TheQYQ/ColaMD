@@ -17,6 +17,14 @@
 
 use std::ops::Range;
 
+// The grid editor consumes this source model; keep its complete API for that
+// integration even while the older keyboard commands do not use it yet.
+#[allow(dead_code)]
+pub mod table_model;
+
+#[allow(unused_imports)] // Re-exported for the grid editor's command layer.
+pub use table_model::{CellLocation, CellReplacement, TableBlock, TableCell, TableRow};
+
 /// What a command leaves behind: the new text and the new selection in chars.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {

@@ -19,7 +19,9 @@ use eframe::egui::{
 };
 
 use super::images::Images;
+use super::table_grid::{self, GridState};
 use super::{decorations, layout, markdown, syntax};
+use crate::commands::table_model;
 use crate::style;
 use crate::tabs::Tab;
 
@@ -241,6 +243,31 @@ fn text_view(
     // the TextEdit draws. The TextEdit lays the same text out again (egui
     // caches the job), and its galley starts exactly at the current cursor.
     let width = ui.available_width();
+    let mut grid = table_grid::load_state(ui.ctx(), id);
+    if grid.segmented
+        && let Some((changed, _)) = table_grid::consume_tab(ui.ctx(), id, &mut tab.text)
+        && changed
+    {
+        tab.edited();
+    }
+    let tables = table_model::tables(&tab.text);
+    if !page.source && !tables.is_empty() {
+        if !grid.segmented {
+            table_grid::invalidate(ui.ctx(), id, None);
+            grid = table_grid::load_state(ui.ctx(), id);
+        }
+        grid.segmented = true;
+        table_grid::store_state(ui.ctx(), id, grid.clone());
+        segmented_view(
+            ui, tab, tokens, font_size, page, images, width, tables, grid,
+        );
+        return;
+    }
+    if grid.segmented {
+        table_grid::invalidate(ui.ctx(), id, None);
+    }
+    grid.segmented = false;
+    table_grid::store_state(ui.ctx(), id, grid);
     let origin = ui.cursor().min;
     // Source mode is the plain text: no spans, so nothing is hidden and no
     // image stands in for its source.
@@ -249,7 +276,16 @@ fn text_view(
     let pictures = if source {
         Pictures::default()
     } else {
-        pictures(ui.ctx(), tab, &spans.spans, width, tokens, images, &reveal)
+        pictures(
+            ui.ctx(),
+            &tab.text,
+            tab.path.as_deref(),
+            &spans.spans,
+            width,
+            tokens,
+            images,
+            &reveal,
+        )
     };
     let focus = page.focus;
     let mut job: LayoutJob =
@@ -388,6 +424,400 @@ fn text_view(
     }
 }
 
+/// Non-table byte ranges in source order, including their original newlines.
+pub(crate) fn segments(text: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for table in table_model::tables(text) {
+        if at < table.range.start {
+            out.push(at..table.range.start);
+        }
+        at = table.range.end;
+    }
+    if at < text.len() {
+        out.push(at..text.len());
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn segmented_view(
+    ui: &mut Ui,
+    tab: &mut Tab,
+    tokens: &Tokens,
+    font_size: f32,
+    page: &Page,
+    images: &mut Images,
+    width: f32,
+    tables: Vec<table_model::TableBlock>,
+    mut grid: GridState,
+) {
+    let id = edit_id(tab.id);
+    let targets = page.jump.as_ref().map(|jump| match jump {
+        Jump::Line(line) => {
+            let start = line_start(&tab.text, *line);
+            start..start
+        }
+        Jump::Range(range) => byte_at(&tab.text, range.start)..byte_at(&tab.text, range.end),
+    });
+    let pending = targets.map(|range| {
+        let start = char_index(&tab.text, range.start);
+        let end = char_index(&tab.text, range.end);
+        table_grid::PendingSelection {
+            range: start..end,
+            focus: true,
+        }
+    });
+    if let Some(pending) = &pending {
+        grid.pending = Some(pending.clone());
+    }
+
+    let spans = document_spans(ui.ctx(), id, tab, false);
+    let ranges = segments(&tab.text);
+    let mut segment_index = 0usize;
+    let mut table_index = 0usize;
+    let mut at = 0usize;
+    let revision = tab.revision;
+    let mut replacements: Vec<(Range<usize>, String)> = Vec::new();
+    let document_spans = spans;
+
+    while at < tab.text.len() || (ranges.is_empty() && tables.is_empty()) {
+        if let Some(range) = ranges.get(segment_index).cloned()
+            && range.start == at
+        {
+            let outcome = segment_editor(
+                ui,
+                tab,
+                id,
+                &range,
+                segment_index,
+                &document_spans.spans,
+                images,
+                tokens,
+                font_size,
+                width,
+                page,
+                &mut grid,
+                &mut replacements,
+            );
+            let _ = outcome;
+            at = range.end;
+            segment_index += 1;
+        }
+        if let Some(table) = tables.get(table_index)
+            && table.range.start == at
+        {
+            let pending = grid.pending.clone();
+            let output = table_grid::show_table(
+                ui,
+                id,
+                &tab.text,
+                table_index,
+                table,
+                tokens,
+                font_size,
+                width,
+                &mut grid,
+                pending.as_ref(),
+            );
+            for edit in output.edits {
+                replacements.push((edit.range, edit.encoded));
+            }
+            if output.handled {
+                grid.pending = None;
+                if let Some(rect) = output.scroll {
+                    ui.scroll_to_rect(rect, Some(Align::Center));
+                }
+            }
+            at = table.range.end;
+            table_index += 1;
+        }
+        let next_segment = ranges.get(segment_index).map(|range| range.start);
+        let next_table = tables.get(table_index).map(|table| table.range.start);
+        let next = [next_segment, next_table].into_iter().flatten().min();
+        match next {
+            Some(next) if next > at => {
+                ui.allocate_space(Vec2::new(width, 8.0));
+                at = next;
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
+
+    let edited = !replacements.is_empty();
+    replacements.sort_by(|a, b| b.0.start.cmp(&a.0.start).then(b.0.end.cmp(&a.0.end)));
+    for (range, text) in replacements {
+        if tab.text.get(range.clone()).is_some() {
+            tab.text.replace_range(range, &text);
+        }
+    }
+    if tab.revision == revision && edited {
+        tab.edited();
+    }
+    grid.pending = None;
+    table_grid::store_state(ui.ctx(), id, grid);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn segment_editor(
+    ui: &mut Ui,
+    tab: &Tab,
+    id: egui::Id,
+    global: &Range<usize>,
+    index: usize,
+    all_spans: &[markdown::Span],
+    images: &mut Images,
+    tokens: &Tokens,
+    font_size: f32,
+    width: f32,
+    page: &Page,
+    grid: &mut GridState,
+    replacements: &mut Vec<(Range<usize>, String)>,
+) -> bool {
+    let original = &tab.text[global.clone()];
+    let global_start = char_index(&tab.text, global.start);
+    let widget_id = table_grid::segment_id(id, grid.epoch, index);
+    let mut local = original.to_owned();
+    let mut state = TextEditState::load(ui.ctx(), widget_id).unwrap_or_default();
+    let target = grid.pending.as_ref().and_then(|pending| {
+        let start = pending.range.start.checked_sub(global_start)?;
+        let end = pending.range.end.checked_sub(global_start)?;
+        let local_chars = original.chars().count();
+        (start <= local_chars && end <= local_chars && pending.range.start >= global_start)
+            .then_some(start..end)
+    });
+    let mut jumped = false;
+    if let Some(range) = target.clone() {
+        let range = if range.is_empty() {
+            CCursorRange::one(CCursor::new(range.start))
+        } else {
+            CCursorRange::two(CCursor::new(range.start), CCursor::new(range.end))
+        };
+        state.cursor.set_char_range(Some(range));
+        state.clone().store(ui.ctx(), widget_id);
+        if grid.pending.as_ref().is_some_and(|pending| pending.focus) {
+            ui.memory_mut(|memory| memory.request_focus(widget_id));
+        }
+        grid.active_segment = Some(index);
+        grid.active_cell = None;
+        grid.selection =
+            Some((global_start + range.primary.index)..(global_start + range.primary.index));
+        jumped = true;
+    } else if state.cursor.char_range().is_none() {
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(0))));
+        state.clone().store(ui.ctx(), widget_id);
+    }
+
+    let local_spans: Vec<_> = all_spans
+        .iter()
+        .filter(|span| span.range.start < global.end && global.start < span.range.end)
+        .filter_map(|span| {
+            Some(markdown::Span {
+                range: span.range.start.saturating_sub(global.start)
+                    ..span.range.end.min(global.end).checked_sub(global.start)?,
+                style: span.style,
+            })
+        })
+        .collect();
+    let reveal = state
+        .cursor
+        .char_range()
+        .map_or(0..0, |range| line_at(original, range.primary.index));
+    let pictures = pictures(
+        ui.ctx(),
+        original,
+        tab.path.as_deref(),
+        &local_spans,
+        width,
+        tokens,
+        images,
+        &reveal,
+    );
+    let focus = page.focus;
+    let picture_rows = pictures.rows.clone();
+    let build = |ui: &Ui, text: &str, width: f32| -> LayoutJob {
+        let mut job = layout::job_revealing(text, &local_spans, tokens, font_size, width, &reveal);
+        layout::image_rows(&mut job, &picture_rows);
+        layout::align_markers(&mut job, &local_spans, &|piece, format| {
+            measure(ui, piece, format)
+        });
+        if focus {
+            layout::dim_outside(&mut job, &reveal, tokens);
+        }
+        job
+    };
+    // Block chrome is painted behind the text, so lay the segment out before
+    // the TextEdit draws; egui's job cache serves the TextEdit the same galley.
+    let origin = ui.cursor().min;
+    let galley = ui.fonts(|fonts| fonts.layout_job(build(ui, &local, width)));
+    let focus_line = focus.then(|| {
+        let from = galley.pos_from_ccursor(CCursor::new(char_index(original, reveal.start)));
+        let to = galley.pos_from_ccursor(CCursor::new(char_index(original, reveal.end)));
+        from.union(to)
+    });
+    decorations::paint(
+        ui,
+        origin,
+        &decorations::bands(&galley, &local_spans, width, tokens, &[]),
+        tokens,
+        focus_line,
+    );
+    decorations::language_labels(ui, origin, &galley, &local_spans, width, tokens);
+    let mut layouter = |ui: &Ui, text: &str, width: f32| {
+        ui.fonts(|fonts| fonts.layout_job(build(ui, text, width)))
+    };
+    let output = TextEdit::multiline(&mut local)
+        .id(widget_id)
+        .font(FontId::new(font_size, FontFamily::Proportional))
+        .desired_width(f32::INFINITY)
+        .desired_rows(1)
+        .frame(false)
+        .margin(Margin::ZERO)
+        .lock_focus(true)
+        .layouter(&mut layouter)
+        .show(ui);
+
+    draw_pictures(
+        ui,
+        &output.galley,
+        output.galley_pos,
+        &pictures.drawn,
+        width,
+        tokens,
+        images,
+    );
+    if output.response.changed() {
+        replacements.push((global.clone(), local));
+    }
+    if output.response.has_focus() {
+        grid.active_segment = Some(index);
+        grid.active_cell = None;
+        grid.active_range = Some(global_start..global_start + original.chars().count());
+        if let Some(range) = output
+            .cursor_range
+            .map(|cursor| cursor.as_sorted_char_range())
+        {
+            grid.selection = Some(global_start + range.start..global_start + range.end);
+        }
+    }
+    if let Some(found) = &page.found {
+        let matches = found
+            .matches
+            .iter()
+            .filter(|range| global.start <= range.start && range.end <= global.end)
+            .map(|range| {
+                let start = byte_at(original, char_index(&tab.text, range.start) - global_start);
+                let end = byte_at(original, char_index(&tab.text, range.end) - global_start);
+                start..end
+            })
+            .collect();
+        let local_found = Found {
+            matches,
+            current: None,
+        };
+        paint_matches(ui, output.galley_pos, &output.galley, &local_found, tokens);
+    }
+    if target.is_some() {
+        let caret = target.as_ref().map_or(0, |range| range.start);
+        let rect = output
+            .galley
+            .pos_from_ccursor(CCursor::new(caret))
+            .translate(output.galley_pos.to_vec2());
+        ui.scroll_to_rect(rect, Some(Align::Center));
+    }
+    jumped
+}
+
+/// Document char range of the focused widget in segmented mode.
+pub fn active_range(ctx: &egui::Context, id: egui::Id) -> Option<Range<usize>> {
+    table_grid::load_state(ctx, id).active_range
+}
+
+/// Current selection in whole-document character offsets.
+pub fn selection(ctx: &egui::Context, id: egui::Id) -> Range<usize> {
+    let state = table_grid::load_state(ctx, id);
+    if state.segmented {
+        return state.selection.unwrap_or(0..0);
+    }
+    char_selection(ctx, id)
+}
+
+/// Requests a whole-document character selection in the grid or a segment.
+pub fn select_chars(ctx: &egui::Context, id: egui::Id, range: Range<usize>, focus: bool) {
+    if table_grid::load_state(ctx, id).segmented {
+        table_grid::request_selection(ctx, id, range, focus);
+    } else {
+        store_char_selection(ctx, id, range);
+    }
+}
+
+/// Focuses the active cell/segment rather than the hidden whole-text widget.
+pub fn focus(ctx: &egui::Context, id: egui::Id) {
+    if table_grid::load_state(ctx, id).segmented {
+        table_grid::focus_editor(ctx, id);
+    } else {
+        ctx.memory_mut(|memory| memory.request_focus(id));
+    }
+}
+
+/// Invalidates per-cell cursor state after a whole-text replacement.
+pub fn text_replaced(ctx: &egui::Context, id: egui::Id, selection: Option<Range<usize>>) {
+    if table_grid::load_state(ctx, id).segmented {
+        table_grid::invalidate(ctx, id, selection);
+    }
+}
+
+pub fn reset_state(ctx: &egui::Context, id: egui::Id) {
+    table_grid::reset(ctx, id);
+}
+
+pub fn is_segmented(ctx: &egui::Context, id: egui::Id) -> bool {
+    table_grid::load_state(ctx, id).segmented
+}
+
+pub fn has_editor_focus(ctx: &egui::Context, id: egui::Id) -> bool {
+    let state = table_grid::load_state(ctx, id);
+    if let Some(cell) = state.active_cell {
+        return ctx.memory(|memory| memory.has_focus(table_grid::cell_id(id, state.epoch, cell)));
+    }
+    state.active_segment.is_some_and(|index| {
+        ctx.memory(|memory| memory.has_focus(table_grid::segment_id(id, state.epoch, index)))
+    })
+}
+
+pub fn navigate_table(
+    ctx: &egui::Context,
+    id: egui::Id,
+    text: &mut String,
+    backward: bool,
+) -> Option<bool> {
+    table_grid::navigate(ctx, id, text, backward)
+}
+
+fn char_selection(ctx: &egui::Context, id: egui::Id) -> Range<usize> {
+    TextEditState::load(ctx, id)
+        .and_then(|state| state.cursor.char_range())
+        .map_or(0..0, |range| {
+            let (a, b) = (range.primary.index, range.secondary.index);
+            a.min(b)..a.max(b)
+        })
+}
+
+fn store_char_selection(ctx: &egui::Context, id: egui::Id, selection: Range<usize>) {
+    let range = if selection.is_empty() {
+        CCursorRange::one(CCursor::new(selection.start))
+    } else {
+        CCursorRange::two(CCursor::new(selection.start), CCursor::new(selection.end))
+    };
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+    state.cursor.set_char_range(Some(range));
+    state.store(ctx, id);
+    ctx.memory_mut(|memory| memory.request_focus(id));
+}
+
 /// Records an edit made outside the TextEdit in its undo history, so undoing
 /// it steps back over the changed text instead of a stale state.
 pub fn feed_undo(ctx: &egui::Context, id: egui::Id, text: &str) {
@@ -403,7 +833,7 @@ pub fn feed_undo(ctx: &egui::Context, id: egui::Id, text: &str) {
 }
 
 /// The byte offset of a char index, or the text's length past its end.
-fn byte_at(text: &str, index: usize) -> usize {
+pub(super) fn byte_at(text: &str, index: usize) -> usize {
     text.char_indices()
         .nth(index)
         .map_or(text.len(), |(at, _)| at)
@@ -441,7 +871,7 @@ fn line_at(text: &str, index: usize) -> Range<usize> {
 }
 
 /// Character offset (what `CCursor` counts) of a byte offset.
-fn char_index(text: &str, byte: usize) -> usize {
+pub(super) fn char_index(text: &str, byte: usize) -> usize {
     text.get(..byte).map_or(0, |before| before.chars().count())
 }
 
@@ -505,9 +935,13 @@ struct Pictures {
 /// keeps its text: the alt text is then the fallback, and the destination
 /// stays hidden. The line holding the caret, `reveal`, shows its source
 /// instead, so the image can be edited.
+/// The display context travels together through the whole-document and
+/// per-segment call sites; a bundle struct would just rename these fields.
+#[allow(clippy::too_many_arguments)]
 fn pictures(
     ctx: &egui::Context,
-    tab: &Tab,
+    text: &str,
+    document_path: Option<&Path>,
     spans: &[markdown::Span],
     width: f32,
     tokens: &Tokens,
@@ -515,14 +949,12 @@ fn pictures(
     reveal: &Range<usize>,
 ) -> Pictures {
     let mut pictures = Pictures::default();
-    let base = tab
-        .path
-        .as_ref()
+    let base = document_path
         .and_then(|path| path.parent())
         .map(Path::to_path_buf);
     let margin = tokens.control.space_md;
-    for image in markdown::images(&tab.text) {
-        let line = line_at(&tab.text, char_index(&tab.text, image.source.start));
+    for image in markdown::images(text) {
+        let line = line_at(text, char_index(text, image.source.start));
         if line.start <= reveal.end && reveal.start < line.end {
             continue;
         }
@@ -532,7 +964,7 @@ fn pictures(
         }) {
             continue;
         }
-        let Some(path) = resolve(base.as_deref(), &tab.text[image.target]) else {
+        let Some(path) = resolve(base.as_deref(), &text[image.target]) else {
             continue;
         };
         let Some(natural) = images.size(ctx, &path) else {
@@ -541,7 +973,7 @@ fn pictures(
         let size = fitted(natural, Vec2::new(width, IMAGE_MAX_HEIGHT));
         // Alone on its line, the image is centered in the column; inside a
         // paragraph it sits where its source is.
-        let centered = tab.text[line.clone()].trim() == tab.text[image.source.clone()].trim();
+        let centered = text[line.clone()].trim() == text[image.source.clone()].trim();
         let source = if centered {
             pictures.rows.push(layout::Reserve {
                 source: line.clone(),
