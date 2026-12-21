@@ -22,6 +22,11 @@ and this project adheres to
 
 ### Added
 
+- Paragraph, Format and Edit menus follow Typora's grouping: heading level
+  up/down, task lists, math blocks, horizontal rules, tables of contents,
+  underlines, comments, and moving the caret's lines with Alt+Up/Down.
+- The sidebar's view switch marks the active view with a rule under its label,
+  and the active document tab sits flush on the editor with an accent edge.
 - Math rendering in the editor: `$…$` and display `$$…$$` formulas are drawn
   over their hidden source with a TeX subset (Greek letters and common symbols,
   superscripts and subscripts, fractions, square roots, `\text`), and the

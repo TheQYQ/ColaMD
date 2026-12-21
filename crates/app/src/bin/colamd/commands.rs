@@ -167,6 +167,102 @@ pub fn indent(text: &str, selection: Range<usize>, width: usize) -> Outcome {
     out
 }
 
+/// Inserts `block` on its own lines in place of the selection; the caret
+/// lands `caret` bytes into it, so a `$$` block opens on its TeX line.
+pub fn insert_block(text: &str, selection: Range<usize>, block: &str, caret: usize) -> Outcome {
+    let selection = clamped(text, selection);
+    let (start, end) = (byte_of(text, selection.start), byte_of(text, selection.end));
+    let mut out = String::with_capacity(text.len() + block.len() + 2);
+    out.push_str(&text[..start]);
+    let mut prefix = 0;
+    if start > 0 && !text[..start].ends_with('\n') {
+        out.push('\n');
+        prefix += 1;
+    }
+    out.push_str(block);
+    if end < text.len() && !text[end..].starts_with('\n') {
+        out.push('\n');
+    }
+    let caret = char_of(&out, start + prefix + block[..caret.min(block.len())].len());
+    out.push_str(&text[end..]);
+    Outcome {
+        text: out,
+        selection: caret..caret,
+    }
+}
+
+/// Raises (`delta` > 0) or lowers the heading level of the touched lines.
+///
+/// A plain paragraph rises to level 1; a heading stops at level 6 and falls
+/// back to a paragraph below level 1.
+pub fn shift_heading(text: &str, selection: Range<usize>, delta: i8) -> Outcome {
+    let selection = clamped(text, selection);
+    let (first, _) = touched(text, &selection);
+    let lines = lines(text);
+    let (start, end) = lines[first];
+    let hashes = text[start..end]
+        .bytes()
+        .take_while(|&byte| byte == b'#')
+        .count();
+    let level = if (1..=6).contains(&hashes) && text[start + hashes..end].starts_with(' ') {
+        hashes as i8
+    } else {
+        0
+    };
+    match (level + delta).clamp(0, 6) {
+        0 => set_heading(text, selection, None),
+        next => set_heading(text, selection, Some(next as u8)),
+    }
+}
+
+/// Moves the touched lines one line up or down; `None` at the text's edge.
+pub fn move_lines(text: &str, selection: Range<usize>, up: bool) -> Option<Outcome> {
+    let selection = clamped(text, selection);
+    let lines = lines(text);
+    let (first, last) = touched(text, &selection);
+    if up && first == 0 || !up && last + 1 >= lines.len() {
+        return None;
+    }
+    let block_start = lines[first].0;
+    let block_end = lines
+        .get(last + 1)
+        .map_or(lines[last].1, |&(start, _)| start);
+    let block = &text[block_start..block_end];
+    let mut out = String::with_capacity(text.len());
+    if up {
+        let (prev_start, prev_end) = lines[first - 1];
+        out.push_str(&text[..prev_start]);
+        if block.ends_with('\n') {
+            out.push_str(block);
+            out.push_str(&text[prev_start..prev_end]);
+            out.push('\n');
+        } else {
+            out.push_str(block);
+            out.push('\n');
+            out.push_str(&text[prev_start..prev_end]);
+        }
+        out.push_str(&text[block_end..]);
+    } else {
+        let (next_start, next_end) = lines[last + 1];
+        out.push_str(&text[..block_start]);
+        out.push_str(&text[next_start..next_end]);
+        out.push('\n');
+        out.push_str(block.trim_end_matches('\n'));
+        out.push_str(&text[next_end..]);
+    }
+    // Keep the moved lines selected so a repeated move keeps moving them.
+    let moved_start = if up {
+        lines[first - 1].0
+    } else {
+        block_start + (lines[last + 1].1 - lines[last + 1].0) + 1
+    };
+    let moved_end = moved_start + block.trim_end_matches('\n').len();
+    Some(Outcome {
+        selection: char_of(&out, moved_start)..char_of(&out, moved_end),
+        text: out,
+    })
+}
+
 /// Removes up to `width` leading spaces, or one tab, from the touched lines.
 pub fn outdent(text: &str, selection: Range<usize>, width: usize) -> Outcome {
     let selection = clamped(text, selection);
@@ -1013,5 +1109,41 @@ mod tests {
         assert!(table_edit("hello", 0..0, TableEdit::RowBelow).is_none());
         // Rows without a delimiter row are not a table.
         assert!(table_edit("| a | b |\n| c | d |\n", 2..2, TableEdit::RowBelow).is_none());
+    }
+
+    #[test]
+    fn insert_block_sits_on_its_own_lines() {
+        let out = insert_block("x", 0..0, "---", 3);
+        assert_eq!(out.text, "---\nx");
+        assert_eq!(out.selection, 3..3);
+        // Between two paragraphs the block gets a line on each side.
+        let out = insert_block("a\nb", 2..2, "$$", 2);
+        assert_eq!(out.text, "a\n$$\nb");
+        assert_eq!(out.selection, 4..4);
+    }
+
+    #[test]
+    fn shift_heading_raises_and_lowers_the_level() {
+        assert_eq!(shift_heading("x", 0..0, 1).text, "# x");
+        assert_eq!(shift_heading("# x", 0..0, 1).text, "## x");
+        // Six is the last level, and one below the first is a paragraph.
+        assert_eq!(shift_heading("###### x", 0..0, 1).text, "###### x");
+        assert_eq!(shift_heading("# x", 0..0, -1).text, "x");
+        assert_eq!(shift_heading("x", 0..0, -1).text, "x");
+    }
+
+    #[test]
+    fn move_lines_swaps_with_the_neighbour_and_keeps_them_selected() {
+        let out = move_lines("a\nb\nc", 2..3, true).expect("b can move up");
+        assert_eq!(out.text, "b\na\nc");
+        assert_eq!(out.selection, 0..1);
+        let out = move_lines("a\nb\nc", 0..1, false).expect("a can move down");
+        assert_eq!(out.text, "b\na\nc");
+        assert_eq!(out.selection, 2..3);
+        // The last line has no trailing newline.
+        let out = move_lines("a\nb", 0..1, false).expect("a can move down");
+        assert_eq!(out.text, "b\na");
+        assert!(move_lines("a\nb", 0..1, true).is_none());
+        assert!(move_lines("a\nb", 2..3, false).is_none());
     }
 }

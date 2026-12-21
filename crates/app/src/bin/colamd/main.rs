@@ -78,6 +78,13 @@ enum TextCommand {
     AlignColumn(commands::ColumnAlign),
     /// Tab (or Shift+Tab) to the next (or previous) table cell.
     TableCell(bool),
+    /// Insert a block of Markdown on its own lines; the number is the caret's
+    /// byte offset into it.
+    InsertBlock(&'static str, usize),
+    /// Raise (positive) or lower the heading level.
+    ShiftHeading(i8),
+    /// Move the touched lines up (true) or down.
+    MoveLines(bool),
 }
 
 fn main() -> eframe::Result<()> {
@@ -535,6 +542,13 @@ impl Shell {
             TextCommand::TableCell(backward) => {
                 commands::table_next_cell(&tab.text, selection, backward)
             }
+            TextCommand::InsertBlock(block, caret) => {
+                Some(commands::insert_block(&tab.text, selection, block, caret))
+            }
+            TextCommand::ShiftHeading(delta) => {
+                Some(commands::shift_heading(&tab.text, selection, delta))
+            }
+            TextCommand::MoveLines(up) => commands::move_lines(&tab.text, selection, up),
         };
         let Some(outcome) = outcome else {
             return;
@@ -1107,6 +1121,8 @@ impl Shell {
             italic,
             link,
             print,
+            move_up,
+            move_down,
         ) = ctx.input_mut(|input| {
             (
                 input.consume_key(cmd | Modifiers::SHIFT, Key::S),
@@ -1131,6 +1147,8 @@ impl Shell {
                 input.consume_key(cmd, Key::I),
                 input.consume_key(cmd, Key::K),
                 input.consume_key(cmd | Modifiers::SHIFT | Modifiers::ALT, Key::P),
+                input.consume_key(Modifiers::ALT, Key::ArrowUp),
+                input.consume_key(Modifiers::ALT, Key::ArrowDown),
             )
         });
         if save_as {
@@ -1198,6 +1216,12 @@ impl Shell {
         }
         if link {
             self.apply_command(ctx, TextCommand::Link);
+        }
+        if move_up {
+            self.apply_command(ctx, TextCommand::MoveLines(true));
+        }
+        if move_down {
+            self.apply_command(ctx, TextCommand::MoveLines(false));
         }
         self.handle_tab(ctx);
         if ctx.input_mut(|input| input.consume_key(cmd, Key::Comma)) {
@@ -1756,6 +1780,19 @@ impl Shell {
         }
         ui.separator();
         if ui
+            .add_enabled(active, menu_item(s.item_move_line_up, "Alt+↑"))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::MoveLines(true));
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_move_line_down, "Alt+↓"))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::MoveLines(false));
+        }
+        ui.separator();
+        if ui
             .add_enabled(active, menu_item(s.item_find, "Ctrl+F"))
             .clicked()
         {
@@ -1794,9 +1831,23 @@ impl Shell {
             self.apply_command(ui.ctx(), TextCommand::Heading(None));
         }
         ui.separator();
+        if ui
+            .add_enabled(active, menu_item(s.item_heading_up, ""))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::ShiftHeading(1));
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_heading_down, ""))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::ShiftHeading(-1));
+        }
+        ui.separator();
         let prefixes = [
             (s.item_bullet_list, "- "),
             (s.item_ordered_list, "1. "),
+            (s.item_task_list, "- [ ] "),
             (s.item_block_quote, "> "),
         ];
         for (label, prefix) in prefixes {
@@ -1810,6 +1861,13 @@ impl Shell {
         {
             self.apply_command(ui.ctx(), TextCommand::Wrap("```\n", "\n```"));
         }
+        if ui
+            .add_enabled(active, menu_item(s.item_math_block, "Ctrl+Shift+M"))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::InsertBlock("$$\n\n$$", 3));
+        }
+        ui.separator();
         if ui
             .add_enabled(active, menu_item(s.item_table, ""))
             .clicked()
@@ -1837,6 +1895,16 @@ impl Shell {
         }
         ui.separator();
         if ui
+            .add_enabled(active, menu_item(s.item_horizontal_rule, ""))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::InsertBlock("---", 3));
+        }
+        if ui.add_enabled(active, menu_item(s.item_toc, "")).clicked() {
+            self.apply_command(ui.ctx(), TextCommand::InsertBlock("[TOC]", 5));
+        }
+        ui.separator();
+        if ui
             .add_enabled(active, menu_item(s.item_indent, "Ctrl+]"))
             .clicked()
         {
@@ -1856,6 +1924,7 @@ impl Shell {
         let items = [
             (s.item_bold, "Ctrl+B", TextCommand::Wrap("**", "**")),
             (s.item_italic, "Ctrl+I", TextCommand::Wrap("*", "*")),
+            (s.item_underline, "", TextCommand::Wrap("<u>", "</u>")),
             (s.item_strikethrough, "", TextCommand::Wrap("~~", "~~")),
             (s.item_inline_code, "", TextCommand::Wrap("`", "`")),
             (s.item_link, "Ctrl+K", TextCommand::Link),
@@ -1864,6 +1933,13 @@ impl Shell {
             if ui.add_enabled(active, menu_item(label, shortcut)).clicked() {
                 self.apply_command(ui.ctx(), command);
             }
+        }
+        ui.separator();
+        if ui
+            .add_enabled(active, menu_item(s.item_comment, ""))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::Wrap("<!-- ", " -->"));
         }
         ui.separator();
         if ui
@@ -4265,31 +4341,28 @@ fn sidebar_tab(ui: &mut Ui, label: &str, active: bool, tokens: &Tokens) -> Respo
         return response;
     }
     let painter = ui.painter();
-    if active || response.hovered() {
-        let strip_rect = rect.shrink2(egui::vec2(0.0, control.space_xs));
-        painter.rect_filled(
-            strip_rect,
-            Rounding::same(control.radius_small),
-            style::color(if active {
-                colors.surface_alt
-            } else {
-                colors.surface
-            }),
-        );
-    }
     let color = style::color(if active || response.hovered() {
         colors.text
     } else {
         colors.text_secondary
     });
-    painter.galley(
-        egui::pos2(
-            rect.center().x - galley.size().x / 2.0,
-            rect.center().y - galley.size().y / 2.0,
-        ),
-        galley.clone(),
-        color,
+    let text_pos = egui::pos2(
+        rect.center().x - galley.size().x / 2.0,
+        rect.center().y - galley.size().y / 2.0,
     );
+    painter.galley(text_pos, galley.clone(), color);
+    // Typora marks the active view with a rule under its label, not a chip.
+    if active || response.hovered() {
+        let width = galley.size().x;
+        painter.hline(
+            (rect.center().x - width / 2.0)..=(rect.center().x + width / 2.0),
+            text_pos.y + galley.size().y + control.space_xs,
+            Stroke::new(
+                2.0_f32,
+                style::color(if active { colors.text } else { colors.divider }),
+            ),
+        );
+    }
     response
 }
 
@@ -4390,7 +4463,30 @@ fn document_tab(ui: &mut Ui, label: &str, selected: bool, dirty: bool, tokens: &
     }
 
     let painter = ui.painter();
-    let tab_rect = rect.shrink2(egui::vec2(control.space_xs, control.space_xs));
+    // The active tab sits flush on the editor's edge so the strip reads as
+    // one piece with the document below it; the others float as chips.
+    let (tab_rect, rounding) = if selected {
+        (
+            Rect::from_min_max(
+                egui::pos2(
+                    rect.left() + control.space_xs,
+                    rect.top() + control.space_xs,
+                ),
+                egui::pos2(rect.right() - control.space_xs, rect.bottom()),
+            ),
+            Rounding {
+                nw: control.radius_small,
+                ne: control.radius_small,
+                sw: 0.0,
+                se: 0.0,
+            },
+        )
+    } else {
+        (
+            rect.shrink2(egui::vec2(control.space_xs, control.space_xs)),
+            Rounding::same(control.radius_small),
+        )
+    };
     let fill = if selected {
         colors.bg
     } else if response.hovered() {
@@ -4398,11 +4494,14 @@ fn document_tab(ui: &mut Ui, label: &str, selected: bool, dirty: bool, tokens: &
     } else {
         colors.surface
     };
-    painter.rect_filled(
-        tab_rect,
-        Rounding::same(control.radius_small),
-        style::color(fill),
-    );
+    painter.rect_filled(tab_rect, rounding, style::color(fill));
+    if selected {
+        painter.hline(
+            tab_rect.x_range(),
+            tab_rect.bottom() - 1.0,
+            Stroke::new(2.0_f32, style::color(colors.accent)),
+        );
+    }
     let text_pos = egui::pos2(
         tab_rect.left() + left_pad,
         rect.center().y - text.size().y / 2.0,
