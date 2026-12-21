@@ -1262,6 +1262,52 @@ fn atx_heading(line: &str) -> bool {
         && (line.len() == hashes || matches!(line.as_bytes()[hashes], b' ' | b'\t'))
 }
 
+/// Whether the indented line at `line_index` is content of a list item opened
+/// earlier at the same blockquote depth. The previous line of a multi-line
+/// list item's paragraph does not anchor a top-level paragraph.
+fn list_item_continuation(
+    text: &str,
+    lines: &[(usize, usize)],
+    line_index: usize,
+    quotes: usize,
+    indent: usize,
+) -> bool {
+    for i in (0..line_index).rev() {
+        let line = text[lines[i].0..lines[i].1].trim_end_matches('\r');
+        let Some(rest) = strip_quotes(line, quotes) else {
+            return false;
+        };
+        if rest.trim().is_empty() {
+            return false;
+        }
+        if indent_columns(rest) >= indent {
+            continue;
+        }
+        let Some(content) = list_item_content_indent(rest) else {
+            return false;
+        };
+        return content <= indent;
+    }
+    false
+}
+
+/// Whether the line at `line_index` is a row of a GFM table at blockquote
+/// depth `quotes`: a run of pipe rows with a delimiter row below its header.
+fn table_row_at(text: &str, lines: &[(usize, usize)], line_index: usize, quotes: usize) -> bool {
+    let row = |i: usize| -> Option<&str> {
+        let line = text[lines[i].0..lines[i].1].trim_end_matches('\r');
+        strip_quotes(line, quotes).filter(|rest| !pipes(rest).is_empty())
+    };
+    if row(line_index).is_none() {
+        return false;
+    }
+    let mut first = line_index;
+    while first > 0 && row(first - 1).is_some() {
+        first -= 1;
+    }
+    first < line_index && row(first + 1).is_some_and(is_delimiter)
+}
+
 /// Whether the line before `index` is paragraph text that a lazy line can
 /// continue. Inside `quotes` blockquotes only that container's lines count.
 fn paragraph_before(text: &str, lines: &[(usize, usize)], index: usize, quotes: usize) -> bool {
@@ -1276,7 +1322,16 @@ fn paragraph_before(text: &str, lines: &[(usize, usize)], index: usize, quotes: 
     let Some(rest) = strip_quotes(prev, quotes) else {
         return false;
     };
-    if rest.trim().is_empty() || indent_columns(rest) >= 4 {
+    let indent = indent_columns(rest);
+    if rest.trim().is_empty() || indent >= 4 {
+        return false;
+    }
+    // Indented lines can be content of a list item rather than a top-level
+    // paragraph; that item's paragraph ends when the list does.
+    if indent > 0 && list_item_continuation(text, lines, index - 1, quotes, indent) {
+        return false;
+    }
+    if table_row_at(text, lines, index - 1, quotes) {
         return false;
     }
     let body = rest.trim_start_matches([' ', '\t']);
@@ -2038,5 +2093,42 @@ mod tests {
         assert_eq!(continue_block(text, middle..middle), None);
         let out = enter_at_end(text).unwrap();
         assert_eq!(out.text, "- ```\n  code\n  - not a list\n  ```\n- next\n- ");
+    }
+
+    #[test]
+    fn enter_continues_lists_after_multiline_items_and_table_rows() {
+        let text = "1. item\n   more\n2. item";
+        let out = enter_at_end(text).unwrap();
+        assert_eq!(out.text, "1. item\n   more\n2. item\n3. ");
+        assert_eq!(
+            out.selection,
+            out.text.chars().count()..out.text.chars().count()
+        );
+        assert_eq!(
+            enter_at_end("1. item\n   more\n   still\n2. item").map(|out| out.text),
+            Some("1. item\n   more\n   still\n2. item\n3. ".into())
+        );
+        assert_eq!(
+            enter_at_end("> 1. item\n>    more\n> 2. item").map(|out| out.text),
+            Some("> 1. item\n>    more\n> 2. item\n> 3. ".into())
+        );
+        // Unindented text after a list is a paragraph again.
+        assert_eq!(enter_at_end("1. item\n\nmore\n2. item"), None);
+        assert_eq!(enter_at_end("text\n   more\n2. item"), None);
+
+        let table = "| a | b |\n| --- | --- |\n| 1 | 2 |\n2. item";
+        let out = enter_at_end(table).unwrap();
+        assert_eq!(
+            out.text,
+            "| a | b |\n| --- | --- |\n| 1 | 2 |\n2. item\n3. "
+        );
+        assert_eq!(
+            enter_at_end("> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n> 2. item")
+                .map(|out| out.text),
+            Some("> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n> 2. item\n> 3. ".into())
+        );
+        // Pipe text that is not a table is still a paragraph.
+        assert_eq!(enter_at_end("text | more\n2. item"), None);
+        assert_eq!(enter_at_end("| not | a table |\n2. item"), None);
     }
 }
