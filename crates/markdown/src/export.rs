@@ -4,7 +4,7 @@
 //! standalone document with a built-in light/dark stylesheet, and
 //! [`to_html_themed`] lets the caller supply the application's palette.
 
-use pulldown_cmark::{Options, Parser, html};
+use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd, html};
 
 /// Colour palette for themed HTML export.
 ///
@@ -33,8 +33,16 @@ impl Default for HtmlPalette {
     }
 }
 
-/// Renders markdown as a GFM HTML fragment (tables, strikethrough, task lists,
-/// footnotes).
+/// Renders markdown as an HTML fragment with GFM tables, strikethrough, task
+/// lists, and GitHub-style blockquote alerts.
+pub fn to_html_gfm(markdown: &str) -> String {
+    let mut out = String::new();
+    push_body_with_options(&mut out, markdown, gfm_options());
+    out
+}
+
+/// Renders markdown as an HTML fragment with the export extensions, including
+/// footnotes in addition to GFM.
 pub fn to_html(markdown: &str) -> String {
     let mut out = String::new();
     push_body(&mut out, markdown);
@@ -57,14 +65,138 @@ pub fn to_html_themed(markdown: &str, title: &str, palette: &HtmlPalette) -> Str
     document(markdown, title, palette, false)
 }
 
-/// GFM extensions rendered by every export entry point.
 fn gfm_options() -> Options {
-    crate::gfm_options() | Options::ENABLE_FOOTNOTES
+    crate::gfm_options()
+}
+
+fn export_options() -> Options {
+    gfm_options() | Options::ENABLE_FOOTNOTES
 }
 
 fn push_body(out: &mut String, markdown: &str) {
-    let parser = Parser::new_ext(markdown, gfm_options());
-    html::push_html(out, parser);
+    push_body_with_options(out, markdown, export_options());
+}
+
+fn push_body_with_options(out: &mut String, markdown: &str, options: Options) {
+    let parser = Parser::new_ext(markdown, options);
+    let mut events = Vec::new();
+    let mut alignments = Vec::new();
+    let mut table_cell = 0;
+    let mut table_head = false;
+    let mut table_body = false;
+    let mut in_image_alt = false;
+
+    for event in parser {
+        match event {
+            Event::Start(Tag::Table(table_alignments)) => {
+                alignments = table_alignments;
+                table_cell = 0;
+                table_head = true;
+                table_body = false;
+                events.push(raw_event("<table>\n"));
+            }
+            Event::Start(Tag::TableHead) => {
+                table_cell = 0;
+                events.push(raw_event("<thead>\n<tr>\n"));
+            }
+            Event::Start(Tag::TableRow) => {
+                table_cell = 0;
+                if table_head {
+                    events.push(raw_event("<tr>\n"));
+                } else {
+                    if !table_body {
+                        table_body = true;
+                        events.push(raw_event("<tbody>\n"));
+                    }
+                    events.push(raw_event("<tr>\n"));
+                }
+            }
+            Event::Start(Tag::TableCell) => {
+                let tag = if table_head { "th" } else { "td" };
+                let mut html = format!("<{tag}");
+                let alignment = alignments
+                    .get(table_cell)
+                    .and_then(|alignment| match alignment {
+                        Alignment::Left => Some("left"),
+                        Alignment::Center => Some("center"),
+                        Alignment::Right => Some("right"),
+                        Alignment::None => None,
+                    });
+                if let Some(alignment) = alignment {
+                    html.push_str(&format!(" align=\"{alignment}\""));
+                }
+                html.push('>');
+                events.push(raw_event(html));
+            }
+            Event::End(TagEnd::TableCell) => {
+                let tag = if table_head { "th" } else { "td" };
+                events.push(raw_event(format!("</{tag}>\n")));
+                table_cell += 1;
+            }
+            Event::End(TagEnd::TableRow) => events.push(raw_event("</tr>\n")),
+            Event::End(TagEnd::TableHead) => {
+                table_head = false;
+                events.push(raw_event("</tr>\n</thead>\n"));
+            }
+            Event::End(TagEnd::Table) => {
+                if table_body {
+                    events.push(raw_event("</tbody>\n"));
+                }
+                events.push(raw_event("</table>\n"));
+            }
+            event @ Event::Start(Tag::HtmlBlock) => {
+                if matches!(events.last(), Some(Event::Start(Tag::Item))) {
+                    events.push(raw_event("\n"));
+                }
+                events.push(event);
+            }
+            Event::TaskListMarker(checked) => {
+                let input = if checked {
+                    "<input checked=\"\" disabled=\"\" type=\"checkbox\"> "
+                } else {
+                    "<input disabled=\"\" type=\"checkbox\"> "
+                };
+                events.push(raw_event(input));
+            }
+            Event::Text(text) if !in_image_alt && text.contains('"') => {
+                events.push(raw_event(escape_gfm_text(&text)));
+            }
+            Event::Code(code) if !in_image_alt && code.contains('"') => {
+                events.push(raw_event("<code>"));
+                events.push(raw_event(escape_gfm_text(&code)));
+                events.push(raw_event("</code>"));
+            }
+            event @ Event::Start(Tag::Image { .. }) => {
+                in_image_alt = true;
+                events.push(event);
+            }
+            event @ Event::End(TagEnd::Image) => {
+                in_image_alt = false;
+                events.push(event);
+            }
+            event => events.push(event),
+        }
+    }
+
+    html::push_html(out, events.into_iter());
+}
+
+fn raw_event<'a>(html: impl Into<String>) -> Event<'a> {
+    Event::InlineHtml(html.into().into())
+}
+
+fn escape_gfm_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// Wraps the rendered body in a document.
@@ -291,8 +423,14 @@ mod tests {
     #[test]
     fn renders_task_lists() {
         let html = to_html("- [x] done\n- [ ] todo");
-        assert!(html.contains("type=\"checkbox\" checked"), "{html}");
-        assert!(html.contains("type=\"checkbox\"/"), "{html}");
+        assert!(
+            html.contains("<input checked=\"\" disabled=\"\" type=\"checkbox\">"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<input disabled=\"\" type=\"checkbox\">"),
+            "{html}"
+        );
     }
 
     #[test]
