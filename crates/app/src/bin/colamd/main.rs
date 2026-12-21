@@ -645,7 +645,7 @@ impl Shell {
     /// Applies a Paragraph or Format command to the active editor's
     /// selection and leaves the caret on the command's result.
     fn apply_command(&mut self, ctx: &egui::Context, command: TextCommand) {
-        if self.readonly {
+        if self.readonly || self.source || self.palette.open || self.modal_open() {
             return;
         }
         let Some(tab) = self.active_tab_mut() else {
@@ -3177,9 +3177,10 @@ impl Shell {
         self.focus = true;
     }
 
-    fn dialogs(&mut self, ctx: &egui::Context, tokens: &Tokens) {
-        let s = strings(self.lang);
-        let any_modal = self.prompted().is_some()
+    /// Whether a modal dialog is covering the editor, so shortcuts that edit
+    /// the document must not reach the view behind it.
+    fn modal_open(&self) -> bool {
+        self.prompted().is_some()
             || self.error.is_some()
             || self.conflict.is_some()
             || self.about
@@ -3189,7 +3190,12 @@ impl Shell {
             || self.search.open
             || self.tree_edit.is_some()
             || self.tree_delete.is_some()
-            || !self.recovered.is_empty();
+            || !self.recovered.is_empty()
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        let s = strings(self.lang);
+        let any_modal = self.modal_open();
         if any_modal {
             modal_backdrop(ctx, tokens, "dialog backdrop");
         }
