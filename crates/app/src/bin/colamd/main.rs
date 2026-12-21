@@ -24,9 +24,10 @@ use std::{
     borrow::Cow,
     cmp::Ordering,
     collections::BTreeSet,
+    ffi::OsStr,
     io,
     ops::{Range, RangeInclusive},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
@@ -235,6 +236,7 @@ enum Command {
     Superscript,
     Subscript,
     Link,
+    Image,
     Comment,
     // Edit menu
     Cut,
@@ -249,7 +251,7 @@ enum Command {
 
 impl Command {
     /// Every command, in palette order.
-    const ALL: [Command; 71] = [
+    const ALL: [Command; 72] = [
         Command::Undo,
         Command::Redo,
         Command::New,
@@ -312,6 +314,7 @@ impl Command {
         Command::Superscript,
         Command::Subscript,
         Command::Link,
+        Command::Image,
         Command::Comment,
         Command::Cut,
         Command::Copy,
@@ -384,6 +387,7 @@ impl Command {
             Command::Superscript => s.item_superscript.into(),
             Command::Subscript => s.item_subscript.into(),
             Command::Link => s.item_link.into(),
+            Command::Image => s.item_image.into(),
             Command::Comment => s.item_comment.into(),
             Command::Cut => s.item_cut.into(),
             Command::Copy => s.item_copy.into(),
@@ -691,7 +695,21 @@ impl Shell {
             TextCommand::DeleteLine => Some(commands::delete_lines(&tab.text, selection)),
             TextCommand::TaskStatus => Some(commands::toggle_task(&tab.text, selection)),
         };
+        self.apply_outcome(ctx, id, outcome);
+    }
+
+    /// Writes a text command's outcome into the active tab and tells the
+    /// editor and its undo history about the edit made outside the TextEdit.
+    fn apply_outcome(
+        &mut self,
+        ctx: &egui::Context,
+        id: egui::Id,
+        outcome: Option<commands::Outcome>,
+    ) {
         let Some(outcome) = outcome else {
+            return;
+        };
+        let Some(tab) = self.active_tab_mut() else {
             return;
         };
         tab.text = outcome.text;
@@ -700,6 +718,41 @@ impl Shell {
         editor::text_replaced(ctx, id, None);
         // The edit came from outside the TextEdit; tell its undo history.
         editor::feed_undo(ctx, id, &tab.text);
+    }
+
+    /// Asks for an image file and inserts a Markdown image reference for it at
+    /// the caret, replacing any selection.
+    fn insert_image(&mut self, ctx: &egui::Context) {
+        if self.readonly || self.source || self.palette.open || self.modal_open() {
+            return;
+        }
+        let Some((id, document)) = self
+            .active_tab()
+            .map(|tab| (editor::edit_id(tab.id), tab.path.clone()))
+        else {
+            return;
+        };
+        let Some(image) = rfd::FileDialog::new()
+            .add_filter(strings(self.lang).image_filter, IMAGE_EXTENSIONS)
+            .pick_file()
+        else {
+            return;
+        };
+        if !image.is_file() {
+            return;
+        }
+        let image = tabs::plain(&image);
+        // Only edit the tab the dialog was opened for.
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        if editor::edit_id(tab.id) != id {
+            return;
+        }
+        let selection = editor::selection(ctx, id);
+        let markdown = image_markdown(document.as_deref(), &image);
+        let outcome = insert_at(&tab.text, selection, &markdown);
+        self.apply_outcome(ctx, id, Some(outcome));
     }
 
     /// Copies the active editor's selection to the clipboard; with `cut`,
@@ -2344,6 +2397,12 @@ impl Shell {
             {
                 self.apply_command(ui.ctx(), command);
             }
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_image, "").marker("img"))
+            .clicked()
+        {
+            self.insert_image(ui.ctx());
         }
         menu_separator(ui);
         if ui
@@ -4005,6 +4064,7 @@ impl Shell {
                 self.apply_command(ctx, TextCommand::Wrap("<sub>", "</sub>"));
             }
             Command::Link => self.apply_command(ctx, TextCommand::Link),
+            Command::Image => self.insert_image(ctx),
             Command::Comment => self.apply_command(ctx, TextCommand::Wrap("<!-- ", " -->")),
             Command::Cut => self.copy_selection(ctx, true),
             Command::Copy => self.copy_selection(ctx, false),
@@ -4889,6 +4949,135 @@ fn byte_range(text: &str, chars: Range<usize>) -> Range<usize> {
     byte_at(chars.start)..byte_at(chars.end)
 }
 
+/// Image types the insert dialog offers.
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+
+/// The Markdown image reference `![alt](target)` for `image`: `target` is
+/// relative to the folder holding `document` when the two share a root, and
+/// absolute otherwise (an unsaved document has no folder to be relative to).
+fn image_markdown(document: Option<&Path>, image: &Path) -> String {
+    let target = document
+        .and_then(Path::parent)
+        .and_then(|folder| relative_path(folder, image))
+        .unwrap_or_else(|| slash_path(image));
+    format!("![{}]({})", image_alt(image), markdown_destination(&target))
+}
+
+/// `target` relative to `base` with `/` separators, or `None` when one is
+/// absolute and the other is not, or they do not share a root (another drive
+/// on Windows).
+fn relative_path(base: &Path, target: &Path) -> Option<String> {
+    if base.is_absolute() != target.is_absolute() {
+        return None;
+    }
+    let base: Vec<_> = base.components().collect();
+    let target: Vec<_> = target.components().collect();
+    let common = base
+        .iter()
+        .zip(&target)
+        .take_while(|(a, b)| same_component(a, b))
+        .count();
+    if common == 0 {
+        return None;
+    }
+    let mut parts: Vec<&str> = vec![".."; base.len() - common];
+    for part in &target[common..] {
+        match part {
+            Component::Normal(name) => parts.push(name.to_str()?),
+            // A root or a `.`/`..` in the rest means the paths are not in the
+            // normalized form a document path has; absolute is always safe.
+            _ => return None,
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Whether two path components name the same place. Windows compares names
+/// case-insensitively, the way its file system does.
+fn same_component(a: &Component<'_>, b: &Component<'_>) -> bool {
+    match (a, b) {
+        (Component::Prefix(a), Component::Prefix(b)) => same_name(a.as_os_str(), b.as_os_str()),
+        (Component::Normal(a), Component::Normal(b)) => same_name(a, b),
+        (Component::RootDir, Component::RootDir)
+        | (Component::CurDir, Component::CurDir)
+        | (Component::ParentDir, Component::ParentDir) => true,
+        _ => false,
+    }
+}
+
+fn same_name(a: &OsStr, b: &OsStr) -> bool {
+    if cfg!(windows) {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    } else {
+        a == b
+    }
+}
+
+/// `path` with `/` separators, the form Markdown destinations use.
+fn slash_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    }
+}
+
+/// A Markdown link destination: bare when it needs no protection, `<...>` when
+/// it holds whitespace, parentheses or angle brackets that would end it early.
+fn markdown_destination(target: &str) -> String {
+    let plain = !target
+        .chars()
+        .any(|ch| ch.is_whitespace() || matches!(ch, '(' | ')' | '<' | '>' | '\\'));
+    if plain {
+        return target.to_owned();
+    }
+    format!(
+        "<{}>",
+        target
+            .replace('\\', r"\\")
+            .replace('<', r"\<")
+            .replace('>', r"\>")
+    )
+}
+
+/// The alt text for an inserted image: the file name without extension, with
+/// the characters that would end or nest the alt text escaped.
+fn image_alt(image: &Path) -> String {
+    let stem = image
+        .file_stem()
+        .map(|stem| stem.to_string_lossy())
+        .unwrap_or_default();
+    let mut alt = String::new();
+    for ch in stem.chars() {
+        if matches!(ch, '\\' | '[' | ']') {
+            alt.push('\\');
+        }
+        alt.push(ch);
+    }
+    if alt.is_empty() {
+        "image".to_owned()
+    } else {
+        alt
+    }
+}
+
+/// Replaces the selected chars with `insert` and leaves the caret after it.
+fn insert_at(text: &str, selection: Range<usize>, insert: &str) -> commands::Outcome {
+    let chars = text.chars().count();
+    let start = selection.start.min(selection.end).min(chars);
+    let end = selection.start.max(selection.end).min(chars);
+    let bytes = byte_range(text, start..end);
+    let mut text = text.to_owned();
+    text.replace_range(bytes, insert);
+    let caret = start + insert.chars().count();
+    commands::Outcome {
+        text,
+        selection: caret..caret,
+    }
+}
+
 /// A sidebar line that stands in for a list, indented like the list's rows.
 fn hint(ui: &mut Ui, tokens: &Tokens, text: &str) {
     let muted = style::color(tokens.colors.text_tertiary);
@@ -5756,5 +5945,146 @@ mod tests {
                 assert!(seen.insert(label.clone()), "duplicate label: {label}");
             }
         }
+    }
+
+    #[test]
+    fn image_target_is_relative_to_the_document_folder() {
+        let document = Path::new("/notes/doc.md");
+        assert_eq!(
+            image_markdown(Some(document), Path::new("/notes/pic.png")),
+            "![pic](pic.png)"
+        );
+        assert_eq!(
+            image_markdown(Some(document), Path::new("/notes/assets/pic.png")),
+            "![pic](assets/pic.png)"
+        );
+        assert_eq!(
+            image_markdown(Some(document), Path::new("/pictures/pic.png")),
+            "![pic](../pictures/pic.png)"
+        );
+        assert_eq!(
+            image_markdown(
+                Some(Path::new("/notes/sub/doc.md")),
+                Path::new("/notes/assets/pic.png")
+            ),
+            "![pic](../assets/pic.png)"
+        );
+    }
+
+    #[test]
+    fn image_target_falls_back_to_an_absolute_path_without_a_document() {
+        assert_eq!(
+            image_markdown(None, Path::new("/pictures/a.png")),
+            "![a](/pictures/a.png)"
+        );
+        assert_eq!(
+            image_markdown(
+                Some(Path::new("/notes/doc.md")),
+                Path::new("/pictures/a.png")
+            ),
+            "![a](../pictures/a.png)"
+        );
+    }
+
+    #[test]
+    fn image_destination_protects_spaces_and_parentheses() {
+        let document = Path::new("/notes/doc.md");
+        assert_eq!(
+            image_markdown(Some(document), Path::new("/notes/my pics/a (1).png")),
+            "![a (1)](<my pics/a (1).png>)"
+        );
+        assert_eq!(markdown_destination("a.png"), "a.png");
+        assert_eq!(markdown_destination("a b.png"), "<a b.png>");
+        assert_eq!(markdown_destination("a(1).png"), "<a(1).png>");
+        assert_eq!(markdown_destination("a<b>.png"), r"<a\<b\>.png>");
+    }
+
+    #[test]
+    fn image_alt_escapes_brackets() {
+        assert_eq!(image_alt(Path::new("/notes/a[b]c.png")), r"a\[b\]c");
+        assert_eq!(image_alt(Path::new("/notes/.png")), ".png");
+        assert_eq!(image_alt(Path::new("/")), "image");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn image_target_uses_slashes_and_compares_windows_paths_by_name() {
+        assert_eq!(
+            image_markdown(
+                Some(Path::new(r"C:\notes\doc.md")),
+                Path::new(r"C:\notes\pics\a.png")
+            ),
+            "![a](pics/a.png)"
+        );
+        assert_eq!(
+            image_markdown(
+                Some(Path::new(r"c:\notes\doc.md")),
+                Path::new(r"C:\Notes\Pics\A.PNG")
+            ),
+            "![A](Pics/A.PNG)"
+        );
+        assert_eq!(
+            image_markdown(
+                Some(Path::new(r"C:\notes\doc.md")),
+                Path::new(r"D:\pics\a.png")
+            ),
+            "![a](D:/pics/a.png)"
+        );
+        assert_eq!(
+            image_markdown(None, Path::new(r"C:\pics\a.png")),
+            "![a](C:/pics/a.png)"
+        );
+    }
+
+    #[test]
+    fn inserted_image_markdown_parses_as_an_image() {
+        let markdown = image_markdown(
+            Some(Path::new("/notes/doc.md")),
+            Path::new("/pictures/a b (1).png"),
+        );
+        assert_eq!(markdown, "![a b (1)](<../pictures/a b (1).png>)");
+        let mut destination = None;
+        for event in pulldown_cmark::Parser::new(&markdown) {
+            if let pulldown_cmark::Event::Start(pulldown_cmark::Tag::Image { dest_url, .. }) = event
+            {
+                destination = Some(dest_url.to_string());
+            }
+        }
+        assert_eq!(destination.as_deref(), Some("../pictures/a b (1).png"));
+    }
+
+    #[test]
+    fn insert_at_replaces_the_selection_and_leaves_the_caret_after() {
+        let outcome = insert_at("hello world", 6..11, "![a](a.png)");
+        assert_eq!(outcome.text, "hello ![a](a.png)");
+        assert_eq!(outcome.selection, 17..17);
+
+        let (start, end) = (11, 6);
+        let outcome = insert_at("hello world", start..end, "![a](a.png)");
+        assert_eq!(outcome.text, "hello ![a](a.png)");
+        assert_eq!(outcome.selection, 17..17);
+
+        let outcome = insert_at("hello world", 5..5, "![a](a.png)");
+        assert_eq!(outcome.text, "hello![a](a.png) world");
+        assert_eq!(outcome.selection, 16..16);
+
+        let outcome = insert_at("你好世界", 1..3, "图");
+        assert_eq!(outcome.text, "你图界");
+        assert_eq!(outcome.selection, 2..2);
+
+        let outcome = insert_at("ab", 5..9, "X");
+        assert_eq!(outcome.text, "abX");
+        assert_eq!(outcome.selection, 3..3);
+    }
+
+    #[test]
+    fn image_menu_text_exists_in_both_languages() {
+        let en = strings(Lang::En);
+        let zh = strings(Lang::Zh);
+        assert!(!en.item_image.trim().is_empty());
+        assert!(!zh.item_image.trim().is_empty());
+        assert_ne!(en.item_image, zh.item_image);
+        assert!(!en.image_filter.trim().is_empty());
+        assert!(!zh.image_filter.trim().is_empty());
     }
 }

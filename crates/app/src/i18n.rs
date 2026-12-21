@@ -116,6 +116,10 @@ pub struct Strings {
     pub item_move_line_down: &'static str,
     pub item_line_ending: &'static str,
     pub item_link: &'static str,
+    /// Format menu entry and palette label for inserting an image file.
+    pub item_image: &'static str,
+    /// File-dialog filter name for image files.
+    pub image_filter: &'static str,
 
     // ── View menu ─────────────────────────────────────────────────────
     pub item_toggle_sidebar: &'static str,
@@ -385,6 +389,8 @@ pub static EN: Strings = Strings {
     item_move_line_down: "Move Line Down",
     item_line_ending: "Line Endings",
     item_link: "Link",
+    item_image: "Image...",
+    image_filter: "Images",
 
     item_toggle_sidebar: "Toggle Sidebar",
     show_sidebar: "Show sidebar",
@@ -547,6 +553,8 @@ pub static ZH: Strings = Strings {
     item_move_line_down: "下移该行",
     item_line_ending: "换行符",
     item_link: "链接",
+    item_image: "图片…",
+    image_filter: "图片",
 
     item_toggle_sidebar: "切换侧边栏",
     show_sidebar: "显示侧边栏",
