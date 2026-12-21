@@ -4,7 +4,7 @@
 //! the sidebar only needs a level, a plain-text title and the source line, and
 //! [`Block`](crate::Block) keeps no source positions. Lines that cannot hold a
 //! heading are skipped: a leading YAML front-matter block, fenced code,
-//! indented code and HTML comments.
+//! indented code and HTML blocks.
 
 /// A heading found in the source text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,7 +23,8 @@ pub fn outline(text: &str) -> Vec<Heading> {
     let lines: Vec<&str> = text.lines().collect();
     let mut headings = Vec::new();
     let mut fence: Option<Fence> = None;
-    let mut in_comment = false;
+    let mut html: Option<HtmlBlock> = None;
+    let mut paragraph_start: Option<usize> = None;
     let mut i = front_matter_end(&lines);
 
     while i < lines.len() {
@@ -36,24 +37,38 @@ pub fn outline(text: &str) -> Vec<Heading> {
             i += 1;
             continue;
         }
-        if in_comment {
-            if line.contains("-->") {
-                in_comment = false;
+        if let Some(block) = html {
+            let closed = match block {
+                HtmlBlock::Until(close) => line.to_ascii_lowercase().contains(close),
+                HtmlBlock::UntilBlankLine => line.trim().is_empty(),
+            };
+            if closed {
+                html = None;
             }
             i += 1;
             continue;
         }
         if let Some(open) = opening_fence(line) {
             fence = Some(open);
+            paragraph_start = None;
             i += 1;
             continue;
         }
-        if starts_html_comment(line) {
-            // A block-level comment runs to the line holding `-->`; the rest
-            // of the opening line belongs to the same HTML block.
-            if !line.contains("-->") {
-                in_comment = true;
+        if let Some(block) = opening_html_block(line) {
+            // The opening line can also hold the terminator (`<!-- x -->`).
+            let closed = match block {
+                HtmlBlock::Until(close) => line.to_ascii_lowercase().contains(close),
+                HtmlBlock::UntilBlankLine => false,
+            };
+            if !closed {
+                html = Some(block);
             }
+            paragraph_start = None;
+            i += 1;
+            continue;
+        }
+        if line.trim().is_empty() {
+            paragraph_start = None;
             i += 1;
             continue;
         }
@@ -63,18 +78,26 @@ pub fn outline(text: &str) -> Vec<Heading> {
                 title,
                 line: i,
             });
+            paragraph_start = None;
             i += 1;
             continue;
         }
-        if let Some((level, title)) = setext_heading(&lines, i) {
-            headings.push(Heading {
-                level,
-                title,
-                line: i,
-            });
-            // The underline line is part of the heading.
-            i += 2;
-            continue;
+        if can_be_setext_text(line) {
+            let start = paragraph_start.unwrap_or(i);
+            if let Some((level, title)) = setext_heading(&lines, start, i) {
+                headings.push(Heading {
+                    level,
+                    title,
+                    line: start,
+                });
+                paragraph_start = None;
+                // The underline line is part of the heading.
+                i += 2;
+                continue;
+            }
+            paragraph_start = Some(start);
+        } else {
+            paragraph_start = None;
         }
         i += 1;
     }
@@ -139,11 +162,135 @@ fn opening_fence(line: &str) -> Option<Fence> {
     Some(Fence { marker, len })
 }
 
-/// True when the line opens a block-level HTML comment (`<!--` after at most
-/// three spaces of indent).
-fn starts_html_comment(line: &str) -> bool {
+/// Block-level HTML tag names (CommonMark HTML block type 6), sorted.
+const BLOCK_TAGS: [&str; 62] = [
+    "address",
+    "article",
+    "aside",
+    "base",
+    "basefont",
+    "blockquote",
+    "body",
+    "caption",
+    "center",
+    "col",
+    "colgroup",
+    "dd",
+    "details",
+    "dialog",
+    "dir",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "frame",
+    "frameset",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hr",
+    "html",
+    "iframe",
+    "legend",
+    "li",
+    "link",
+    "main",
+    "menu",
+    "menuitem",
+    "nav",
+    "noframes",
+    "ol",
+    "optgroup",
+    "option",
+    "p",
+    "param",
+    "search",
+    "section",
+    "summary",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "title",
+    "tr",
+    "track",
+    "ul",
+];
+
+/// Raw-text HTML tags (CommonMark HTML block type 1) and the closing tag that
+/// ends the block.
+const RAW_TAGS: [(&str, &str); 4] = [
+    ("script", "</script>"),
+    ("pre", "</pre>"),
+    ("style", "</style>"),
+    ("textarea", "</textarea>"),
+];
+
+/// How an open block-level HTML construct ends.
+#[derive(Debug, Clone, Copy)]
+enum HtmlBlock {
+    /// Ends on the line containing this terminator (ASCII case-insensitive).
+    Until(&'static str),
+    /// Ends at the next blank line.
+    UntilBlankLine,
+}
+
+/// The block-level HTML construct opened by `line`, if any: comment,
+/// processing instruction, declaration, CDATA, raw-text tag or block-level tag
+/// (CommonMark HTML block types 1–6). A lone complete tag (type 7) is not
+/// recognized.
+fn opening_html_block(line: &str) -> Option<HtmlBlock> {
     let indent = indent_width(line);
-    indent <= 3 && line[indent..].starts_with("<!--")
+    if indent > 3 {
+        return None;
+    }
+    let rest = &line[indent..];
+    if rest.starts_with("<!--") {
+        return Some(HtmlBlock::Until("-->"));
+    }
+    if rest.starts_with("<?") {
+        return Some(HtmlBlock::Until("?>"));
+    }
+    if rest.starts_with("<![CDATA[") {
+        return Some(HtmlBlock::Until("]]>"));
+    }
+    if rest.starts_with("<!") && rest.as_bytes().get(2).is_some_and(u8::is_ascii_alphabetic) {
+        return Some(HtmlBlock::Until(">"));
+    }
+    let lower = rest.to_ascii_lowercase();
+    for (open, close) in RAW_TAGS {
+        if let Some(after) = lower
+            .strip_prefix('<')
+            .and_then(|text| text.strip_prefix(open))
+            && (after.is_empty() || after.starts_with([' ', '\t', '>']))
+        {
+            return Some(HtmlBlock::Until(close));
+        }
+    }
+    let tag = match lower.strip_prefix("</") {
+        Some(tag) => tag,
+        None => lower.strip_prefix('<')?,
+    };
+    let name_end = tag.bytes().take_while(u8::is_ascii_alphanumeric).count();
+    let name = &tag[..name_end];
+    if BLOCK_TAGS.binary_search(&name).is_ok() {
+        let after = &tag[name_end..];
+        if after.is_empty() || after.starts_with([' ', '\t', '>']) || after.starts_with("/>") {
+            return Some(HtmlBlock::UntilBlankLine);
+        }
+    }
+    None
 }
 
 /// First line after a leading YAML front-matter block, or 0 when there is
@@ -215,15 +362,16 @@ fn trim_closing_hashes(content: &str) -> &str {
     }
 }
 
-/// Parses a setext heading: a paragraph line underlined by `=` (level 1) or
-/// `-` (level 2).
-fn setext_heading(lines: &[&str], i: usize) -> Option<(u8, String)> {
-    let text = lines[i];
+/// Parses a setext heading: the paragraph lines `start..=i` underlined by `=`
+/// (level 1) or `-` (level 2). Every paragraph line is part of the title.
+fn setext_heading(lines: &[&str], start: usize, i: usize) -> Option<(u8, String)> {
     let level = setext_underline_level(lines.get(i + 1)?)?;
-    if text.trim().is_empty() || !can_be_setext_text(text) {
-        return None;
-    }
-    Some((level, strip_inline(text.trim())))
+    let text = lines[start..=i]
+        .iter()
+        .map(|line| line.trim())
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some((level, strip_inline(&text)))
 }
 
 /// Level of a setext underline line (`===` is 1, `---` is 2), if it is one.
@@ -307,13 +455,14 @@ fn is_thematic_break(rest: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 /// Best-effort plain text for a heading title: inline code, emphasis and
-/// link syntax are reduced to their content.
+/// link syntax are reduced to their content. Code span content is kept
+/// verbatim, so link or emphasis syntax inside it survives.
 fn strip_inline(text: &str) -> String {
     let text = strip_html_comments(text);
     let text = strip_links(&text);
-    let text = strip_pairs(&text, "`");
     let text = strip_pairs(&text, "**");
-    strip_pairs(&text, "*").trim().to_string()
+    let text = strip_pairs(&text, "*");
+    strip_code_markers(&text).trim().to_string()
 }
 
 /// Removes `<!-- ... -->` spans, including an unterminated one at the end.
@@ -336,6 +485,14 @@ fn strip_links(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < text.len() {
+        if text.as_bytes()[i] == b'`' {
+            let run = text[i..].bytes().take_while(|b| *b == b'`').count();
+            if let Some((_, after)) = code_span_bounds(text, i, run) {
+                out.push_str(&text[i..after]);
+                i = after;
+                continue;
+            }
+        }
         if text.as_bytes()[i] == b'['
             && let Some((label_end, close)) = link_bounds(text, i)
         {
@@ -408,18 +565,85 @@ fn link_bounds(text: &str, open: usize) -> Option<(usize, usize)> {
     None
 }
 
-/// Drops matched `marker ... marker` pairs, keeping what is between them.
-/// An unmatched marker is kept literally.
+/// For a backtick run of `run` characters at `open`, returns the byte range of
+/// the code span content and the index just past the closing run. An unmatched
+/// run is not a code span.
+fn code_span_bounds(text: &str, open: usize, run: usize) -> Option<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut i = open + run;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let len = bytes[i..].iter().take_while(|b| **b == b'`').count();
+            if len == run {
+                return Some((i, i + len));
+            }
+            i += len;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// Like `str::find`, but skips code spans so markers inside them do not count.
+fn find_outside_code(text: &str, from: usize, marker: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = from;
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let run = bytes[i..].iter().take_while(|b| **b == b'`').count();
+            if let Some((_, after)) = code_span_bounds(text, i, run) {
+                i = after;
+                continue;
+            }
+            i += run;
+            continue;
+        }
+        if bytes[i..].starts_with(marker.as_bytes()) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Replaces each `` `code` `` span with its content, verbatim.
+fn strip_code_markers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        if text.as_bytes()[i] == b'`' {
+            let run = text[i..].bytes().take_while(|b| *b == b'`').count();
+            if let Some((content_end, after)) = code_span_bounds(text, i, run) {
+                out.push_str(&text[i + run..content_end]);
+                i = after;
+                continue;
+            }
+            out.push_str(&text[i..i + run]);
+            i += run;
+            continue;
+        }
+        let Some(ch) = text[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Drops matched `marker ... marker` pairs outside code spans, keeping what
+/// is between them. An unmatched marker is kept literally.
 fn strip_pairs(text: &str, marker: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(open) = rest.find(marker) {
-        out.push_str(&rest[..open]);
-        let after_open = &rest[open + marker.len()..];
-        match after_open.find(marker) {
+    let mut rest = 0;
+    while let Some(open) = find_outside_code(text, rest, marker) {
+        out.push_str(&text[rest..open]);
+        let after_open = open + marker.len();
+        match find_outside_code(text, after_open, marker) {
             Some(close) => {
-                out.push_str(&after_open[..close]);
-                rest = &after_open[close + marker.len()..];
+                out.push_str(&text[after_open..close]);
+                rest = close + marker.len();
             }
             None => {
                 out.push_str(marker);
@@ -427,7 +651,7 @@ fn strip_pairs(text: &str, marker: &str) -> String {
             }
         }
     }
-    out.push_str(rest);
+    out.push_str(&text[rest..]);
     out
 }
 
@@ -608,5 +832,57 @@ mod tests {
     #[test]
     fn empty_text_has_no_headings() {
         assert!(outline("").is_empty());
+    }
+
+    #[test]
+    fn multi_line_setext_paragraph_is_one_heading() {
+        let text = "First line\nsecond line\n============\n\nAfter\n---\n";
+        assert_eq!(
+            outline(text),
+            vec![
+                heading(1, "First line second line", 0),
+                heading(2, "After", 4),
+            ]
+        );
+    }
+
+    #[test]
+    fn setext_heading_only_spans_its_own_paragraph() {
+        assert_eq!(
+            outline("paragraph\n\nHeading\n===\n"),
+            vec![heading(1, "Heading", 2)]
+        );
+        assert_eq!(
+            outline("# ATX\nHeading\n===\n"),
+            vec![heading(1, "ATX", 0), heading(1, "Heading", 1)]
+        );
+    }
+
+    #[test]
+    fn html_blocks_hide_markdown_headings() {
+        let text = "<div align=\"center\">\n# not a heading\n</div>\n\n# Real\n";
+        assert_eq!(outline(text), vec![heading(1, "Real", 4)]);
+
+        let text = "<pre>\n# code\n</pre>\n# Real\n";
+        assert_eq!(outline(text), vec![heading(1, "Real", 3)]);
+
+        let text = "<details>\n<summary>More</summary>\n\n## Inside\n</details>\n";
+        assert_eq!(outline(text), vec![heading(2, "Inside", 3)]);
+    }
+
+    #[test]
+    fn code_spans_keep_their_link_and_emphasis_syntax() {
+        assert_eq!(
+            titles("# Use `[text](https://example.com)` for links\n"),
+            vec!["Use [text](https://example.com) for links".to_string()]
+        );
+        assert_eq!(
+            titles("# `**bold**` and **bold**\n"),
+            vec!["**bold** and bold".to_string()]
+        );
+        assert_eq!(
+            titles("# `code` and [link](https://example.com)\n"),
+            vec!["code and link".to_string()]
+        );
     }
 }
