@@ -69,7 +69,8 @@ impl VersionHistory {
     /// Saves `content` as a new snapshot of `doc_path`.
     ///
     /// The body is written before the index entry, so an index entry never
-    /// points at a missing snapshot.
+    /// points at a missing snapshot. A failed index write removes the body
+    /// again instead of leaving it orphaned.
     pub fn record(
         &mut self,
         doc_path: &Path,
@@ -93,7 +94,10 @@ impl VersionHistory {
             file,
         };
         entries.push(entry.clone());
-        write_index(&dir, &entries)?;
+        if let Err(err) = write_index(&dir, &entries) {
+            let _ = fs::remove_file(dir.join(&entry.file));
+            return Err(err);
+        }
         Ok(entry)
     }
 
@@ -128,6 +132,8 @@ impl VersionHistory {
     ///
     /// The index is updated before the bodies are removed: a failed delete
     /// can leave an orphan body, never an index entry without a body.
+    /// A body still referenced by a kept entry is never deleted, even when a
+    /// dropped entry names the same file.
     pub fn prune(&mut self, doc_path: &Path, keep: usize) -> io::Result<()> {
         let dir = self.doc_dir(doc_path);
         let mut entries = read_index(&dir);
@@ -144,8 +150,24 @@ impl VersionHistory {
         // entry cannot leave a half-pruned history.
         let doomed = removed
             .iter()
-            .map(|entry| body_file_name(&entry.file).map(Path::to_path_buf))
+            .map(|entry| body_file_name(&entry.file))
             .collect::<io::Result<Vec<_>>>()?;
+
+        // A hand-edited index can make a dropped entry share its body with a
+        // kept one; deleting that body would break the kept snapshot.
+        let kept: Vec<&str> = entries
+            .iter()
+            .filter_map(|entry| body_file_name(&entry.file).ok())
+            .filter_map(Path::to_str)
+            .collect();
+        let doomed: Vec<&Path> = doomed
+            .into_iter()
+            .filter(|file| {
+                !file
+                    .to_str()
+                    .is_some_and(|name| kept.iter().any(|kept| kept.eq_ignore_ascii_case(name)))
+            })
+            .collect();
 
         write_index(&dir, &entries)?;
         for file in doomed {
@@ -245,13 +267,14 @@ fn temp_path(path: &Path) -> PathBuf {
 }
 
 /// Accepts only a plain file name: an index entry must not escape its
-/// document directory through separators or `..`.
+/// document directory through separators or `..`, and the index itself is
+/// not a snapshot body.
 fn body_file_name(file: &str) -> io::Result<&Path> {
     let path = Path::new(file);
     let mut components = path.components();
     let plain = matches!(components.next(), Some(std::path::Component::Normal(_)))
         && components.next().is_none();
-    if plain {
+    if plain && !file.eq_ignore_ascii_case(INDEX_FILE) {
         Ok(path)
     } else {
         Err(io::Error::new(
@@ -447,5 +470,91 @@ mod tests {
         let dir = TempDir::new("unknown");
         let history = history(&dir);
         assert!(history.list(&dir.path().join("missing.md")).is_empty());
+    }
+
+    #[test]
+    fn failed_index_write_leaves_no_orphan_body() {
+        let dir = TempDir::new("orphan");
+        let mut history = history(&dir);
+        let doc = dir.path().join("note.md");
+        let history_dir = history.doc_dir(&doc);
+        // A directory where index.json should be makes the atomic rename fail.
+        fs::create_dir_all(history_dir.join(INDEX_FILE)).expect("block index path");
+
+        assert!(history.record(&doc, "orphan body", None).is_err());
+
+        let names: Vec<String> = fs::read_dir(&history_dir)
+            .expect("read history dir")
+            .map(|entry| {
+                entry
+                    .expect("dir entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(names, vec![INDEX_FILE.to_owned()]);
+    }
+
+    #[test]
+    fn prune_keeps_a_body_shared_with_a_kept_entry() {
+        let dir = TempDir::new("shared-body");
+        let mut history = history(&dir);
+        let doc = dir.path().join("note.md");
+        let old = history.record(&doc, "old", None).expect("record old");
+        let new = history.record(&doc, "new", None).expect("record new");
+        let index_path = history.doc_dir(&doc).join(INDEX_FILE);
+
+        // A hand-edited index: the older entry points at the newer entry's body.
+        let mut entries: Vec<HistoryEntry> =
+            serde_json::from_str(&fs::read_to_string(&index_path).expect("read index"))
+                .expect("parse index");
+        let new_file = entries
+            .iter()
+            .find(|entry| entry.id == new.id)
+            .expect("new entry")
+            .file
+            .clone();
+        entries
+            .iter_mut()
+            .find(|entry| entry.id == old.id)
+            .expect("old entry")
+            .file = new_file;
+        fs::write(
+            &index_path,
+            serde_json::to_string(&entries).expect("serialize index"),
+        )
+        .expect("write index");
+
+        history.prune(&doc, 1).expect("prune");
+
+        let listed = history.list(&doc);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, new.id);
+        assert_eq!(history.read(&doc, &new.id).expect("kept body"), "new");
+    }
+
+    #[test]
+    fn prune_refuses_to_delete_the_index() {
+        let dir = TempDir::new("index-body");
+        let mut history = history(&dir);
+        let doc = dir.path().join("note.md");
+        let entry = history.record(&doc, "only", None).expect("record");
+        let index_path = history.doc_dir(&doc).join(INDEX_FILE);
+
+        // A tampered entry claiming the index itself as its body.
+        let entries = vec![HistoryEntry {
+            file: INDEX_FILE.to_owned(),
+            ..entry
+        }];
+        fs::write(
+            &index_path,
+            serde_json::to_string(&entries).expect("serialize index"),
+        )
+        .expect("write index");
+
+        assert!(history.prune(&doc, 0).is_err());
+        assert!(index_path.exists());
+        assert_eq!(history.list(&doc).len(), 1);
     }
 }

@@ -4,10 +4,11 @@
 //! positions egui computes on the galley line up with the source string.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use colamd_theme::Tokens;
 use eframe::egui::text::{LayoutJob, LayoutSection, TextFormat};
-use eframe::egui::{Align, Color32, FontFamily, FontId, Stroke, Vec2};
+use eframe::egui::{Align, Color32, FontFamily, FontId, Galley, Rect, Stroke, Vec2};
 
 use super::markdown::{CodeToken, Span, Style};
 use crate::fonts::BOLD;
@@ -642,6 +643,163 @@ pub fn align_markers(
     }
 }
 
+/// Hangs the soft-wrapped continuation rows of list items, task boxes and
+/// block quotes: each one's left edge moves to the x where the item's first
+/// content character sits, so a wrapped item reads as one indented block. The
+/// first row stays where epaint put it, and a galley with nothing to move is
+/// returned without copying it.
+///
+/// Cursors, selection and hit-testing read `rows`, `rect` and glyph positions,
+/// while the painted glyphs come from each row's mesh, so both move together.
+pub fn hang(mut galley: Arc<Galley>, spans: &[Span]) -> Arc<Galley> {
+    if galley.elided || !spans.iter().any(|span| is_prefix(&span.style)) {
+        return galley;
+    }
+    let text = galley.text();
+    let rows = &galley.rows;
+    let mut shifts: Vec<(usize, f32)> = Vec::new();
+    let mut line_start = 0usize;
+    let mut chars_before = 0usize;
+    let mut row = 0usize;
+    while row < rows.len() {
+        let first = row;
+        while row + 1 < rows.len() && !rows[row].ends_with_newline {
+            row += 1;
+        }
+        let last = row;
+        let line_end = text[line_start..]
+            .find('\n')
+            .map_or(text.len(), |at| line_start + at);
+        if last > first
+            && let Some(at) = prefix_end(text, spans, line_start, line_end)
+        {
+            // The same rule as `Galley::from_ccursor`: a character on a row
+            // boundary belongs to the end of the previous row. A word pushed
+            // to the next row therefore hangs from where it would have
+            // started after the marker, not from x=0.
+            let content = chars_before + text[line_start..at].chars().count();
+            let mut before = chars_before;
+            for (offset, row) in rows[first..=last].iter().enumerate() {
+                let end = before + row.glyphs.len();
+                if content <= end {
+                    let column = content - before;
+                    let x = if column < row.glyphs.len() {
+                        row.glyphs[column].pos.x
+                    } else {
+                        row.rect.right()
+                    };
+                    if x > 0.0 {
+                        let anchor = first + offset;
+                        shifts.extend((anchor + 1..=last).map(|target| (target, x)));
+                    }
+                    break;
+                }
+                before = end;
+            }
+        }
+        let chars: usize = rows[first..=last]
+            .iter()
+            .map(|row| row.glyphs.len() + usize::from(row.ends_with_newline))
+            .sum();
+        chars_before += chars;
+        line_start = text[line_start..]
+            .char_indices()
+            .nth(chars)
+            .map_or(text.len(), |(at, _)| line_start + at);
+        row += 1;
+    }
+    if shifts.is_empty() {
+        return galley;
+    }
+    let shifted = Arc::make_mut(&mut galley);
+    for (index, x) in shifts {
+        let row = &mut shifted.rows[index];
+        // A continuation row normally starts at 0 in its own coordinates, but
+        // after epaint's empty first row (an ordered marker's leading space
+        // followed by a word too long for the row) it starts at -leading:
+        // `line_break` subtracts the leading space from `row_start_x` twice.
+        // Anchoring the row's left edge at x also puts that word back at the
+        // content column instead of leaving it left of the marker.
+        let dx = x - row.rect.min.x;
+        for glyph in &mut row.glyphs {
+            glyph.pos.x += dx;
+        }
+        row.rect.min.x += dx;
+        row.rect.max.x += dx;
+        for vertex in &mut row.visuals.mesh.vertices {
+            vertex.pos.x += dx;
+        }
+        row.visuals.mesh_bounds.min.x += dx;
+        row.visuals.mesh_bounds.max.x += dx;
+    }
+    shifted.rect.max.x = shifted
+        .rows
+        .iter()
+        .fold(shifted.rect.max.x, |max, row| max.max(row.rect.max.x));
+    // The only row that could reach left of zero was the quirk row above,
+    // and it now hangs at x; drop its stale negative edge from the rect.
+    shifted.rect.min.x = shifted
+        .rows
+        .iter()
+        .fold(0.0, |min, row| min.min(row.rect.min.x));
+    shifted.mesh_bounds = shifted.rows.iter().fold(Rect::NOTHING, |bounds, row| {
+        bounds.union(row.visuals.mesh_bounds)
+    });
+    galley
+}
+
+/// Whether a span is a structural line prefix: a list marker, a task box, or
+/// a block quote's `>`. Delimiters of inline constructs inside a quote also
+/// carry `block_quote` and `marker`; those are content syntax, and treating
+/// `**` as a prefix would hang the row from inside the first word.
+fn is_prefix(style: &Style) -> bool {
+    style.list_marker
+        || style.task.is_some()
+        || (style.block_quote
+            && style.marker
+            && style.heading.is_none()
+            && !style.strong
+            && !style.emphasis
+            && !style.strikethrough
+            && !style.inline_code
+            && !style.link
+            && !style.image
+            && !style.code_block
+            && !style.thematic_break
+            && !style.table_header
+            && !style.table_cell
+            && !style.math
+            && !style.math_display)
+}
+
+/// The byte just past the prefixes that open the source line starting at
+/// `line_start`, or `None` when the line does not open with one. Spans are
+/// sparse, so a gap before the next span ends the walk.
+fn prefix_end(text: &str, spans: &[Span], line_start: usize, line_end: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut at = line_start;
+    let mut prefixed = false;
+    loop {
+        while at < line_end && matches!(bytes[at], b' ' | b'\t') {
+            at += 1;
+        }
+        let index = spans.partition_point(|span| span.range.start < at);
+        let Some(span) = spans.get(index) else {
+            break;
+        };
+        if span.range.start != at
+            || span.range.end > line_end
+            || !text.is_char_boundary(span.range.end)
+            || !is_prefix(&span.style)
+        {
+            break;
+        }
+        at = span.range.end;
+        prefixed = true;
+    }
+    prefixed.then_some(at)
+}
+
 /// The egui format of one styled stretch.
 fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
     let t = &tokens.typography;
@@ -772,7 +930,8 @@ fn code_color(colors: &colamd_theme::Colors, token: CodeToken) -> Color32 {
 mod tests {
     use std::ops::Range;
 
-    use eframe::egui::Color32;
+    use eframe::egui::text::CCursor;
+    use eframe::egui::{Color32, Context};
 
     use super::*;
     use crate::editor::markdown;
@@ -1557,5 +1716,402 @@ mod tests {
             spans.len()
         );
         assert!(laid_out < std::time::Duration::from_secs(1), "{laid_out:?}");
+    }
+
+    /// A context with the app's embedded fonts, run once so the fonts exist.
+    fn context() -> Context {
+        let context = Context::default();
+        crate::fonts::install(&context);
+        let _ = context.run(Default::default(), |_| {});
+        context
+    }
+
+    /// A galley from the real fonts, aligned like the view does before the
+    /// TextEdit sees the job.
+    fn laid_out(text: &str, spans: &[Span], width: f32) -> Arc<Galley> {
+        let context = context();
+        let theme = tokens();
+        let mut job = job_revealing(text, spans, &theme, 16.0, width, &(0..0));
+        align_markers(&mut job, spans, &|piece, format| {
+            context.fonts(|fonts| {
+                fonts
+                    .layout_no_wrap(piece.to_owned(), format.font_id.clone(), format.color)
+                    .size()
+                    .x
+            })
+        });
+        context.fonts(|fonts| fonts.layout_job(job))
+    }
+
+    /// The row and column that hold the character at `index`.
+    fn row_column(galley: &Galley, index: usize) -> (usize, usize) {
+        let mut before = 0;
+        for (row, line) in galley.rows.iter().enumerate() {
+            if index < before + line.glyphs.len() {
+                return (row, index - before);
+            }
+            before += line.glyphs.len() + usize::from(line.ends_with_newline);
+        }
+        panic!("character {index} is not on the galley");
+    }
+
+    /// The rows that carry text. epaint adds an empty row after a trailing
+    /// newline; it belongs to no paragraph.
+    fn content_rows(galley: &Galley) -> usize {
+        galley
+            .rows
+            .iter()
+            .rposition(|row| !row.glyphs.is_empty())
+            .map_or(0, |row| row + 1)
+    }
+
+    /// Whether every glyph, rect and mesh vertex of row `index` sits `dx`
+    /// further right in `after` than in `before`.
+    fn assert_shifted(before: &Galley, after: &Galley, index: usize, dx: f32) {
+        let (old, new) = (&before.rows[index], &after.rows[index]);
+        assert_eq!(new.glyphs.len(), old.glyphs.len());
+        for (old, new) in old.glyphs.iter().zip(&new.glyphs) {
+            assert_eq!(new.pos.x, old.pos.x + dx, "row {index} glyph {:?}", new.chr);
+            assert_eq!(new.pos.y, old.pos.y);
+        }
+        assert_eq!(new.rect.min.x, old.rect.min.x + dx, "row {index} rect");
+        assert_eq!(new.rect.max.x, old.rect.max.x + dx, "row {index} rect");
+        assert_eq!(new.rect.min.y, old.rect.min.y);
+        assert_eq!(new.rect.max.y, old.rect.max.y);
+        assert_eq!(
+            new.visuals.mesh.vertices.len(),
+            old.visuals.mesh.vertices.len()
+        );
+        for (old, new) in old
+            .visuals
+            .mesh
+            .vertices
+            .iter()
+            .zip(&new.visuals.mesh.vertices)
+        {
+            assert_eq!(new.pos.x, old.pos.x + dx, "row {index} mesh vertex");
+            assert_eq!(new.pos.y, old.pos.y);
+            assert_eq!(new.uv, old.uv);
+            assert_eq!(new.color, old.color);
+        }
+        assert_eq!(new.visuals.mesh.indices, old.visuals.mesh.indices);
+        assert_eq!(
+            new.visuals.mesh_bounds.min.x,
+            old.visuals.mesh_bounds.min.x + dx,
+            "row {index} mesh bounds"
+        );
+        assert_eq!(
+            new.visuals.mesh_bounds.max.x,
+            old.visuals.mesh_bounds.max.x + dx,
+            "row {index} mesh bounds"
+        );
+        assert_eq!(new.visuals.mesh_bounds.min.y, old.visuals.mesh_bounds.min.y);
+        assert_eq!(new.visuals.mesh_bounds.max.y, old.visuals.mesh_bounds.max.y);
+        assert_eq!(new.visuals.glyph_index_start, old.visuals.glyph_index_start);
+        assert_eq!(
+            new.visuals.glyph_vertex_range,
+            old.visuals.glyph_vertex_range
+        );
+        assert_eq!(new.section_index_at_start, old.section_index_at_start);
+        assert_eq!(new.ends_with_newline, old.ends_with_newline);
+    }
+
+    #[test]
+    fn list_continuation_rows_hang_from_the_content() {
+        let text = "- one two three four five six seven eight nine ten eleven twelve";
+        let spans = markdown::spans(text);
+        let raw = laid_out(text, &spans, 150.0);
+        assert!(raw.rows.len() >= 3, "{} rows", raw.rows.len());
+        let content = text.find("one").unwrap();
+        let (row, column) = row_column(&raw, text[..content].chars().count());
+        assert_eq!((row, column), (0, 2), "the content starts after `- `");
+        let x = raw.rows[0].glyphs[column].pos.x;
+        assert!(x > 0.0, "{x}");
+        assert_eq!(
+            raw.rows[1].glyphs[0].pos.x, 0.0,
+            "epaint starts the continuation at 0"
+        );
+
+        let hung = hang(raw.clone(), &spans);
+        assert_eq!(hung.rows[0].glyphs[column].pos.x, x, "the first row stays");
+        assert_eq!(hung.rows[0].rect, raw.rows[0].rect);
+        for index in 1..content_rows(&raw) {
+            assert_shifted(&raw, &hung, index, x);
+        }
+        assert_eq!(hung.text(), raw.text());
+        assert_eq!(hung.num_vertices, raw.num_vertices);
+        assert_eq!(hung.num_indices, raw.num_indices);
+        let right = hung
+            .rows
+            .iter()
+            .map(|row| row.rect.max.x)
+            .fold(f32::MIN, f32::max);
+        assert_eq!(
+            hung.rect.max.x,
+            raw.rect.max.x.max(right),
+            "the galley covers the moved rows"
+        );
+        assert_eq!(hung.rect.min.x, raw.rect.min.x);
+        assert_eq!(hung.rect.max.y, raw.rect.max.y);
+        let bounds = hung.rows.iter().fold(Rect::NOTHING, |bounds, row| {
+            bounds.union(row.visuals.mesh_bounds)
+        });
+        assert_eq!(hung.mesh_bounds, bounds);
+        assert!(
+            hung.mesh_bounds.max.x > raw.mesh_bounds.max.x,
+            "the mesh follows the rows"
+        );
+        // Hit-testing and cursors read the same moved rows.
+        let content_char = text[..content].chars().count();
+        assert_eq!(hung.pos_from_ccursor(CCursor::new(content_char)).min.x, x);
+        let cursor = hung.cursor_from_pos(Vec2::new(x + 1.0, hung.rows[1].rect.center().y));
+        assert_eq!((cursor.rcursor.row, cursor.rcursor.column), (1, 0));
+    }
+
+    #[test]
+    fn a_galley_with_nothing_to_hang_is_not_copied() {
+        let list = "- one";
+        let spans = markdown::spans(list);
+        let raw = laid_out(list, &spans, 400.0);
+        assert_eq!(raw.rows.len(), 1);
+        assert!(
+            Arc::ptr_eq(&raw, &hang(raw.clone(), &spans)),
+            "nothing wraps"
+        );
+
+        let plain = "one two three four five six seven eight nine ten eleven twelve";
+        let spans = markdown::spans(plain);
+        let raw = laid_out(plain, &spans, 150.0);
+        assert!(raw.rows.len() > 1);
+        assert!(
+            Arc::ptr_eq(&raw, &hang(raw.clone(), &spans)),
+            "no prefix spans"
+        );
+
+        let quote = "> one two three four five six seven eight nine ten eleven twelve";
+        let spans = markdown::spans(quote);
+        let raw = laid_out(quote, &spans, 150.0);
+        assert!(raw.rows.len() > 1);
+        assert!(
+            Arc::ptr_eq(&raw, &hang(raw.clone(), &[])),
+            "no spans at all"
+        );
+    }
+
+    #[test]
+    fn nested_items_hang_from_their_own_content() {
+        let text = "- outer item with enough words to wrap around the line\n  - inner item with enough words to wrap around too\n";
+        let spans = markdown::spans(text);
+        let raw = laid_out(text, &spans, 170.0);
+        let outer = text.find("outer").unwrap();
+        let inner = text.find("inner").unwrap();
+        let (outer_row, outer_col) = row_column(&raw, text[..outer].chars().count());
+        let (inner_row, inner_col) = row_column(&raw, text[..inner].chars().count());
+        assert_eq!((outer_row, outer_col), (0, 2));
+        assert!(inner_row > outer_row + 1, "the outer item wraps");
+        assert_eq!(
+            inner_col, 4,
+            "two spaces, the bullet and its space come first"
+        );
+        assert!(content_rows(&raw) > inner_row + 1, "the inner item wraps");
+        let outer_x = raw.rows[outer_row].glyphs[outer_col].pos.x;
+        let inner_x = raw.rows[inner_row].glyphs[inner_col].pos.x;
+        assert!(inner_x > outer_x, "{inner_x} > {outer_x}");
+        assert_eq!(raw.rows[inner_row].glyphs[0].pos.x, 0.0);
+
+        let hung = hang(raw.clone(), &spans);
+        assert_eq!(hung.rows[outer_row].glyphs[outer_col].pos.x, outer_x);
+        for index in outer_row + 1..inner_row {
+            assert_shifted(&raw, &hung, index, outer_x);
+        }
+        assert_eq!(
+            hung.rows[inner_row].glyphs[inner_col].pos.x, inner_x,
+            "the inner first row stays"
+        );
+        for index in inner_row + 1..content_rows(&raw) {
+            assert_shifted(&raw, &hung, index, inner_x);
+        }
+    }
+
+    #[test]
+    fn ordered_items_hang_after_their_padded_numbers() {
+        let text = "1. alpha beta gamma delta epsilon zeta eta theta\n10. iota kappa lambda mu nu xi omicron pi\n";
+        let spans = markdown::spans(text);
+        let raw = laid_out(text, &spans, 170.0);
+        let first = text.find("alpha").unwrap();
+        let second = text.find("iota").unwrap();
+        let (first_row, first_col) = row_column(&raw, text[..first].chars().count());
+        let (second_row, second_col) = row_column(&raw, text[..second].chars().count());
+        assert_eq!((first_row, first_col), (0, 3));
+        assert_eq!(second_col, 4);
+        assert!(second_row > first_row + 1, "the first item wraps");
+        assert!(content_rows(&raw) > second_row + 1, "the second item wraps");
+        let first_x = raw.rows[first_row].glyphs[first_col].pos.x;
+        let second_x = raw.rows[second_row].glyphs[second_col].pos.x;
+        assert!(
+            (first_x - second_x).abs() < 0.01,
+            "align_markers pads the shorter number: {first_x} vs {second_x}"
+        );
+        let hung = hang(raw.clone(), &spans);
+        for index in first_row + 1..second_row {
+            assert_shifted(&raw, &hung, index, first_x);
+        }
+        assert_eq!(hung.rows[second_row].glyphs[second_col].pos.x, second_x);
+        for index in second_row + 1..content_rows(&raw) {
+            assert_shifted(&raw, &hung, index, second_x);
+        }
+    }
+
+    #[test]
+    fn task_boxes_hang_from_their_text() {
+        let text = "- [ ] an unchecked task with enough words to wrap over lines\n- [x] a checked task with enough words to wrap over lines\n";
+        let spans = markdown::spans(text);
+        let raw = laid_out(text, &spans, 180.0);
+        let unchecked = text.find("an unchecked").unwrap();
+        let checked = text.find("a checked").unwrap();
+        let (first_row, first_col) = row_column(&raw, text[..unchecked].chars().count());
+        let (second_row, second_col) = row_column(&raw, text[..checked].chars().count());
+        assert_eq!((first_row, first_col), (0, 6), "after `- [ ] `");
+        assert_eq!(second_col, 6, "after `- [x] `");
+        assert!(second_row > first_row + 1, "the first task wraps");
+        assert!(content_rows(&raw) > second_row + 1, "the second task wraps");
+        let first_x = raw.rows[first_row].glyphs[first_col].pos.x;
+        let second_x = raw.rows[second_row].glyphs[second_col].pos.x;
+        let hung = hang(raw.clone(), &spans);
+        for index in first_row + 1..second_row {
+            assert_shifted(&raw, &hung, index, first_x);
+        }
+        assert_eq!(hung.rows[second_row].glyphs[second_col].pos.x, second_x);
+        for index in second_row + 1..content_rows(&raw) {
+            assert_shifted(&raw, &hung, index, second_x);
+        }
+    }
+
+    #[test]
+    fn quotes_hang_from_their_text_before_and_after_reveal() {
+        let text = "> quoted words that are long enough to wrap over several lines\n";
+        let spans = markdown::spans(text);
+        let content = text.find("quoted").unwrap();
+        let mut xs = Vec::new();
+        for reveal in [0..0, 0..text.trim_end().len()] {
+            let theme = tokens();
+            let context = context();
+            let job = job_revealing(text, &spans, &theme, 16.0, 160.0, &reveal);
+            let raw = context.fonts(|fonts| fonts.layout_job(job));
+            assert!(content_rows(&raw) >= 2);
+            let (row, column) = row_column(&raw, text[..content].chars().count());
+            assert_eq!((row, column), (0, 2));
+            let x = raw.rows[0].glyphs[column].pos.x;
+            assert!(x > 0.0);
+            let hung = hang(raw.clone(), &spans);
+            for index in 1..content_rows(&raw) {
+                assert_shifted(&raw, &hung, index, x);
+            }
+            xs.push(x);
+        }
+        assert!(
+            xs[1] > xs[0],
+            "a revealed `> ` is wider than the hidden one: {xs:?}"
+        );
+    }
+
+    #[test]
+    fn inline_markers_in_a_quote_are_not_prefixes() {
+        let text = "> **bold** words that are long enough to wrap over several lines\n";
+        let spans = markdown::spans(text);
+        let theme = tokens();
+        let context = context();
+        let reveal = 0..text.trim_end().len();
+        let job = job_revealing(text, &spans, &theme, 16.0, 170.0, &reveal);
+        let raw = context.fonts(|fonts| fonts.layout_job(job));
+        assert!(content_rows(&raw) >= 2);
+        assert_eq!(row_column(&raw, 2), (0, 2), "the first `*` of `**`");
+        let x = raw.rows[0].glyphs[2].pos.x;
+        let visible = raw.rows[0].glyphs[4].pos.x;
+        assert!(
+            visible > x,
+            "the revealed `**` is wider than one glyph: {visible} vs {x}"
+        );
+        let hung = hang(raw.clone(), &spans);
+        for index in 1..content_rows(&raw) {
+            assert_shifted(&raw, &hung, index, x);
+        }
+    }
+
+    #[test]
+    fn a_word_pushed_after_the_marker_hangs_from_the_marker_end() {
+        let text = "1. supercalifragilisticexpialidocious tail\n10. short\n";
+        let spans = markdown::spans(text);
+        let raw = laid_out(text, &spans, 120.0);
+        let long = text.find("supercali").unwrap();
+        let short = text.find("short").unwrap();
+        let (word_row, word_col) = row_column(&raw, text[..long].chars().count());
+        let (second_row, second_col) = row_column(&raw, text[..short].chars().count());
+        assert_eq!(word_col, 0, "the long word starts its own row");
+        assert!(second_row >= 3, "{second_row} rows before the second item");
+        assert_eq!(raw.rows[0].glyphs.len(), 3, "`1. `");
+        assert!(
+            second_row > word_row + 1,
+            "the word wraps before the next item"
+        );
+        let x = raw.rows[0].rect.right();
+        assert!(x > 0.0);
+        assert!(raw.rect.min.x < 0.0, "epaint's quirk row starts left of 0");
+        let hung = hang(raw.clone(), &spans);
+        assert_eq!(hung.rows[0].rect, raw.rows[0].rect, "the marker row stays");
+        assert_eq!(hung.rect.min.x, 0.0, "the stale negative edge is gone");
+        for index in 1..second_row {
+            // epaint's empty first row leaves the word row at -leading, so
+            // rows start at different x in the raw galley.
+            let dx = x - raw.rows[index].rect.min.x;
+            assert_shifted(&raw, &hung, index, dx);
+        }
+        assert_eq!(
+            hung.rows[word_row].glyphs[word_col].pos.x, x,
+            "the long word starts at the content column"
+        );
+        assert_eq!(
+            hung.rows[second_row].glyphs[second_col].pos.x,
+            raw.rows[second_row].glyphs[second_col].pos.x,
+            "the next item is not moved"
+        );
+    }
+
+    #[test]
+    fn an_empty_first_row_is_not_the_anchor() {
+        let text = "1. alpha beta gamma delta epsilon zeta\n10. eta theta iota kappa lambda\n";
+        let spans = markdown::spans(text);
+        let raw = laid_out(text, &spans, 24.0);
+        assert!(
+            raw.rows[0].glyphs.is_empty(),
+            "epaint pushed an empty first row"
+        );
+        assert!(raw.rows[0].rect.min.x > 0.0, "at the leading space");
+        let second = text.find("10.").unwrap();
+        let (second_row, _) = row_column(&raw, text[..second].chars().count());
+        assert!(second_row >= 3);
+        let marker: String = raw.rows[1].glyphs.iter().map(|glyph| glyph.chr).collect();
+        assert_eq!(marker, "1. ", "row 1 carries the marker");
+        let x = raw.rows[1].rect.right();
+        assert!(x > 0.0);
+        let hung = hang(raw.clone(), &spans);
+        assert_eq!(hung.rows[0].rect, raw.rows[0].rect, "the empty row stays");
+        assert_eq!(hung.rows[1].rect, raw.rows[1].rect, "the marker row stays");
+        for index in 2..second_row {
+            assert_shifted(&raw, &hung, index, x);
+        }
+    }
+
+    #[test]
+    fn an_elided_galley_is_not_touched() {
+        let text = "- one two three four five six seven eight nine ten eleven twelve";
+        let spans = markdown::spans(text);
+        let theme = tokens();
+        let context = context();
+        let mut job = job_revealing(text, &spans, &theme, 16.0, 150.0, &(0..0));
+        job.wrap.max_rows = 1;
+        let raw = context.fonts(|fonts| fonts.layout_job(job));
+        assert!(raw.elided, "the job fits one row");
+        assert!(Arc::ptr_eq(&raw, &hang(raw.clone(), &spans)));
     }
 }

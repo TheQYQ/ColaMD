@@ -184,7 +184,7 @@ fn raw_event<'a>(html: impl Into<String>) -> Event<'a> {
 
 /// Normalizes the event stream to what the GFM reference output expects:
 ///
-/// - nested identical emphasis tags collapse into one (`****foo****`),
+/// - directly nested `<strong>` tags collapse into one (`****foo****`),
 /// - plain text gains GitHub's autolink literals,
 /// - raw HTML passes through the tagfilter (`<title>` is escaped).
 fn finish_events(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
@@ -207,11 +207,34 @@ fn finish_events(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
     let mut link_depth = 0usize;
     let mut code_depth = 0usize;
     let mut in_image_alt = false;
-    // Autolink boundaries span text events, so keep the last emitted character.
-    let mut last: Option<char> = None;
+    // The GFM reference renderer never nests `<strong>`: `****foo****` renders
+    // as one `<strong>foo</strong>`, while nested `<em>` stays nested. Only a
+    // direct `<strong>` parent collapses, so `<strong><em><strong>` is kept.
+    let mut strong_stack: Vec<bool> = Vec::new();
+    // Adjacent `Text` events were merged above, so each remaining one is a
+    // whole text node. GitHub's literal autolinks are scanned per text node:
+    // any other event (line break, inline code/HTML, a table cell's rewritten
+    // tags) ends the previous node, so the next text starts at a boundary.
     for event in events {
-        if matches!(event, Event::Start(_) | Event::End(_)) {
-            last = None;
+        match &event {
+            Event::Start(tag) => {
+                let strong = matches!(tag, Tag::Strong);
+                let nested = strong && strong_stack.last() == Some(&true);
+                strong_stack.push(strong);
+                if nested {
+                    continue;
+                }
+            }
+            Event::End(TagEnd::Strong) => {
+                let nested = strong_stack.pop() == Some(true) && strong_stack.last() == Some(&true);
+                if nested {
+                    continue;
+                }
+            }
+            Event::End(_) => {
+                strong_stack.pop();
+            }
+            _ => {}
         }
         match event {
             Event::Start(Tag::Link { .. }) => {
@@ -239,18 +262,16 @@ fn finish_events(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
                 out.push(event);
             }
             Event::Text(text) if link_depth == 0 && code_depth == 0 && !in_image_alt => {
-                push_autolinks(&mut out, &text, last);
-                last = text.chars().next_back();
+                push_autolinks(&mut out, &text);
             }
             Event::Text(text) => {
-                last = text.chars().next_back();
                 if text.contains('"') {
                     out.push(raw_event(escape_gfm_text(&text)));
                 } else {
                     out.push(Event::Text(text));
                 }
             }
-            Event::Html(html) => out.push(Event::Html(html)),
+            Event::Html(html) => out.push(Event::Html(tagfilter(&html).into())),
             Event::InlineHtml(html) => {
                 let html = tagfilter(&html);
                 out.push(Event::InlineHtml(html.into()));
@@ -309,7 +330,8 @@ fn push_text<'a>(out: &mut Vec<Event<'a>>, text: &str) {
 }
 
 /// Splits one text event into plain text and GFM autolink literals.
-fn push_autolinks<'a>(out: &mut Vec<Event<'a>>, text: &str, mut prev: Option<char>) {
+fn push_autolinks<'a>(out: &mut Vec<Event<'a>>, text: &str) {
+    let mut prev: Option<char> = None;
     let mut rest = text;
     while let Some(link) = next_autolink(rest, prev) {
         push_text(out, &rest[..link.start]);
@@ -782,6 +804,63 @@ mod tests {
     }
 
     #[test]
+    fn autolinks_literals_after_soft_and_hard_breaks() {
+        let cases = [
+            (
+                "line one\nhttps://next-line.example",
+                "https://next-line.example",
+            ),
+            ("line one  \nhttps://hard.example", "https://hard.example"),
+            (
+                "- line one\n  www.in-list.example",
+                "http://www.in-list.example",
+            ),
+            (
+                "> line one\n> mail@quote.example",
+                "mailto:mail@quote.example",
+            ),
+        ];
+        for (markdown, href) in cases {
+            let html = to_html_gfm(markdown);
+            assert!(
+                html.contains(&format!("<a href=\"{href}\">")),
+                "{markdown:?} rendered as {html}"
+            );
+        }
+        // A literal glued to preceding text in the same text node is still
+        // rejected, while an inline code span ends that text node.
+        let glued = to_html_gfm("wordhttps://glued.example");
+        assert!(!glued.contains("<a "), "{glued}");
+        let after_code = to_html_gfm("see `code`www.after-code.example");
+        assert!(
+            after_code.contains("<a href=\"http://www.after-code.example\">"),
+            "{after_code}"
+        );
+    }
+
+    #[test]
+    fn autolinks_literals_inside_table_cells() {
+        let markdown = "| https://head.example | b |\n| --- | --- |\n| https://literal.example | www.literal.example |\n| mail@cell.example | https://second-row.example |";
+        let html = to_html_gfm(markdown);
+        for href in [
+            "https://head.example",
+            "https://literal.example",
+            "http://www.literal.example",
+            "mailto:mail@cell.example",
+            "https://second-row.example",
+        ] {
+            assert!(
+                html.contains(&format!("<a href=\"{href}\">")),
+                "missing {href} in {html}"
+            );
+        }
+        assert!(
+            to_html(markdown).contains("<a href=\"https://literal.example\">"),
+            "{markdown}"
+        );
+    }
+
+    #[test]
     fn autolinks_skip_code_and_link_text() {
         let html = to_html_gfm("`www.example.com` [www.example.com](https://target.example)");
         assert!(!html.contains("href=\"http://www.example.com\""), "{html}");
@@ -797,5 +876,36 @@ mod tests {
         assert!(html.contains("&lt;title>"), "{html}");
         assert!(html.contains("&lt;script>"), "{html}");
         assert!(!html.contains("<title>"), "{html}");
+    }
+
+    #[test]
+    fn tagfilters_html_blocks() {
+        let html = to_html_gfm(
+            "<strong> <title> <style> <em>\n\n<blockquote>\n  <xmp> is disallowed.  <XMP> is also disallowed.\n</blockquote>\n",
+        );
+        assert_eq!(
+            html,
+            "<p><strong> &lt;title> &lt;style> <em></p>\n<blockquote>\n  &lt;xmp> is disallowed.  &lt;XMP> is also disallowed.\n</blockquote>\n"
+        );
+        assert_eq!(
+            to_html_gfm("<script>alert(1)</script>\n"),
+            "&lt;script>alert(1)</script>\n"
+        );
+    }
+
+    #[test]
+    fn collapses_directly_nested_strong_emphasis() {
+        assert_eq!(to_html_gfm("****foo****"), "<p><strong>foo</strong></p>\n");
+        assert_eq!(
+            to_html_gfm("__foo, __bar__, baz__"),
+            "<p><strong>foo, bar, baz</strong></p>\n"
+        );
+        // `<em>` stays nested, and a `<strong>` inside an `<em>` inside a
+        // `<strong>` is not a direct child and is kept.
+        assert_eq!(to_html_gfm("*_foo_*"), "<p><em><em>foo</em></em></p>\n");
+        assert_eq!(
+            to_html_gfm("**foo *bar **baz**\nbim* bop**"),
+            "<p><strong>foo <em>bar <strong>baz</strong>\nbim</em> bop</strong></p>\n"
+        );
     }
 }

@@ -116,6 +116,10 @@ pub struct Strings {
     pub item_move_line_down: &'static str,
     pub item_line_ending: &'static str,
     pub item_link: &'static str,
+    /// Format menu entry and palette label for inserting an image file.
+    pub item_image: &'static str,
+    /// File-dialog filter name for image files.
+    pub image_filter: &'static str,
 
     // ── View menu ─────────────────────────────────────────────────────
     pub item_toggle_sidebar: &'static str,
@@ -227,6 +231,11 @@ pub struct Strings {
 }
 
 impl Strings {
+    /// Paragraph menu and command palette: `Heading 1` / `标题 1`.
+    pub fn heading(&self, level: u8) -> String {
+        format!("{} {level}", self.item_heading)
+    }
+
     /// View-menu entry for a theme: `Theme: Light` / `主题：Light`.
     pub fn theme_label(&self, name: &str) -> String {
         match self.lang {
@@ -380,6 +389,8 @@ pub static EN: Strings = Strings {
     item_move_line_down: "Move Line Down",
     item_line_ending: "Line Endings",
     item_link: "Link",
+    item_image: "Image...",
+    image_filter: "Images",
 
     item_toggle_sidebar: "Toggle Sidebar",
     show_sidebar: "Show sidebar",
@@ -542,6 +553,8 @@ pub static ZH: Strings = Strings {
     item_move_line_down: "下移该行",
     item_line_ending: "换行符",
     item_link: "链接",
+    item_image: "图片…",
+    image_filter: "图片",
 
     item_toggle_sidebar: "切换侧边栏",
     show_sidebar: "显示侧边栏",
@@ -676,6 +689,9 @@ mod tests {
 
         assert_eq!(en.current_theme("Dark"), "Current: Dark");
         assert_eq!(zh.current_theme("Dark"), "当前：Dark");
+
+        assert_eq!(en.heading(2), "Heading 2");
+        assert_eq!(zh.heading(2), "标题 2");
     }
 
     #[test]

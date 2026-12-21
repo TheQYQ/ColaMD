@@ -21,6 +21,7 @@ use crate::commands::table_model::{
 };
 use crate::style;
 
+use super::markdown;
 use super::view::char_index;
 
 const CELL_PAD_X: f32 = 8.0;
@@ -45,6 +46,20 @@ pub struct GridState {
     /// Document char range of the focused widget's content; only widgets drawn
     /// this frame may hold focus, so requests route through this range.
     pub active_range: Option<Range<usize>>,
+    /// What the active widget's own undo history was last drawn against.
+    pub(super) history: Option<HistoryAnchor>,
+}
+
+/// The widget text and document span an undo history belongs to.
+///
+/// Segmented widgets are rebuilt from the one document every frame, so a
+/// history state may only be applied while the widget still names the same
+/// text at the same span.
+#[derive(Clone, Debug)]
+pub(super) struct HistoryAnchor {
+    pub widget: Id,
+    pub range: Range<usize>,
+    pub text: String,
 }
 
 /// One cell's new source content and its original document byte range.
@@ -88,6 +103,7 @@ pub fn invalidate(ctx: &egui::Context, id: Id, selection: Option<Range<usize>>) 
     state.active_cell = None;
     state.active_segment = None;
     state.active_range = None;
+    state.history = None;
     if let Some(range) = selection {
         state.selection = Some(range.clone());
         state.pending = Some(PendingSelection { range, focus: true });
@@ -429,16 +445,46 @@ fn show_cell(
             .lock_focus(true)
             .horizontal_align(alignment)
             .show(ui);
-        if !readonly && response.response.changed() {
+        if response.response.clicked()
+            && ui.input(|input| input.modifiers.command)
+            && let Some(pointer) = ui.ctx().pointer_interact_pos()
+            && response
+                .galley
+                .rect
+                .translate(response.galley_pos.to_vec2())
+                .contains(pointer)
+        {
+            let local = response
+                .galley
+                .cursor_from_pos(pointer - response.galley_pos)
+                .ccursor
+                .index;
+            if let Some(link) = cell_link(source, &map, base_char, local) {
+                ui.ctx().open_url(egui::OpenUrl::same_tab(link.target));
+            }
+        }
+        let edited_text =
+            (!readonly && response.response.changed()).then(|| escape_cell_input(&raw));
+        if let Some(edited) = &edited_text {
             edits.push(CellEdit {
                 range: cell.content.clone(),
-                encoded: escape_cell_input(&raw),
+                encoded: edited.clone(),
             });
         }
         if response.response.has_focus() {
             state.active_cell = Some(location);
             state.active_segment = None;
-            state.active_range = Some(base_char..base_char + encoded.chars().count());
+            let next_text = match &edited_text {
+                Some(edited) => decode(edited).0,
+                None => raw.clone(),
+            };
+            let source_text = match &edited_text {
+                Some(edited) => edited.as_str(),
+                None => encoded,
+            };
+            let (range, anchor) = cell_anchor(widget_id, base_char, source_text, &next_text);
+            state.active_range = Some(range);
+            state.history = Some(anchor);
             if let Some(range) = response
                 .cursor_range
                 .map(|cursor| cursor.as_sorted_char_range())
@@ -454,6 +500,103 @@ fn show_cell(
         response.response.rect
     });
     (shown.inner, handled, scroll)
+}
+
+/// The openable link under a click at `local`, a character boundary in the
+/// cell's decoded text (egui's cursor space).
+///
+/// `\|` and `<br>` collapse into one displayed character each, so the decoded
+/// boundary goes back through the cell map before the whole document is
+/// queried. `local` may sit just past the label when the press landed on the
+/// right half of its final glyph, so the boundary before it is tried too.
+fn cell_link(
+    source: &str,
+    map: &CellMap,
+    base_char: usize,
+    local: usize,
+) -> Option<markdown::Link> {
+    let at = |local: usize| markdown::link_at_char(source, base_char + map.source_for_local(local));
+    at(local)
+        .or_else(|| local.checked_sub(1).and_then(at))
+        .filter(|link| markdown::openable(&link.target))
+}
+
+/// Binds the cell widget's undo history to the source characters it was drawn
+/// from and the decoded text shown in it. The range is measured in the
+/// escaped source form, so edits that add or remove escapes (`\|`, `<br>`)
+/// still match the next frame's [cell_history] range only when the cell's
+/// source span really is the one the history belongs to.
+fn cell_anchor(
+    widget: Id,
+    base_char: usize,
+    encoded: &str,
+    raw: &str,
+) -> (Range<usize>, HistoryAnchor) {
+    let range = base_char..base_char + encoded.chars().count();
+    (
+        range.clone(),
+        HistoryAnchor {
+            widget,
+            range,
+            text: raw.to_owned(),
+        },
+    )
+}
+
+/// The active cell's widget id, decoded text, and whole-document char range.
+pub(super) fn cell_history(
+    id: Id,
+    epoch: u64,
+    text: &str,
+    location: CellLocation,
+) -> Option<(Id, String, Range<usize>)> {
+    let blocks = tables(text);
+    let block = blocks.get(location.table)?;
+    let cell = block.row(location.row)?.cells.get(location.col)?;
+    let encoded = text.get(cell.content.clone())?;
+    let (raw, _) = decode(encoded);
+    let start = char_index(text, cell.content.start);
+    let end = char_index(text, cell.content.end);
+    Some((cell_id(id, epoch, location), raw, start..end))
+}
+
+/// Writes a cell's decoded text back to the document and maps the undoer's
+/// local char range to selected source characters.
+pub(super) fn restore_cell(
+    id: Id,
+    epoch: u64,
+    text: &mut String,
+    location: CellLocation,
+    raw: &str,
+    local: Range<usize>,
+) -> Option<(Id, Range<usize>, HistoryAnchor)> {
+    let blocks = tables(text);
+    let block = blocks.get(location.table)?;
+    let content = block
+        .row(location.row)?
+        .cells
+        .get(location.col)?
+        .content
+        .clone();
+    let base_char = char_index(text, content.start);
+    let encoded = escape_cell_input(raw);
+    let (next_text, map) = decode(&encoded);
+    let start = map.source_for_local(local.start);
+    let end = map.source_for_local(local.end);
+    text.get(content.clone())?;
+    text.replace_range(content, &encoded);
+    let widget = cell_id(id, epoch, location);
+    let end_char = base_char + encoded.chars().count();
+    let selection = base_char + start.min(end)..base_char + start.max(end);
+    Some((
+        widget,
+        selection,
+        HistoryAnchor {
+            widget,
+            range: base_char..end_char,
+            text: next_text,
+        },
+    ))
 }
 
 fn placeholder(ui: &mut Ui, tokens: &Tokens, width: f32, font_size: f32, header: bool) -> Rect {
@@ -563,7 +706,22 @@ impl CellMap {
 
 #[cfg(test)]
 mod tests {
-    use super::decode;
+    use super::{cell_link, decode};
+    use crate::commands::table_model::tables;
+    use crate::editor::view::char_index;
+
+    /// The openable target when the first character of `at` is clicked in the
+    /// decoded text of the cell at `row`.
+    fn cell_target(source: &str, row: usize, at: &str) -> Option<String> {
+        let blocks = tables(source);
+        let cell = blocks.first()?.row(row)?.cells.first()?;
+        let encoded = &source[cell.content.clone()];
+        let (raw, map) = decode(encoded);
+        let byte = raw.find(at).expect("clicked text is shown in the cell");
+        let local = char_index(&raw, byte);
+        let base_char = char_index(source, cell.content.start);
+        cell_link(source, &map, base_char, local).map(|link| link.target)
+    }
 
     #[test]
     fn decoded_cell_maps_cjk_escaped_pipes_and_breaks() {
@@ -585,5 +743,148 @@ mod tests {
         assert!(raw.is_empty());
         assert_eq!(map.source_for_local(0), 0);
         assert_eq!(map.local_for_source(0), 0);
+    }
+
+    #[test]
+    fn cell_history_round_trips_escaped_content() {
+        use super::{cell_history, restore_cell};
+        use crate::commands::table_model::{CellLocation, tables};
+        use eframe::egui::Id;
+
+        let id = Id::new("cell-history");
+        let location = CellLocation {
+            table: 0,
+            row: 2,
+            col: 0,
+        };
+        let mut text = "| H |\n| - |\n| a \\| b<br>c | z |\n".to_owned();
+        let before = text.clone();
+        let (widget, raw, range) = cell_history(id, 3, &text, location).unwrap();
+        assert_eq!(raw, "a | b\nc");
+        let (restored_widget, selection, anchor) =
+            restore_cell(id, 3, &mut text, location, "x|y\nz", 1..1).unwrap();
+        assert_eq!(restored_widget, widget);
+        assert_eq!(text, before.replacen("a \\| b<br>c", "x\\|y<br>z", 1));
+        assert_eq!(selection, range.start + 1..range.start + 1);
+        assert_eq!(anchor.text, "x|y\nz");
+        assert_eq!(anchor.widget, widget);
+        let (_, after_raw, after_range) = cell_history(id, 3, &text, location).unwrap();
+        assert_eq!(after_raw, "x|y\nz");
+        assert_eq!(
+            after_range,
+            range.start..range.start + "x\\|y<br>z".chars().count()
+        );
+        // The live frame binds the widget to the escaped source width, not
+        // the shorter decoded text, or history would vanish after an edit
+        // that introduced `\|` or `<br>`.
+        let (anchor_range, live) = super::cell_anchor(widget, range.start, "x\\|y<br>z", "x|y\nz");
+        assert_eq!(anchor_range, after_range);
+        assert_eq!(live.range, after_range);
+        assert_eq!(live.text, after_raw);
+        // Columns after the edited cell stay untouched.
+        assert!(text.ends_with("| z |\n"));
+        assert_eq!(tables(&text).len(), 1);
+    }
+
+    #[test]
+    fn cell_links_map_decoded_text_through_escaped_pipes_and_breaks() {
+        let source = "前言\n\n| 标题 |\n| - |\n| [a\\|b<br>c](https://example.com/a\\|b \"T\") |\n";
+        let blocks = tables(source);
+        let cell = &blocks[0].body[0].cells[0];
+        let encoded = &source[cell.content.clone()];
+        let (raw, map) = decode(encoded);
+        assert_eq!(raw, "[a|b\nc](https://example.com/a|b \"T\")");
+        let base_char = char_index(source, cell.content.start);
+        let local = |at: &str| char_index(&raw, raw.find(at).expect("shown in the cell"));
+        let target = |local: usize| cell_link(source, &map, base_char, local);
+
+        // Every displayed label character, including the decoded pipe and
+        // line break, maps back into the source label.
+        let label = target(local("a|b")).expect("label start");
+        assert_eq!(label.target, "https://example.com/a|b");
+        assert_eq!(&source[label.text.clone()], "a\\|b<br>c");
+        assert_eq!(&source[label.source.clone()], encoded);
+        for at in ["|b", "b\nc", "\nc", "c](https"] {
+            assert_eq!(
+                target(local(at)).as_ref().map(|link| link.target.as_str()),
+                Some("https://example.com/a|b"),
+                "clicking at {at:?}"
+            );
+        }
+        // The right half of `c` lands on the boundary of `]`, as does the
+        // cursor when the press is just before it.
+        assert_eq!(
+            target(local("](https")).map(|link| link.target),
+            Some("https://example.com/a|b".to_owned())
+        );
+        // Brackets, the destination (escaped pipe included) and the trailing
+        // end boundary are not the clickable label.
+        for at in ["[a|b", "(https", "|b \"T\"", "\"T\")"] {
+            assert!(target(local(at)).is_none(), "clicking at {at:?}");
+        }
+        assert!(target(raw.chars().count()).is_none());
+    }
+
+    #[test]
+    fn cell_links_resolve_references_and_only_open_web_targets() {
+        let cells: &[(&str, &str, Option<&str>)] = &[
+            (
+                "[web](https://example.com)",
+                "web",
+                Some("https://example.com"),
+            ),
+            (
+                "[upper](HTTPS://example.com/Up)",
+                "upper",
+                Some("HTTPS://example.com/Up"),
+            ),
+            (
+                "[mail](mailto:dev@example.com)",
+                "mail",
+                Some("mailto:dev@example.com"),
+            ),
+            ("[js](javascript:alert(1))", "js", None),
+            ("[rel](../guide.md)", "rel", None),
+            ("[hash](#section)", "hash", None),
+            ("[file](file:///C:/secret.txt)", "file", None),
+            ("[ftp][other]", "ftp", None),
+            ("[ref][guide]", "ref", Some("https://ref.example/guide")),
+            ("[ref][guide]", "guide", None),
+            ("[short]", "short", Some("https://short.example/s")),
+            (
+                "<https://autolink.example/x>",
+                "https://autolink",
+                Some("https://autolink.example/x"),
+            ),
+            ("<https://autolink.example/x>", "<https", None),
+            (
+                "<dev@example.com>",
+                "dev@example",
+                Some("mailto:dev@example.com"),
+            ),
+            (
+                "https://literal.example/a_(b)",
+                "literal",
+                Some("https://literal.example/a_(b)"),
+            ),
+            ("www.example.com", "example", Some("http://www.example.com")),
+            ("![alt](https://img.example/x.png)", "alt", None),
+            ("`[code](https://code.example)`", "code", None),
+            ("$[math](https://math.example)$", "math", None),
+        ];
+        let mut source = String::from("| 标题 |\n| - |\n");
+        for (cell, _, _) in cells {
+            source.push_str(&format!("| {cell} |\n"));
+        }
+        source.push_str(
+            "\n[guide]: https://ref.example/guide\n[short]: https://short.example/s\n[other]: ftp://files.example/x\n",
+        );
+        for (index, (cell, at, expected)) in cells.iter().enumerate() {
+            assert_eq!(
+                cell_target(&source, index + 2, at).as_deref(),
+                *expected,
+                "cell {cell:?} clicked at {at:?}"
+            );
+        }
     }
 }
