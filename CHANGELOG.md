@@ -46,7 +46,8 @@ and this project adheres to
   Inline math also renders inside table cells.
 - Wrapped list, task and blockquote items keep a hanging indent aligned with the
   item text. Enter continues those blocks (including nested and ordered markers)
-  and exits empty items; Ctrl+Click opens links, including in table cells.
+  and exits empty items, including ordered items after multi-line items or table
+  rows; Ctrl+Click opens links, including in table cells.
 - The Edit menu offers Undo/Redo across whole documents and table cells. The
   command palette now lists 72 commands including heading levels 1–6 and
   paragraph/format/edit commands, Ctrl+Shift+M inserts a math block, zoom is
@@ -70,8 +71,10 @@ and this project adheres to
   use unique temporary names, clean up failed writes, and case-only renames are
   allowed on case-insensitive filesystems.
 - The outline handles multi-line setext headings, tables, HTML blocks, footnotes
-  and quote/code boundaries correctly; preferences tolerate a UTF-8 BOM and empty
-  environment directories; version history cleans up failed index writes.
+  and quote/code boundaries correctly, and no longer mistakes ATX headings,
+  fenced code, HTML blocks or mismatched table headers for table rows;
+  preferences tolerate a UTF-8 BOM and empty environment directories; version
+  history cleans up failed index writes.
 - Test shells no longer load the real crash-recovery directory, keeping Enter/Tab
   regression tests independent of leftover recovery files.
 - Inline end tags (emphasis, links, strikethrough) no longer end the block that
