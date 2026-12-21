@@ -21,6 +21,7 @@ use crate::commands::table_model::{
 };
 use crate::style;
 
+use super::markdown;
 use super::view::char_index;
 
 const CELL_PAD_X: f32 = 8.0;
@@ -444,6 +445,24 @@ fn show_cell(
             .lock_focus(true)
             .horizontal_align(alignment)
             .show(ui);
+        if response.response.clicked()
+            && ui.input(|input| input.modifiers.command)
+            && let Some(pointer) = ui.ctx().pointer_interact_pos()
+            && response
+                .galley
+                .rect
+                .translate(response.galley_pos.to_vec2())
+                .contains(pointer)
+        {
+            let local = response
+                .galley
+                .cursor_from_pos(pointer - response.galley_pos)
+                .ccursor
+                .index;
+            if let Some(link) = cell_link(source, &map, base_char, local) {
+                ui.ctx().open_url(egui::OpenUrl::same_tab(link.target));
+            }
+        }
         let edited_text =
             (!readonly && response.response.changed()).then(|| escape_cell_input(&raw));
         if let Some(edited) = &edited_text {
@@ -481,6 +500,25 @@ fn show_cell(
         response.response.rect
     });
     (shown.inner, handled, scroll)
+}
+
+/// The openable link under a click at `local`, a character boundary in the
+/// cell's decoded text (egui's cursor space).
+///
+/// `\|` and `<br>` collapse into one displayed character each, so the decoded
+/// boundary goes back through the cell map before the whole document is
+/// queried. `local` may sit just past the label when the press landed on the
+/// right half of its final glyph, so the boundary before it is tried too.
+fn cell_link(
+    source: &str,
+    map: &CellMap,
+    base_char: usize,
+    local: usize,
+) -> Option<markdown::Link> {
+    let at = |local: usize| markdown::link_at_char(source, base_char + map.source_for_local(local));
+    at(local)
+        .or_else(|| local.checked_sub(1).and_then(at))
+        .filter(|link| markdown::openable(&link.target))
 }
 
 /// Binds the cell widget's undo history to the source characters it was drawn
@@ -668,7 +706,22 @@ impl CellMap {
 
 #[cfg(test)]
 mod tests {
-    use super::decode;
+    use super::{cell_link, decode};
+    use crate::commands::table_model::tables;
+    use crate::editor::view::char_index;
+
+    /// The openable target when the first character of `at` is clicked in the
+    /// decoded text of the cell at `row`.
+    fn cell_target(source: &str, row: usize, at: &str) -> Option<String> {
+        let blocks = tables(source);
+        let cell = blocks.first()?.row(row)?.cells.first()?;
+        let encoded = &source[cell.content.clone()];
+        let (raw, map) = decode(encoded);
+        let byte = raw.find(at).expect("clicked text is shown in the cell");
+        let local = char_index(&raw, byte);
+        let base_char = char_index(source, cell.content.start);
+        cell_link(source, &map, base_char, local).map(|link| link.target)
+    }
 
     #[test]
     fn decoded_cell_maps_cjk_escaped_pipes_and_breaks() {
@@ -731,5 +784,107 @@ mod tests {
         // Columns after the edited cell stay untouched.
         assert!(text.ends_with("| z |\n"));
         assert_eq!(tables(&text).len(), 1);
+    }
+
+    #[test]
+    fn cell_links_map_decoded_text_through_escaped_pipes_and_breaks() {
+        let source = "前言\n\n| 标题 |\n| - |\n| [a\\|b<br>c](https://example.com/a\\|b \"T\") |\n";
+        let blocks = tables(source);
+        let cell = &blocks[0].body[0].cells[0];
+        let encoded = &source[cell.content.clone()];
+        let (raw, map) = decode(encoded);
+        assert_eq!(raw, "[a|b\nc](https://example.com/a|b \"T\")");
+        let base_char = char_index(source, cell.content.start);
+        let local = |at: &str| char_index(&raw, raw.find(at).expect("shown in the cell"));
+        let target = |local: usize| cell_link(source, &map, base_char, local);
+
+        // Every displayed label character, including the decoded pipe and
+        // line break, maps back into the source label.
+        let label = target(local("a|b")).expect("label start");
+        assert_eq!(label.target, "https://example.com/a|b");
+        assert_eq!(&source[label.text.clone()], "a\\|b<br>c");
+        assert_eq!(&source[label.source.clone()], encoded);
+        for at in ["|b", "b\nc", "\nc", "c](https"] {
+            assert_eq!(
+                target(local(at)).as_ref().map(|link| link.target.as_str()),
+                Some("https://example.com/a|b"),
+                "clicking at {at:?}"
+            );
+        }
+        // The right half of `c` lands on the boundary of `]`, as does the
+        // cursor when the press is just before it.
+        assert_eq!(
+            target(local("](https")).map(|link| link.target),
+            Some("https://example.com/a|b".to_owned())
+        );
+        // Brackets, the destination (escaped pipe included) and the trailing
+        // end boundary are not the clickable label.
+        for at in ["[a|b", "(https", "|b \"T\"", "\"T\")"] {
+            assert!(target(local(at)).is_none(), "clicking at {at:?}");
+        }
+        assert!(target(raw.chars().count()).is_none());
+    }
+
+    #[test]
+    fn cell_links_resolve_references_and_only_open_web_targets() {
+        let cells: &[(&str, &str, Option<&str>)] = &[
+            (
+                "[web](https://example.com)",
+                "web",
+                Some("https://example.com"),
+            ),
+            (
+                "[upper](HTTPS://example.com/Up)",
+                "upper",
+                Some("HTTPS://example.com/Up"),
+            ),
+            (
+                "[mail](mailto:dev@example.com)",
+                "mail",
+                Some("mailto:dev@example.com"),
+            ),
+            ("[js](javascript:alert(1))", "js", None),
+            ("[rel](../guide.md)", "rel", None),
+            ("[hash](#section)", "hash", None),
+            ("[file](file:///C:/secret.txt)", "file", None),
+            ("[ftp][other]", "ftp", None),
+            ("[ref][guide]", "ref", Some("https://ref.example/guide")),
+            ("[ref][guide]", "guide", None),
+            ("[short]", "short", Some("https://short.example/s")),
+            (
+                "<https://autolink.example/x>",
+                "https://autolink",
+                Some("https://autolink.example/x"),
+            ),
+            ("<https://autolink.example/x>", "<https", None),
+            (
+                "<dev@example.com>",
+                "dev@example",
+                Some("mailto:dev@example.com"),
+            ),
+            (
+                "https://literal.example/a_(b)",
+                "literal",
+                Some("https://literal.example/a_(b)"),
+            ),
+            ("www.example.com", "example", Some("http://www.example.com")),
+            ("![alt](https://img.example/x.png)", "alt", None),
+            ("`[code](https://code.example)`", "code", None),
+            ("$[math](https://math.example)$", "math", None),
+        ];
+        let mut source = String::from("| 标题 |\n| - |\n");
+        for (cell, _, _) in cells {
+            source.push_str(&format!("| {cell} |\n"));
+        }
+        source.push_str(
+            "\n[guide]: https://ref.example/guide\n[short]: https://short.example/s\n[other]: ftp://files.example/x\n",
+        );
+        for (index, (cell, at, expected)) in cells.iter().enumerate() {
+            assert_eq!(
+                cell_target(&source, index + 2, at).as_deref(),
+                *expected,
+                "cell {cell:?} clicked at {at:?}"
+            );
+        }
     }
 }
