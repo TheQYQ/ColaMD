@@ -682,7 +682,10 @@ fn segment_editor(
     // Block chrome is painted behind the text, so lay the segment out before
     // the TextEdit draws; egui's job cache serves the TextEdit the same galley.
     let origin = ui.cursor().min;
-    let galley = ui.fonts(|fonts| fonts.layout_job(build(ui, &local, width)));
+    // Build outside the font lock: `align_markers` measures through
+    // `ui.fonts`, and re-entering the lock from inside it deadlocks.
+    let job = build(ui, &local, width);
+    let galley = ui.fonts(|fonts| fonts.layout_job(job));
     let focus_line = focus.then(|| {
         let from = galley.pos_from_ccursor(CCursor::new(char_index(original, reveal.start)));
         let to = galley.pos_from_ccursor(CCursor::new(char_index(original, reveal.end)));
@@ -697,7 +700,8 @@ fn segment_editor(
     );
     decorations::language_labels(ui, origin, &galley, &local_spans, width, tokens);
     let mut layouter = |ui: &Ui, text: &str, width: f32| {
-        ui.fonts(|fonts| fonts.layout_job(build(ui, text, width)))
+        let job = build(ui, text, width);
+        ui.fonts(|fonts| fonts.layout_job(job))
     };
     // Same read-only buffer as the plain page: selectable but uneditable.
     let mut readonly_text = local.as_str();
