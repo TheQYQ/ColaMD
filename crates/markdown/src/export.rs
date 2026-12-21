@@ -184,7 +184,7 @@ fn raw_event<'a>(html: impl Into<String>) -> Event<'a> {
 
 /// Normalizes the event stream to what the GFM reference output expects:
 ///
-/// - nested identical emphasis tags collapse into one (`****foo****`),
+/// - directly nested `<strong>` tags collapse into one (`****foo****`),
 /// - plain text gains GitHub's autolink literals,
 /// - raw HTML passes through the tagfilter (`<title>` is escaped).
 fn finish_events(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
@@ -207,11 +207,35 @@ fn finish_events(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
     let mut link_depth = 0usize;
     let mut code_depth = 0usize;
     let mut in_image_alt = false;
+    // The GFM reference renderer never nests `<strong>`: `****foo****` renders
+    // as one `<strong>foo</strong>`, while nested `<em>` stays nested. Only a
+    // direct `<strong>` parent collapses, so `<strong><em><strong>` is kept.
+    let mut strong_stack: Vec<bool> = Vec::new();
     // Autolink boundaries span text events, so keep the last emitted character.
     let mut last: Option<char> = None;
     for event in events {
         if matches!(event, Event::Start(_) | Event::End(_)) {
             last = None;
+        }
+        match &event {
+            Event::Start(tag) => {
+                let strong = matches!(tag, Tag::Strong);
+                let nested = strong && strong_stack.last() == Some(&true);
+                strong_stack.push(strong);
+                if nested {
+                    continue;
+                }
+            }
+            Event::End(TagEnd::Strong) => {
+                let nested = strong_stack.pop() == Some(true) && strong_stack.last() == Some(&true);
+                if nested {
+                    continue;
+                }
+            }
+            Event::End(_) => {
+                strong_stack.pop();
+            }
+            _ => {}
         }
         match event {
             Event::Start(Tag::Link { .. }) => {
@@ -250,7 +274,7 @@ fn finish_events(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
                     out.push(Event::Text(text));
                 }
             }
-            Event::Html(html) => out.push(Event::Html(html)),
+            Event::Html(html) => out.push(Event::Html(tagfilter(&html).into())),
             Event::InlineHtml(html) => {
                 let html = tagfilter(&html);
                 out.push(Event::InlineHtml(html.into()));
@@ -797,5 +821,36 @@ mod tests {
         assert!(html.contains("&lt;title>"), "{html}");
         assert!(html.contains("&lt;script>"), "{html}");
         assert!(!html.contains("<title>"), "{html}");
+    }
+
+    #[test]
+    fn tagfilters_html_blocks() {
+        let html = to_html_gfm(
+            "<strong> <title> <style> <em>\n\n<blockquote>\n  <xmp> is disallowed.  <XMP> is also disallowed.\n</blockquote>\n",
+        );
+        assert_eq!(
+            html,
+            "<p><strong> &lt;title> &lt;style> <em></p>\n<blockquote>\n  &lt;xmp> is disallowed.  &lt;XMP> is also disallowed.\n</blockquote>\n"
+        );
+        assert_eq!(
+            to_html_gfm("<script>alert(1)</script>\n"),
+            "&lt;script>alert(1)</script>\n"
+        );
+    }
+
+    #[test]
+    fn collapses_directly_nested_strong_emphasis() {
+        assert_eq!(to_html_gfm("****foo****"), "<p><strong>foo</strong></p>\n");
+        assert_eq!(
+            to_html_gfm("__foo, __bar__, baz__"),
+            "<p><strong>foo, bar, baz</strong></p>\n"
+        );
+        // `<em>` stays nested, and a `<strong>` inside an `<em>` inside a
+        // `<strong>` is not a direct child and is kept.
+        assert_eq!(to_html_gfm("*_foo_*"), "<p><em><em>foo</em></em></p>\n");
+        assert_eq!(
+            to_html_gfm("**foo *bar **baz**\nbim* bop**"),
+            "<p><strong>foo <em>bar <strong>baz</strong>\nbim</em> bop</strong></p>\n"
+        );
     }
 }

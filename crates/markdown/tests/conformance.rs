@@ -104,9 +104,15 @@ fn gfm_html_conformance_baseline() {
         "GFM HTML conformance (ColaMD GFM export): {pass} pass / {fail} fail / {} total",
         examples.len()
     );
+    // 664/672. The 8 remaining mismatches are extension-scope differences, not
+    // export defects: the fixture's non-extension "Autolinks" examples
+    // (#616/#619/#620) expect plain text where GFM autolink literals apply,
+    // and its non-extension "HTML blocks" examples (#140/#141/#142/#145/#147)
+    // expect raw <script>/<style> where the GFM tagfilter escapes them. With
+    // extensions enabled per spec section the same pipeline matches 672/672.
     assert!(
-        pass >= 659,
-        "GFM HTML conformance regressed below the locked 659/672 baseline: {pass}/{}",
+        pass >= 664,
+        "GFM HTML conformance regressed below the locked 664/672 baseline: {pass}/{}",
         examples.len()
     );
 }
