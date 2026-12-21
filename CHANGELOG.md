@@ -22,6 +22,12 @@ and this project adheres to
 
 ### Added
 
+- Math rendering in the editor: `$…$` and display `$$…$$` formulas are drawn
+  over their hidden source with a TeX subset (Greek letters and common symbols,
+  superscripts and subscripts, fractions, square roots, `\text`), and the
+  caret's line shows the source again for editing.
+- The HTML exporter autolinks GFM literals (`www.`, URLs, emails) and applies
+  the tagfilter to inline HTML; GFM HTML conformance is 659/672 (98.07%).
 - Separate application and Markdown document icons, plus an optional per-user
   `.md` / `.markdown` association in the Windows installer.
 - The markdown parser enables the GFM extensions (tables, strikethrough, task
