@@ -513,10 +513,9 @@ pub fn images(text: &str) -> Vec<Image> {
         let Some(inner) = slice[close + 2..].strip_suffix(')') else {
             continue;
         };
-        let len = inner.find(char::is_whitespace).unwrap_or(inner.len());
-        if len == 0 {
+        let Some(len) = image_target_len(inner) else {
             continue;
-        }
+        };
         let at = range.start + close + 2;
         images.push(Image {
             source: range,
@@ -524,6 +523,51 @@ pub fn images(text: &str) -> Vec<Image> {
         });
     }
     images
+}
+
+/// Length of the destination at the start of `inner`, the part of an inline
+/// image between `](` and the closing `)`: an angle-wrapped target runs to its
+/// unescaped `>`, so spaces and parentheses inside it stay part of the path;
+/// a bare target runs to its title, keeping nested parentheses balanced.
+/// Backslash escapes are kept as written; the caller trims `<` and `>`.
+fn image_target_len(inner: &str) -> Option<usize> {
+    if let Some(after) = inner.strip_prefix('<') {
+        let mut escaped = false;
+        for (at, c) in after.char_indices() {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '>' {
+                return Some(1 + at + 1);
+            }
+        }
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut escaped = false;
+    let mut end = inner.len();
+    for (at, c) in inner.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' => escaped = true,
+            '(' => depth += 1,
+            ')' if depth == 0 => {
+                end = at;
+                break;
+            }
+            ')' => depth -= 1,
+            c if c.is_whitespace() && depth == 0 => {
+                end = at;
+                break;
+            }
+            _ => {}
+        }
+    }
+    (end > 0).then_some(end)
 }
 
 /// A link in the text. All ranges are byte offsets into the source.
@@ -627,6 +671,13 @@ pub fn links(text: &str) -> Vec<Link> {
                     flush_run(&mut run, &mut last, &mut links);
                     last = content.chars().next_back();
                 }
+            }
+            // A soft or hard line break is a word boundary: a URL starting
+            // the next line is a literal even when the previous line ended
+            // with a letter, as the GFM preview renders it.
+            Event::SoftBreak | Event::HardBreak => {
+                flush_run(&mut run, &mut last, &mut links);
+                last = None;
             }
             _ => flush_run(&mut run, &mut last, &mut links),
         }
@@ -769,8 +820,10 @@ fn flush_run(run: &mut Option<TextRun>, last: &mut Option<char>, links: &mut Vec
     *last = run.text.chars().next_back();
 }
 
-// GFM autolink literals mirror `crates/markdown/src/export.rs` so a literal
-// the preview renders as an anchor is also the one Ctrl+Click opens.
+// GFM autolink literals follow the rules the preview implements in
+// `crates/markdown/src/export.rs`: the boundary is reset at every line break,
+// so a literal the preview renders as an anchor is also the one Ctrl+Click
+// opens.
 
 struct AutoLink {
     start: usize,
@@ -1296,6 +1349,40 @@ mod tests {
         assert!(images("no images\n").is_empty());
         // A link is not an image.
         assert!(images("a [link](x.md) only\n").is_empty());
+    }
+
+    #[test]
+    fn images_keep_angle_targets_with_spaces_and_balance_bare_parentheses() {
+        let text = concat!(
+            "![a](<my pics/a (1).png>)\n",
+            "![b](<my pics/b (2).png> \"title\")\n",
+            "![c](pics/c(1).png)\n",
+            "![d](pics/d.png \"title\")\n",
+        );
+        let found = images(text);
+        let targets: Vec<&str> = found
+            .iter()
+            .map(|image| &text[image.target.clone()])
+            .collect();
+        assert_eq!(
+            targets,
+            [
+                "<my pics/a (1).png>",
+                "<my pics/b (2).png>",
+                "pics/c(1).png",
+                "pics/d.png",
+            ]
+        );
+        assert_eq!(&text[found[0].source.clone()], "![a](<my pics/a (1).png>)");
+        // What the preview's resolver sees after trimming the angle brackets.
+        assert_eq!(
+            text[found[0].target.clone()].trim_matches(['<', '>']),
+            "my pics/a (1).png"
+        );
+        assert_eq!(
+            text[found[1].target.clone()].trim_matches(['<', '>']),
+            "my pics/b (2).png"
+        );
     }
 
     #[test]
@@ -1932,5 +2019,79 @@ mod tests {
         ] {
             assert!(!openable(target), "{target}");
         }
+    }
+
+    #[test]
+    fn links_find_literals_after_soft_and_hard_breaks() {
+        assert_links(
+            "line one\nhttps://next-line.example",
+            &[(
+                "https://next-line.example",
+                "https://next-line.example",
+                "https://next-line.example",
+            )],
+        );
+        assert_links(
+            "line one  \nhttps://hard.example",
+            &[(
+                "https://hard.example",
+                "https://hard.example",
+                "https://hard.example",
+            )],
+        );
+        assert_links(
+            "line one\\\nwww.hard-next.example",
+            &[(
+                "www.hard-next.example",
+                "www.hard-next.example",
+                "http://www.hard-next.example",
+            )],
+        );
+        assert_links(
+            "line one\nnext@example.com and https://second.example",
+            &[
+                (
+                    "next@example.com",
+                    "next@example.com",
+                    "mailto:next@example.com",
+                ),
+                (
+                    "https://second.example",
+                    "https://second.example",
+                    "https://second.example",
+                ),
+            ],
+        );
+        // Wrapped literals inside list items and block quotes.
+        assert_links(
+            "- item\n  https://list.example/a\n- next\n  www.list.example\n",
+            &[
+                (
+                    "https://list.example/a",
+                    "https://list.example/a",
+                    "https://list.example/a",
+                ),
+                (
+                    "www.list.example",
+                    "www.list.example",
+                    "http://www.list.example",
+                ),
+            ],
+        );
+        assert_links(
+            "> quoted\n> https://quote.example\n",
+            &[(
+                "https://quote.example",
+                "https://quote.example",
+                "https://quote.example",
+            )],
+        );
+    }
+
+    #[test]
+    fn links_ignore_code_and_math_after_line_breaks() {
+        assert_links("line one\n`https://code.example`\n", &[]);
+        assert_links("line one\n```\nhttps://fenced.example\n```\n", &[]);
+        assert_links("line one\n$x https://math.example$\n", &[]);
     }
 }
