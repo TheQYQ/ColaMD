@@ -107,6 +107,28 @@
 >   保守地把以 `<` 开头的候选表头排除，因此列表不会在内联 HTML 表头之后自动续号。
 > 四道门禁全绿（fmt / clippy / test / build），测试 405 项。
 
+> **2026-12-22 更新：补齐剩余编辑体验缺口。** 分支 `feat/remaining-gaps`（本轮由 Lead 与多名子代理
+> 按不重叠写域并行完成，独立只读 QA 复核）。此前更新中标注的限制现况：
+> - 数学公式（`editor/math.rs`）：新增矩阵族、`cases`、`aligned`/`gathered`/`split` 等环境，`&` 分列、
+>   `\\` 分行与 `\\[..]` 行距；`\newcommand`/`\renewcommand`/`\def` 宏（#1–#9、预算上限）、`\binom`、
+>   `\sqrt[n]{x}`、`\overline`/`\underline` 与重音、字体命令与常用算子名。递归深度、宏展开字符数与行距
+>   都有上限，畸形/超限输入返回 `None` 保留源码。嵌套环境、非法定界符与未知环境仍属已知限制。
+> - 表格单元格里的数学公式（`editor/table_grid.rs`）：行内 `$…$`、单行 `$$…$$` 与上述环境按公式绘制并
+>   隐藏源码；光标触及的公式恢复原文。展示公式仍只支持单行，跨行、图片/多行 TeX 或解析失败保留源码。
+> - 多行展示公式：独立成块的 `$$…$$` 内带 `\\`、环境或 CRLF 时仍按一个居中公式排版；只有开闭 `$$`
+>   各自独占行才识别为展示块，行内 `$$` 与跨行行内 `$` 不误判。
+> - 悬挂缩进（`layout::hang_fitted`）：列表/任务/引用的续行在窄窗口按剩余宽度重新折行（最多 4 次，
+>   保留 elided 与无溢出快路径）；调用方与 Chrome 使用同一策略。极窄宽度（`< 24px` 或重排后小于该值）
+>   与单个字形宽于可用宽度时仍可能右溢出。
+> - IME 组合输入守卫（`main.rs` 的 `raw_input_hook`）：组合态中 Enter/Tab/Escape/方向键交给输入法，
+>   提交/取消后才恢复给编辑器、浮动面板与重命名框；普通输入路径不变。已由自动化状态机测试覆盖，
+>   尚未在真实微软拼音下完成实机回归（详见 `main.rs` 末尾测试）。
+> - Enter 续写（`commands.rs`）：表格候选表头按 pulldown-cmark 的 HTML 块规则区分内联 HTML
+>   （`<b>a</b> | b` 可续写）与块级 HTML/注释/声明（不续写）；同时覆盖缩进分隔行、列表项内表格与引用。
+>   仅在疑似表格时线性扫描前文，未在列表项内嵌 HTML 块等更罕见组合上建模。
+> - 四道门禁全绿（fmt / clippy / test / build，退出码均为 0），测试 456 项（app 305、config 12、
+>   document 44、fs 33、markdown 42、conformance 3、theme 17）。
+
 ---
 
 ## 一、项目概况
@@ -140,7 +162,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（405 个）
+**测试**：`cargo test --workspace` 全绿（456 个）
 
 **CI**：`.github/workflows/ci.yml`（fmt / clippy / test / build，ubuntu + windows 双腿）。
 
@@ -281,10 +303,11 @@ ColaMD/
 
 1. **继续提高 GFM HTML 一致性**：当前 664/672，剩余 8 例是强调嵌套的解析器差异与扩展章节语料口径；
    `cargo test -p colamd-markdown --test conformance -- --nocapture` 会打印失败项，断言下限不可降低。
-2. **补齐数学子集**：表格内的展示公式、`\begin{…}` 环境、带可选参数的根号等目前回退源码显示；
-   修改 `editor/math.rs` 时保持「解析不了就保留源码可见」的约定。
-3. **编辑体验**：表格单元格内部的悬挂缩进仍属于独立 widget 的排版限制；复杂公式源码的编辑体验与
-   跨窗口实机验证（IME、缩放、极窄窗口）可继续打磨。
+2. **数学子集**：完整 LaTeX 宏包/环境不在内嵌 TeX 子集范围内；表格单元格的展示公式目前仅支持单行，
+   更大的公式尺寸或跨行排版可复用 `editor/math.rs` 的布局结果继续扩展。修改时保持「解析不了就保留
+   源码可见」的约定，并保留递归/宏/行距预算测试。
+3. **编辑体验**：真实中文输入法下的组合/候选/提交建议做一次实机回归；表格单元格内部的悬挂缩进仍
+   属于独立 widget 的排版限制；悬挂缩进的极窄窗口（可用宽度接近 24px）与单个超宽字形仍是边界。
 
 打包/发布：`packaging/windows/ColaMD.iss`（Inno Setup 6，先 `cargo build --release -p colamd-app --bin colamd`），
 CI/CD 见 `.github/workflows/release.yml`（推 `v*` 标签发布，或手动触发只上传 artifact）。

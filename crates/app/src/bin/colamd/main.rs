@@ -474,6 +474,8 @@ struct Shell {
     content_width: f32,
     /// Asks for the keyboard focus to move to the editor.
     focus: bool,
+    /// Whether an IME composition (preedit) is live.
+    ime_composing: bool,
     /// Where the editor moves the caret to.
     jump: Option<editor::Jump>,
     prompt: Option<Pending>,
@@ -578,6 +580,7 @@ impl Shell {
             line_height,
             content_width,
             focus: false,
+            ime_composing: false,
             jump: None,
             prompt: None,
             error: None,
@@ -1381,6 +1384,84 @@ impl Shell {
 
     // ── Input ─────────────────────────────────────────────────────────
 
+    /// Takes the keys the candidate window uses while a composition is live:
+    /// Enter/Tab/Escape/arrows would otherwise also continue lists, indent,
+    /// close or commit overlays. egui's `TextEdit` keeps that state across
+    /// frames because a candidate window can take an arrow without an IME
+    /// event reaching us, so this does too.
+    ///
+    /// Runs on the raw input before egui sees it (`raw_input_hook`): egui's
+    /// focus handling consumes Escape and moves focus on Tab at the start of
+    /// the frame, so filtering inside `update` would come too late and the
+    /// field would lose focus (and with it the composition) before the
+    /// widget could apply it.
+    ///
+    /// Reading `ImeEvent::Enabled` as "composition started" follows
+    /// egui-winit's Windows/macOS mapping. Linux egui-winit 0.29 drops IME
+    /// events entirely (winit's X11/Wayland `Ime::Enabled` only means the
+    /// field accepts IME), so this state machine covers Windows/macOS only;
+    /// revisit it before wiring Linux IME.
+    fn filter_ime_input(&mut self, events: &mut Vec<egui::Event>, focused: bool) {
+        const KEYS: [Key; 7] = [
+            Key::Enter,
+            Key::Tab,
+            Key::Escape,
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::ArrowLeft,
+            Key::ArrowRight,
+        ];
+        let was_composing = self.ime_composing;
+        let mut composing = was_composing;
+        let mut ime_frame = was_composing;
+        for event in events.iter() {
+            match event {
+                Event::Ime(egui::ImeEvent::Enabled | egui::ImeEvent::Preedit(_)) => {
+                    composing = true;
+                    ime_frame = true;
+                }
+                Event::Ime(egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled) => {
+                    composing = false;
+                    ime_frame = true;
+                }
+                _ => {}
+            }
+        }
+        if !focused {
+            let ended = events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Ime(egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled)
+                )
+            });
+            if (was_composing || composing) && !ended {
+                // Losing the window ends the composition without an IME event
+                // here, but egui's `TextEdit` still has the preedit selected.
+                // Drop the unfinished preedit and clear egui's IME state so the
+                // next ordinary key behaves normally again; a Commit arriving
+                // later still lands at the preedit start.
+                events.push(Event::Ime(egui::ImeEvent::Preedit(String::new())));
+                events.push(Event::Ime(egui::ImeEvent::Disabled));
+            }
+            composing = false;
+        }
+        self.ime_composing = composing;
+        if !ime_frame {
+            return;
+        }
+        // Presses only: a release still has to reach egui so `keys_down` does
+        // not keep the key held after this frame.
+        events.retain(|event| {
+            !matches!(
+                event,
+                Event::Key {
+                    key,
+                    pressed: true,
+                    ..
+                } if KEYS.contains(key)
+            )
+        });
+    }
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let cmd = Modifiers::COMMAND;
         // Most specific first: `consume_key` ignores extra Shift and Alt.
@@ -5746,6 +5827,10 @@ fn outline_row(ui: &mut Ui, heading: &Heading, tokens: &Tokens, active: bool) ->
 }
 
 impl eframe::App for Shell {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.filter_ime_input(&mut raw_input.events, raw_input.focused);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.chrome_applied {
             // The window is only shown after the first frame, so this retries.
@@ -6183,5 +6268,447 @@ mod tests {
         });
         assert!(source_tab, "Tab in source mode belongs to the TextEdit");
         assert_eq!(shell.tabs[0].text, "- item");
+    }
+
+    fn ime_event(event: egui::ImeEvent) -> egui::Event {
+        egui::Event::Ime(event)
+    }
+
+    fn ime_test_ctx() -> egui::Context {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        ctx
+    }
+
+    fn key_press(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn raw_input(events: Vec<egui::Event>) -> egui::RawInput {
+        egui::RawInput {
+            events,
+            ..Default::default()
+        }
+    }
+
+    /// One frame of the editing page: the shell's key handling first, then the
+    /// editor, in the order `Shell::update` runs them.
+    fn editor_frame(
+        ctx: &egui::Context,
+        shell: &mut Shell,
+        images: &mut editor::images::Images,
+        events: Vec<egui::Event>,
+        prepare: impl Fn(&egui::Context),
+    ) {
+        let tokens = colamd_theme::Tokens::light();
+        let mut input = raw_input(events);
+        shell.filter_ime_input(&mut input.events, input.focused);
+        let _ = ctx.run(input, |ctx| {
+            prepare(ctx);
+            shell.shortcuts(ctx);
+            egui::CentralPanel::default().show(ctx, |ui| {
+                editor::show(
+                    ui,
+                    &mut shell.tabs[0],
+                    &tokens,
+                    16.0,
+                    &editor::Page::default(),
+                    images,
+                );
+            });
+        });
+    }
+
+    fn palette_frame(ctx: &egui::Context, shell: &mut Shell, events: Vec<egui::Event>) {
+        let tokens = colamd_theme::Tokens::light();
+        let mut input = raw_input(events);
+        shell.filter_ime_input(&mut input.events, input.focused);
+        let _ = ctx.run(input, |ctx| {
+            shell.shortcuts(ctx);
+            shell.palette(ctx, &tokens);
+        });
+    }
+
+    fn dialogs_frame(
+        ctx: &egui::Context,
+        shell: &mut Shell,
+        tokens: &Tokens,
+        events: Vec<egui::Event>,
+    ) {
+        let mut input = raw_input(events);
+        shell.filter_ime_input(&mut input.events, input.focused);
+        let _ = ctx.run(input, |ctx| {
+            shell.shortcuts(ctx);
+            shell.dialogs(ctx, tokens);
+        });
+    }
+
+    #[test]
+    fn ime_enter_accepts_the_candidate_instead_of_continuing_the_list() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(10, "- item");
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 6..6, false)
+        });
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("ni".into())),
+            ],
+            |_| {},
+        );
+        assert_eq!(shell.tabs[0].text, "- itemni");
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                key_press(egui::Key::Enter),
+                ime_event(egui::ImeEvent::Commit("你".into())),
+                ime_event(egui::ImeEvent::Disabled),
+            ],
+            |_| {},
+        );
+        assert_eq!(
+            shell.tabs[0].text, "- item你",
+            "Enter accepts the candidate; it must not also continue the list or insert a newline"
+        );
+        // Once the composition is over, Enter belongs to the editor again.
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![key_press(egui::Key::Enter)],
+            |_| {},
+        );
+        assert_eq!(shell.tabs[0].text, "- item你\n- ");
+    }
+
+    #[test]
+    fn ime_tab_accepts_the_candidate_instead_of_indenting_the_list() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(11, "- item");
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 6..6, false)
+        });
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("ni".into())),
+            ],
+            |_| {},
+        );
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                key_press(egui::Key::Tab),
+                ime_event(egui::ImeEvent::Commit("你".into())),
+                ime_event(egui::ImeEvent::Disabled),
+            ],
+            |_| {},
+        );
+        assert_eq!(
+            shell.tabs[0].text, "- item你",
+            "Tab picks a candidate while composing; it must not indent the item"
+        );
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![key_press(egui::Key::Tab)],
+            |_| {},
+        );
+        assert_eq!(shell.tabs[0].text, "  - item你");
+    }
+
+    #[test]
+    fn ime_escape_cancels_the_composition_instead_of_closing_the_palette() {
+        let ctx = ime_test_ctx();
+        let (mut shell, _) = shell_with_tab(12, "hello");
+        shell.open_palette();
+        palette_frame(&ctx, &mut shell, vec![]);
+        palette_frame(&ctx, &mut shell, vec![]);
+        palette_frame(
+            &ctx,
+            &mut shell,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("source".into())),
+            ],
+        );
+        assert_eq!(shell.palette.query, "source");
+        palette_frame(
+            &ctx,
+            &mut shell,
+            vec![
+                key_press(egui::Key::Escape),
+                ime_event(egui::ImeEvent::Preedit(String::new())),
+                ime_event(egui::ImeEvent::Disabled),
+            ],
+        );
+        assert!(shell.palette.open, "Escape only cancels the composition");
+        assert_eq!(shell.palette.query, "");
+        palette_frame(&ctx, &mut shell, vec![key_press(egui::Key::Escape)]);
+        assert!(
+            !shell.palette.open,
+            "a plain Escape still closes the palette"
+        );
+    }
+
+    #[test]
+    fn ime_enter_commits_the_palette_query_instead_of_running_the_command() {
+        let ctx = ime_test_ctx();
+        let (mut shell, _) = shell_with_tab(13, "hello");
+        shell.lang = Lang::Zh;
+        shell.open_palette();
+        palette_frame(&ctx, &mut shell, vec![]);
+        palette_frame(&ctx, &mut shell, vec![]);
+        palette_frame(
+            &ctx,
+            &mut shell,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("shezhi".into())),
+            ],
+        );
+        palette_frame(
+            &ctx,
+            &mut shell,
+            vec![
+                key_press(egui::Key::Enter),
+                ime_event(egui::ImeEvent::Commit("设置".into())),
+                ime_event(egui::ImeEvent::Disabled),
+            ],
+        );
+        assert!(
+            shell.palette.open,
+            "Enter accepted the candidate, it did not run the command"
+        );
+        assert_eq!(shell.palette.query, "设置");
+        assert!(!shell.settings);
+        // With the composition over, Enter runs the selected command.
+        palette_frame(&ctx, &mut shell, vec![key_press(egui::Key::Enter)]);
+        assert!(shell.settings);
+        assert!(!shell.palette.open);
+    }
+
+    #[test]
+    fn ime_arrows_choose_a_candidate_instead_of_moving_the_palette_selection() {
+        let ctx = ime_test_ctx();
+        let (mut shell, _) = shell_with_tab(14, "hello");
+        shell.open_palette();
+        palette_frame(&ctx, &mut shell, vec![]);
+        palette_frame(&ctx, &mut shell, vec![]);
+        palette_frame(
+            &ctx,
+            &mut shell,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("s".into())),
+            ],
+        );
+        assert_eq!(shell.palette.query, "s");
+        // The candidate window takes the arrow without an IME event of its own.
+        palette_frame(&ctx, &mut shell, vec![key_press(egui::Key::ArrowDown)]);
+        assert_eq!(
+            shell.palette.selected, 0,
+            "ArrowDown moved through candidates, not the palette"
+        );
+        palette_frame(
+            &ctx,
+            &mut shell,
+            vec![
+                ime_event(egui::ImeEvent::Commit("s".into())),
+                ime_event(egui::ImeEvent::Disabled),
+            ],
+        );
+        palette_frame(&ctx, &mut shell, vec![key_press(egui::Key::ArrowDown)]);
+        assert_eq!(
+            shell.palette.selected, 1,
+            "a plain ArrowDown moves the selection again"
+        );
+    }
+
+    #[test]
+    fn ime_escape_cancels_the_composition_before_the_rename_dialog_closes() {
+        let ctx = ime_test_ctx();
+        let tokens = colamd_theme::Tokens::light();
+        let (mut shell, _) = shell_with_tab(15, "hello");
+        shell.tree_edit = Some(TreeEdit::Rename {
+            path: std::env::temp_dir().join("colamd-ime-rename-test.md"),
+            name: "old".into(),
+        });
+        shell.tree_focus = true;
+        dialogs_frame(&ctx, &mut shell, &tokens, vec![]);
+        dialogs_frame(&ctx, &mut shell, &tokens, vec![]);
+        dialogs_frame(
+            &ctx,
+            &mut shell,
+            &tokens,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("xin".into())),
+            ],
+        );
+        dialogs_frame(
+            &ctx,
+            &mut shell,
+            &tokens,
+            vec![
+                key_press(egui::Key::Escape),
+                ime_event(egui::ImeEvent::Preedit(String::new())),
+                ime_event(egui::ImeEvent::Disabled),
+            ],
+        );
+        let Some(TreeEdit::Rename { name, .. }) = shell.tree_edit.as_ref() else {
+            panic!("Escape only cancelled the composition, the rename dialog stays open");
+        };
+        assert_eq!(name, "old");
+        dialogs_frame(
+            &ctx,
+            &mut shell,
+            &tokens,
+            vec![key_press(egui::Key::Escape)],
+        );
+        assert!(shell.tree_edit.is_none(), "a plain Escape still cancels");
+    }
+
+    #[test]
+    fn ime_enter_accepts_the_candidate_in_the_rename_dialog() {
+        let ctx = ime_test_ctx();
+        let tokens = colamd_theme::Tokens::light();
+        let (mut shell, _) = shell_with_tab(16, "hello");
+        shell.tree_edit = Some(TreeEdit::Rename {
+            path: std::env::temp_dir().join("colamd-ime-rename-test.md"),
+            name: "old".into(),
+        });
+        shell.tree_focus = true;
+        dialogs_frame(&ctx, &mut shell, &tokens, vec![]);
+        dialogs_frame(&ctx, &mut shell, &tokens, vec![]);
+        dialogs_frame(
+            &ctx,
+            &mut shell,
+            &tokens,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("xin".into())),
+            ],
+        );
+        dialogs_frame(
+            &ctx,
+            &mut shell,
+            &tokens,
+            vec![
+                key_press(egui::Key::Enter),
+                ime_event(egui::ImeEvent::Commit("新".into())),
+                ime_event(egui::ImeEvent::Disabled),
+            ],
+        );
+        assert!(
+            shell.error.is_none(),
+            "Enter accepted the candidate, it must not commit the rename"
+        );
+        let Some(TreeEdit::Rename { name, .. }) = shell.tree_edit.as_ref() else {
+            panic!("the rename dialog stays open after accepting a candidate");
+        };
+        assert_eq!(name, "old新");
+    }
+
+    #[test]
+    fn ime_lost_focus_ends_the_composition() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(17, "- item");
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 6..6, false)
+        });
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("ni".into())),
+            ],
+            |_| {},
+        );
+        assert!(shell.ime_composing);
+        // The window loses focus mid-composition: the candidate window is
+        // gone, so the next keys are ordinary editor keys again.
+        let tokens = colamd_theme::Tokens::light();
+        let mut input = raw_input(vec![]);
+        input.focused = false;
+        shell.filter_ime_input(&mut input.events, input.focused);
+        let _ = ctx.run(input, |ctx| {
+            shell.shortcuts(ctx);
+            egui::CentralPanel::default().show(ctx, |ui| {
+                editor::show(
+                    ui,
+                    &mut shell.tabs[0],
+                    &tokens,
+                    16.0,
+                    &editor::Page::default(),
+                    &mut images,
+                );
+            });
+        });
+        assert!(!shell.ime_composing, "losing focus ends the composition");
+        assert_eq!(shell.tabs[0].text, "- item");
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![key_press(egui::Key::Enter)],
+            |_| {},
+        );
+        assert_eq!(shell.tabs[0].text, "- item\n- ");
+    }
+
+    #[test]
+    fn ime_guard_keeps_key_releases_so_keys_down_is_cleared() {
+        let (mut shell, _) = shell_with_tab(18, "hello");
+        let mut events = vec![
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            key_press(egui::Key::Enter),
+            ime_event(egui::ImeEvent::Enabled),
+        ];
+        shell.filter_ime_input(&mut events, true);
+        assert!(shell.ime_composing);
+        assert_eq!(
+            events.len(),
+            2,
+            "only the press is taken, the release stays"
+        );
+        assert!(matches!(
+            events[0],
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                pressed: false,
+                ..
+            }
+        ));
+        assert!(matches!(events[1], egui::Event::Ime(_)));
     }
 }

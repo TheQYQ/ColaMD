@@ -1319,9 +1319,472 @@ fn table_cells(line: &str) -> Vec<&str> {
     cells
 }
 
+/// Block-level HTML tag names pulldown-cmark recognises in its type-6 rule
+/// (ASCII lowercase, compared case-insensitively).
+const HTML_BLOCK_TAGS: [&str; 62] = [
+    "address",
+    "article",
+    "aside",
+    "base",
+    "basefont",
+    "blockquote",
+    "body",
+    "caption",
+    "center",
+    "col",
+    "colgroup",
+    "dd",
+    "details",
+    "dialog",
+    "dir",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "frame",
+    "frameset",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hr",
+    "html",
+    "iframe",
+    "legend",
+    "li",
+    "link",
+    "main",
+    "menu",
+    "menuitem",
+    "nav",
+    "noframes",
+    "ol",
+    "optgroup",
+    "option",
+    "p",
+    "param",
+    "search",
+    "section",
+    "summary",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "title",
+    "tr",
+    "track",
+    "ul",
+];
+
+/// Horizontal ASCII whitespace as pulldown-cmark's HTML scanner counts it.
+fn html_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | 0x0b | 0x0c)
+}
+
+/// One HTML attribute starting at `i`; returns the index just after it.
+fn html_attribute(data: &[u8], mut i: usize) -> Option<usize> {
+    let first = *data.get(i)?;
+    if !(first.is_ascii_alphabetic() || matches!(first, b'_' | b':')) {
+        return None;
+    }
+    i += 1;
+    i += data[i..]
+        .iter()
+        .take_while(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(**byte, b'_' | b'.' | b':' | b'-')
+        })
+        .count();
+    let name_end = i;
+    i += data[i..]
+        .iter()
+        .take_while(|byte| html_space(**byte))
+        .count();
+    if data.get(i) != Some(&b'=') {
+        // Leave whitespace for the next attribute.
+        return Some(name_end);
+    }
+    i += 1;
+    i += data[i..]
+        .iter()
+        .take_while(|byte| html_space(**byte))
+        .count();
+    match *data.get(i)? {
+        quote @ (b'"' | b'\'') => {
+            i += 1;
+            loop {
+                if *data.get(i)? == quote {
+                    return Some(i + 1);
+                }
+                i += 1;
+            }
+        }
+        b' ' | b'=' | b'>' | b'<' | b'`' | b'\n' | b'\r' => None,
+        _ => {
+            i += data[i..]
+                .iter()
+                .take_while(|byte| {
+                    !matches!(
+                        **byte,
+                        b'\'' | b'"' | b' ' | b'=' | b'>' | b'<' | b'`' | b'\n' | b'\r'
+                    )
+                })
+                .count();
+            Some(i)
+        }
+    }
+}
+
+/// Whether `line` is one complete HTML tag followed only by whitespace:
+/// pulldown-cmark's type-7 HTML block start (the line may carry attributes
+/// whose quoted or unquoted values contain the table pipes).
+fn html_tag_only_line(line: &str) -> bool {
+    let data = line.as_bytes();
+    if data.first() != Some(&b'<') {
+        return false;
+    }
+    let mut i = 1;
+    let closing = data.get(i) == Some(&b'/');
+    if closing {
+        i += 1;
+    }
+    let letters = data[i..]
+        .iter()
+        .take_while(|byte| byte.is_ascii_alphabetic())
+        .count();
+    if letters == 0 {
+        return false;
+    }
+    i += letters;
+    i += data[i..]
+        .iter()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'-')
+        .count();
+    if !closing {
+        loop {
+            let before = i;
+            i += data[i..]
+                .iter()
+                .take_while(|byte| html_space(**byte))
+                .count();
+            if i >= data.len() {
+                return false;
+            }
+            if matches!(data[i], b'/' | b'>') {
+                break;
+            }
+            if i == before {
+                return false;
+            }
+            let Some(next) = html_attribute(data, i) else {
+                return false;
+            };
+            i = next;
+        }
+    }
+    i += data[i..]
+        .iter()
+        .take_while(|byte| html_space(**byte))
+        .count();
+    if !closing {
+        i += usize::from(data.get(i) == Some(&b'/'));
+    }
+    if data.get(i) != Some(&b'>') {
+        return false;
+    }
+    data[i + 1..].iter().all(|byte| html_space(*byte))
+}
+
+/// Whether `rest` (the line after `<`) starts with a type-6 block tag name,
+/// optionally closing, followed by whitespace, `>`, `/>` or the line end.
+fn html_block_tag(rest: &[u8]) -> bool {
+    let name = rest.strip_prefix(b"/").unwrap_or(rest);
+    let len = name
+        .iter()
+        .take_while(|byte| byte.is_ascii_alphanumeric())
+        .count();
+    if len == 0
+        || !HTML_BLOCK_TAGS
+            .iter()
+            .any(|tag| tag.len() == len && name[..len].eq_ignore_ascii_case(tag.as_bytes()))
+    {
+        return false;
+    }
+    let tail = &name[len..];
+    tail.is_empty()
+        || matches!(tail[0], b' ' | b'\t' | b'\r' | b'\n' | b'>')
+        || tail.starts_with(b"/>")
+}
+
+/// Whether `line` (without its leading indentation) opens an HTML block in
+/// pulldown-cmark 0.13.6: raw-text tags, comments/PIs/declarations/CDATA,
+/// block-level tag names, or a lone complete tag. Inline HTML does not count,
+/// so a header like `<b>a</b> | b` still starts a GFM table.
+fn html_block_start(line: &str) -> bool {
+    let Some(rest) = line.as_bytes().strip_prefix(b"<") else {
+        return false;
+    };
+    if rest.starts_with(b"!--")
+        || rest.starts_with(b"?")
+        || rest.starts_with(b"![CDATA[")
+        || (rest.starts_with(b"!") && rest.get(1).is_some_and(u8::is_ascii_alphabetic))
+    {
+        return true;
+    }
+    let raw = ["pre", "style", "script", "textarea"].iter().any(|tag| {
+        rest.len() >= tag.len()
+            && rest[..tag.len()].eq_ignore_ascii_case(tag.as_bytes())
+            && (rest.len() == tag.len()
+                || rest[tag.len()] == b'>'
+                || rest[tag.len()] == b' '
+                || (0x09..=0x0d).contains(&rest[tag.len()]))
+    });
+    raw || html_block_tag(rest) || html_tag_only_line(line)
+}
+
+/// The HTML block kind whose end condition is a closing sequence rather than
+/// a blank line: raw-text tags (1), comments (2), processing instructions
+/// (3), declarations (4) and CDATA (5).
+fn html_open_kind(line: &str) -> Option<u8> {
+    let rest = line.strip_prefix('<')?;
+    if rest.starts_with("!--") {
+        return Some(2);
+    }
+    if rest.starts_with('?') {
+        return Some(3);
+    }
+    if rest.starts_with("![CDATA[") {
+        return Some(5);
+    }
+    if rest.starts_with('!') && rest.as_bytes().get(1).is_some_and(u8::is_ascii_alphabetic) {
+        return Some(4);
+    }
+    for tag in ["pre", "script", "style", "textarea"] {
+        if rest.len() >= tag.len()
+            && rest.as_bytes()[..tag.len()].eq_ignore_ascii_case(tag.as_bytes())
+            && (rest.len() == tag.len()
+                || matches!(
+                    rest.as_bytes()[tag.len()],
+                    b' ' | b'\t' | b'>' | b'\r' | b'\n' | 0x0b | 0x0c
+                ))
+        {
+            return Some(1);
+        }
+    }
+    None
+}
+
+/// Whether `line` satisfies the end condition of an HTML block opened as
+/// `kind`. Kinds 1-5 end on a closing sequence; `HTML_UNTIL_BLANK` ends on a
+/// blank line. Kind 1 matches the lowercase closing tags pulldown-cmark 0.13
+/// itself looks for (the CommonMark text calls them case-insensitive).
+fn html_block_end(kind: u8, line: &str) -> bool {
+    match kind {
+        1 => ["</pre>", "</script>", "</style>", "</textarea>"]
+            .iter()
+            .any(|end| line.contains(end)),
+        2 => line.contains("-->"),
+        3 => line.contains("?>"),
+        4 => line.contains('>'),
+        HTML_UNTIL_BLANK => line.trim().is_empty(),
+        _ => line.contains("]]>"),
+    }
+}
+
+/// Type 6/7 HTML blocks end at the next blank line instead of a closing
+/// sequence; the tracker stores this sentinel for them.
+const HTML_UNTIL_BLANK: u8 = 0;
+
+/// Whether lines above `index` leave an HTML block open at blockquote depth
+/// `quotes`. Kinds 1-5 end on their closing sequence, so a declaration can
+/// swallow the following lines (the header then sits inside the block); types
+/// 6/7 end at the next blank line; fenced code is literal.
+fn html_block_open_before(
+    text: &str,
+    lines: &[(usize, usize)],
+    index: usize,
+    quotes: usize,
+) -> bool {
+    let mut html: Option<u8> = None;
+    let mut fence: Option<OpenFence> = None;
+    for &(start, end) in &lines[..index] {
+        let raw = text[start..end].trim_end_matches('\r');
+        let Some(line) = strip_quotes(raw, quotes) else {
+            // Leaving the blockquote closes the blocks it contained.
+            html = None;
+            fence = None;
+            continue;
+        };
+        if let Some(kind) = html {
+            if html_block_end(kind, line) {
+                html = None;
+            }
+            continue;
+        }
+        if let Some(open) = fence {
+            if let Some(rest) = strip_quotes(line, open.quotes) {
+                if fence_closes(rest, open.ch, open.count) {
+                    fence = None;
+                }
+                continue;
+            }
+            fence = None;
+        }
+        if let Some((ch, count, fence_quotes)) = fence_opening(line) {
+            fence = Some(OpenFence {
+                ch,
+                count,
+                quotes: fence_quotes,
+            });
+            continue;
+        }
+        let body = line.trim_start_matches(' ');
+        if line.len() - body.len() <= 3 {
+            if let Some(kind) = html_open_kind(body) {
+                // An opener that also carries its closing sequence ends there.
+                if !html_block_end(kind, body) {
+                    html = Some(kind);
+                }
+            } else if html_block_start(body) {
+                // Types 6 and 7 end at a blank line.
+                html = Some(HTML_UNTIL_BLANK);
+            }
+        }
+    }
+    html.is_some()
+}
+
+/// Whether a line after its blockquote prefix is ordinary paragraph text:
+/// headings, fences, HTML blocks, code and delimiter rows are not.
+fn paragraph_line(mut rest: &str) -> bool {
+    loop {
+        let trimmed = rest.trim();
+        if trimmed.is_empty() || indent_columns(rest) >= 4 {
+            return false;
+        }
+        if trimmed.starts_with('>')
+            || atx_heading(trimmed)
+            || thematic_break(trimmed)
+            || fence_open(trimmed).is_some()
+            || html_block_start(trimmed)
+            || is_delimiter(rest)
+        {
+            return false;
+        }
+        let underline = trimmed.trim_end_matches([' ', '\t']);
+        if !underline.is_empty() && underline.bytes().all(|byte| matches!(byte, b'=' | b'-')) {
+            return false;
+        }
+        let Some(prefix) = list_prefix(rest) else {
+            return true;
+        };
+        // The marker is not paragraph text; the item's content decides.
+        rest = &rest[prefix.content..];
+    }
+}
+
+/// The innermost list item still open just above `index`, as its content
+/// column and whether the item's own paragraph is open. A table header inside
+/// an item is a block start; an outdented or light line is a lazy
+/// continuation of the item's paragraph when that paragraph is open.
+fn open_list_item_above(
+    text: &str,
+    lines: &[(usize, usize)],
+    index: usize,
+    quotes: usize,
+) -> Option<(usize, bool)> {
+    let mut min_indent = usize::MAX;
+    for i in (0..index).rev() {
+        let raw = text[lines[i].0..lines[i].1].trim_end_matches('\r');
+        if quote_depth(raw) != quotes {
+            return None;
+        }
+        let rest = strip_quotes(raw, quotes)?;
+        if rest.trim().is_empty() {
+            return None;
+        }
+        if let Some(content) = list_item_content_indent(rest) {
+            if content <= min_indent {
+                let open =
+                    list_prefix(rest).is_some_and(|prefix| paragraph_line(&rest[prefix.content..]));
+                return Some((content, open));
+            }
+            return None;
+        }
+        if !paragraph_line(rest) {
+            return None;
+        }
+        min_indent = min_indent.min(indent_columns(rest));
+    }
+    None
+}
+
+/// Whether `header` merely continues a paragraph above it. GFM cannot start a
+/// table on a lazy line, except that a heavy row (starting with `|`) may
+/// interrupt a paragraph inside the same list item or blockquote.
+fn header_continues_paragraph(
+    text: &str,
+    lines: &[(usize, usize)],
+    index: usize,
+    quotes: usize,
+    heavy: bool,
+    list_marker_interrupts: Option<bool>,
+) -> bool {
+    if index == 0 {
+        return false;
+    }
+    let cur_raw = text[lines[index].0..lines[index].1].trim_end_matches('\r');
+    let prev_raw = text[lines[index - 1].0..lines[index - 1].1].trim_end_matches('\r');
+    if prev_raw.trim().is_empty() {
+        return false;
+    }
+    let cur_quotes = quote_depth(cur_raw);
+    let prev_quotes = quote_depth(prev_raw);
+    if prev_quotes > cur_quotes {
+        // Dropping out of a blockquote lazily continues its paragraph.
+        return strip_quotes(prev_raw, prev_quotes).is_some_and(paragraph_line);
+    }
+    if prev_quotes < cur_quotes {
+        return false;
+    }
+    let (Some(cur_rest), Some(prev_rest)) = (
+        strip_quotes(cur_raw, quotes),
+        strip_quotes(prev_raw, quotes),
+    ) else {
+        return false;
+    };
+    let cur_indent = indent_columns(cur_rest);
+    let item = open_list_item_above(text, lines, index, quotes);
+    let prev_paragraph = paragraph_line(prev_rest);
+    if let Some(can_interrupt) = list_marker_interrupts {
+        if can_interrupt {
+            return false;
+        }
+        return match item {
+            Some((content, open)) if cur_indent >= content => open || prev_paragraph,
+            _ => prev_paragraph,
+        };
+    }
+    match item {
+        Some((content, open)) if cur_indent >= content => !heavy && (prev_paragraph || open),
+        Some((_, open)) => open,
+        None => prev_paragraph && !heavy,
+    }
+}
+
 /// Whether the line at `line_index` is a row of a GFM table at blockquote
 /// depth `quotes`: a run of pipe rows whose first line is a valid header (not
-/// another block, and as many cells as its delimiter row).
+/// another block, not a lazy paragraph continuation, and as many cells as its
+/// delimiter row).
 fn table_row_at(text: &str, lines: &[(usize, usize)], line_index: usize, quotes: usize) -> bool {
     let row = |i: usize| -> Option<&str> {
         let line = text[lines[i].0..lines[i].1].trim_end_matches('\r');
@@ -1343,16 +1806,49 @@ fn table_row_at(text: &str, lines: &[(usize, usize)], line_index: usize, quotes:
     let Some(delimiter) = row(first + 1) else {
         return false;
     };
+    if !is_delimiter(delimiter.trim_start_matches([' ', '\t'])) || indent_columns(header) >= 4 {
+        return false;
+    }
     let header_text = header.trim_start_matches([' ', '\t']);
-    is_delimiter(delimiter)
-        && indent_columns(header) < 4
-        && !atx_heading(header_text)
-        && fence_open(header_text).is_none()
-        && list_item_content_indent(header).is_none()
-        // Inline HTML can start a valid header; rejecting every `<` keeps the
-        // guard cheap and only misses continuing lists after such a table.
-        && !header_text.starts_with('<')
-        && table_cells(header).len() == table_cells(delimiter).len()
+    let delimiter_indent = indent_columns(delimiter);
+    // A table may also be the first block of a list item; its delimiter row
+    // must then be indented to the item's content column.
+    let (header_body, list_interrupts) =
+        match (list_prefix(header), list_item_content_indent(header)) {
+            (Some(prefix), Some(column)) => {
+                if delimiter_indent < column || delimiter_indent >= column + 4 {
+                    return false;
+                }
+                (
+                    header[prefix.content..].trim_start_matches([' ', '\t']),
+                    Some(prefix.interrupts),
+                )
+            }
+            _ => {
+                if delimiter_indent >= 4 {
+                    return false;
+                }
+                (header_text, None)
+            }
+        };
+    if atx_heading(header_text)
+        || fence_open(header_text).is_some()
+        || (list_interrupts.is_some()
+            && (atx_heading(header_body) || fence_open(header_body).is_some()))
+    {
+        return false;
+    }
+    // Only HTML blocks hide the table; inline HTML (`<b>a</b> | b`) is a
+    // valid header. A leading pipe always starts a table row, even with HTML
+    // in its first cell.
+    if html_block_start(header_body)
+        || html_block_open_before(text, lines, first, quotes)
+        || table_cells(header).len() != table_cells(delimiter).len()
+    {
+        return false;
+    }
+    let heavy = header_body.starts_with('|');
+    !header_continues_paragraph(text, lines, first, quotes, heavy, list_interrupts)
 }
 
 /// Whether the line before `index` is paragraph text that a lazy line can
@@ -2210,5 +2706,227 @@ mod tests {
                 "{text:?}"
             );
         }
+    }
+
+    #[test]
+    fn enter_rejects_html_block_headers_but_accepts_inline_html() {
+        for header in [
+            "<div> | x",
+            "<DIV> | x",
+            "<div class=\"a\"> | x",
+            "<div | x",
+            "<p>a | b",
+            "</div> | x",
+            "<script> | x",
+            "<style> | x",
+            "<pre> | x",
+            "<textarea> | x",
+            "<script src=\"a.js\"> | x",
+            "<!-- c | x -->",
+            "<?php | x",
+            "<!DOCTYPE html> | x",
+            "<![CDATA[ | x",
+            "<details> | x",
+            "</pre>",
+        ] {
+            let columns = if header == "</pre>" { 1 } else { 2 };
+            let delimiter = format!("| {} |", vec!["---"; columns].join(" | "));
+            let text = format!("{header}\n{delimiter}\n| 1 | 2 |\n2. item");
+            assert_eq!(enter_at_end(&text), None, "{header:?}");
+        }
+        // A declaration swallows lines until its `>`, so the line after it is
+        // not a header either.
+        assert_eq!(
+            enter_at_end("<!DOCTYPE\nhtml> | x\n| --- | --- |\n| 1 | 2 |\n2. item"),
+            None
+        );
+        for header in [
+            "<b>a</b> | b",
+            "<span> | x",
+            "<custom> | x",
+            "</span> | x",
+            "<b> | x",
+            "<br> | x",
+            "<img src=\"x.png\"> | x",
+            "<span>a | b",
+            "<x> | y",
+            "<x/> | y",
+            "<a href=\"x\">link</a> | y",
+            "<custom-tag> | x",
+            "<sPaN> | x",
+            "<svg> | x",
+            "<x a=\"b\" /> | y",
+            "</pre> | x",
+        ] {
+            let text = format!("{header}\n| --- | --- |\n| 1 | 2 |\n2. item");
+            assert_eq!(
+                enter_at_end(&text).map(|out| out.text),
+                Some(format!("{text}\n3. ")),
+                "{header:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn enter_checks_delimiter_cells_and_indentation() {
+        for text in [
+            "| | |\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "|| a |\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "a \\| b | c\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "a | b\n|:--- | ---:|\n| 1 | 2 |\n2. item",
+            "   a | b\n   | --- | --- |\n| 1 | 2 |\n2. item",
+        ] {
+            assert_eq!(
+                enter_at_end(text).map(|out| out.text),
+                Some(format!("{text}\n3. ")),
+                "{text:?}"
+            );
+        }
+        for text in [
+            "| a | b |\n|---|\n| 1 | 2 |\n2. item",
+            "a | b\n| --- | --- | --- |\n| 1 | 2 |\n2. item",
+            "a | b\n| -- | nope |\n| 1 | 2 |\n2. item",
+            "a | b\n    | --- | --- |\n| 1 | 2 |\n2. item",
+            "| a | b\n| --- |\n| 1 | 2 |\n2. item",
+        ] {
+            assert_eq!(enter_at_end(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn enter_checks_table_headers_against_paragraphs_and_quotes() {
+        for text in [
+            "text\n<b>a</b> | b\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "text\n<span> | x\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "text\na | b\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "text\n- x\n| a | b |\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "text\n- x\n| <span> | x\n| --- | --- |\n| 1 | 2 |\n2. item",
+        ] {
+            assert_eq!(enter_at_end(text), None, "{text:?}");
+        }
+        for text in [
+            "text\n| a | b |\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "text\nmore\n| a | b |\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "text\n| <span> | x\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "text\n\n<span> | x\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "# heading\n<span> | x\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "```\ncode\n```\n<span> | x\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "para\n<b>a</b> | b\n| --- | --- |\n| 1 | 2 |\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n2. item",
+            // The quote's light rows are paragraph text, not a table; the
+            // unquoted `2. item` is still a top-level list item.
+            "> quote\n> <span> | x\n> | --- | --- |\n> | 1 | 2 |\n2. item",
+        ] {
+            assert_eq!(
+                enter_at_end(text).map(|out| out.text),
+                Some(format!("{text}\n3. ")),
+                "{text:?}"
+            );
+        }
+        // A heavy row interrupts a paragraph inside a blockquote, and the
+        // continued list item keeps the quote prefix.
+        let text = "> quote\n> | <span> | x\n> | --- | --- |\n> | 1 | 2 |\n> 2. item";
+        assert_eq!(
+            enter_at_end(text).map(|out| out.text),
+            Some(format!("{text}\n> 3. "))
+        );
+    }
+
+    #[test]
+    fn tables_in_list_items_need_an_indented_delimiter() {
+        for header in ["- <b>a</b> | b", "- <span> | x", "- <custom> | x"] {
+            let doc = format!("{header}\n  | --- | --- |\n  | 1 | 2 |");
+            let rows = lines(&doc);
+            assert!(table_row_at(&doc, &rows, 1, 0), "{header}");
+            assert!(table_row_at(&doc, &rows, 2, 0), "{header}");
+        }
+        // The delimiter must sit inside the item's content indentation.
+        for doc in [
+            "- <span> | x\n| --- | --- |\n| 1 | 2 |",
+            "- <span> | x\n | --- | --- |\n | 1 | 2 |",
+            "- <span> | x\n      | --- | --- |\n      | 1 | 2 |",
+            "- <div> | x\n  | --- | --- |\n  | 1 | 2 |",
+        ] {
+            let rows = lines(doc);
+            assert!(!table_row_at(doc, &rows, 1, 0), "{doc:?}");
+        }
+        // Five columns still belong to the two-space-wide item.
+        let doc = "- <b>a</b> | b\n     | --- | --- |\n     | 1 | 2 |";
+        let rows = lines(doc);
+        assert!(table_row_at(doc, &rows, 1, 0));
+    }
+
+    #[test]
+    fn enter_tracks_html_blocks_in_quotes_lists_and_until_blank() {
+        // HTML blocks inside a blockquote hide the table too.
+        for text in [
+            "> <script>\n> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n> 2. item",
+            "> <div>\n> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n> 2. item",
+            "> <script>\n> x\n> </SCRIPT>\n> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n> 2. item",
+            "> quote\n> <div>\n> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n> 2. item",
+        ] {
+            assert_eq!(enter_at_end(text), None, "{text:?}");
+        }
+        // Once the quote's HTML block closes, its table is real again.
+        let text =
+            "> <script>\n> x\n> </script>\n> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n> 2. item";
+        assert_eq!(
+            enter_at_end(text).map(|out| out.text),
+            Some(format!("{text}\n> 3. "))
+        );
+
+        // Types 6 and 7 end at the next blank line, not at a closing tag.
+        for text in [
+            "<div>\n| a | b |\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "<span>\n| a | b |\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "<div>\npara\n| a | b |\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "<div>\n2. item",
+        ] {
+            assert_eq!(enter_at_end(text), None, "{text:?}");
+        }
+        for text in [
+            "<div>\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "<span>\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n2. item",
+        ] {
+            assert_eq!(
+                enter_at_end(text).map(|out| out.text),
+                Some(format!("{text}\n3. ")),
+                "{text:?}"
+            );
+        }
+
+        // A list item whose content is an HTML block leaves no open
+        // paragraph, so the column-0 table below it is real.
+        for text in [
+            "- <div>\n| a | b |\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "- <span>\n| a | b |\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "- <script>\n| a | b |\n| --- | --- |\n| 1 | 2 |\n2. item",
+        ] {
+            assert_eq!(
+                enter_at_end(text).map(|out| out.text),
+                Some(format!("{text}\n3. ")),
+                "{text:?}"
+            );
+        }
+        // Pulldown has no table here (the `<div>` block swallows the rows),
+        // but `2. item` still starts a top-level list after the first list
+        // ends, so Enter continues it.
+        let text = "- item\n  <div>\n  | a | b |\n  | --- | --- |\n  | 1 | 2 |\n2. item";
+        assert_eq!(
+            enter_at_end(text).map(|out| out.text),
+            Some(format!("{text}\n3. "))
+        );
+
+        // pulldown-cmark closes a type-1 block only with the lowercase end
+        // tag; `</SCRIPT>` leaves it open (the CommonMark text says
+        // case-insensitive, so this follows the parser).
+        assert_eq!(
+            enter_at_end("<script>\nx\n</SCRIPT>\n| a | b |\n| --- | --- |\n| 1 | 2 |\n2. item"),
+            None
+        );
+        let text = "<script>\nx\n</script>\n| a | b |\n| --- | --- |\n| 1 | 2 |\n2. item";
+        assert_eq!(
+            enter_at_end(text).map(|out| out.text),
+            Some(format!("{text}\n3. "))
+        );
     }
 }

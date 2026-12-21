@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use colamd_theme::Tokens;
 use eframe::egui::TextBuffer;
-use eframe::egui::text::CCursor;
+use eframe::egui::text::{CCursor, LayoutJob, LayoutSection};
 use eframe::egui::text_selection::CCursorRange;
 use eframe::egui::widgets::text_edit::TextEditState;
 use eframe::egui::{
@@ -21,8 +21,8 @@ use crate::commands::table_model::{
 };
 use crate::style;
 
-use super::markdown;
 use super::view::char_index;
+use super::{layout, markdown, math};
 
 const CELL_PAD_X: f32 = 8.0;
 const CELL_PAD_Y: f32 = 5.0;
@@ -427,6 +427,38 @@ fn show_cell(
         .inner_margin(Margin::symmetric(CELL_PAD_X, CELL_PAD_Y));
     let shown = frame.show(ui, |ui| {
         ui.set_width(inner_width);
+        // A cell is one visual line: only the formula the caret or selection
+        // actually touches shows its source; other formulas stay rendered
+        // while the cell has focus. Unfocused cells never reveal sources.
+        let focused = ui.memory(|memory| memory.has_focus(widget_id));
+        let selection = if focused {
+            TextEditState::load(ui.ctx(), widget_id)
+                .and_then(|state| state.cursor.char_range())
+                .map(|range| {
+                    let [start, end] = range.sorted();
+                    start.index..end.index
+                })
+                .unwrap_or(0..0)
+        } else {
+            0..0
+        };
+        let presentation = cell_text(ui, &raw, tokens, font_size, selection, focused);
+        let original = raw.clone();
+        let mut layouter = |ui: &Ui, text: &str, width: f32| {
+            let fallback;
+            let presentation = if text == original.as_str() {
+                &presentation
+            } else {
+                // TextEdit applies input and lays the new buffer out again
+                // before this frame reports `changed`; reserved formula rows
+                // refer to the old byte offsets, so that one frame falls back
+                // to plain source.
+                fallback = CellText::default();
+                &fallback
+            };
+            let job = cell_job(ui, text, presentation, tokens, font_size, width, header);
+            ui.fonts(|fonts| fonts.layout_job(job))
+        };
         // Read-only cells keep their selection and copying but drop edits.
         let mut readonly_text = raw.as_str();
         let text: &mut dyn TextBuffer = if readonly {
@@ -444,7 +476,9 @@ fn show_cell(
             .margin(Margin::ZERO)
             .lock_focus(true)
             .horizontal_align(alignment)
+            .layouter(&mut layouter)
             .show(ui);
+        let changed = response.response.changed();
         if response.response.clicked()
             && ui.input(|input| input.modifiers.command)
             && let Some(pointer) = ui.ctx().pointer_interact_pos()
@@ -463,8 +497,17 @@ fn show_cell(
                 ui.ctx().open_url(egui::OpenUrl::same_tab(link.target));
             }
         }
-        let edited_text =
-            (!readonly && response.response.changed()).then(|| escape_cell_input(&raw));
+        if !changed {
+            draw_cell_formulas(
+                ui,
+                &response.galley,
+                response.galley_pos,
+                &presentation.formulas,
+                tokens,
+                font_size,
+            );
+        }
+        let edited_text = (!readonly && changed).then(|| escape_cell_input(&raw));
         if let Some(edited) = &edited_text {
             edits.push(CellEdit {
                 range: cell.content.clone(),
@@ -519,6 +562,363 @@ fn cell_link(
     at(local)
         .or_else(|| local.checked_sub(1).and_then(at))
         .filter(|link| markdown::openable(&link.target))
+}
+
+/// A formula drawn in place of its hidden source in a table cell.
+struct CellFormula {
+    source: Range<usize>,
+    layout: math::MathLayout,
+}
+
+/// What one cell should read as this frame: inline-styled spans, the rows
+/// reserved by rendered formulas, and the source range revealed for editing.
+struct CellText {
+    spans: Vec<markdown::Span>,
+    rows: Vec<layout::Reserve>,
+    formulas: Vec<CellFormula>,
+    reveal: Range<usize>,
+}
+
+impl Default for CellText {
+    fn default() -> Self {
+        Self {
+            spans: Vec::new(),
+            rows: Vec::new(),
+            formulas: Vec::new(),
+            reveal: 0..0,
+        }
+    }
+}
+
+/// Builds the styled spans and formula placements for a cell's decoded text.
+///
+/// Only the Markdown inline constructs that fit a table cell are applied.
+/// Block constructs would otherwise hide or resize parts of the raw source a
+/// GFM table does not treat as blocks. Images and multiline or unparsable
+/// formulas keep their source visible in full.
+///
+/// `selection` is in the decoded character indices egui's cursor uses;
+/// formula spans and the returned reveal range are in source bytes.
+fn cell_text(
+    ui: &Ui,
+    text: &str,
+    tokens: &Tokens,
+    font_size: f32,
+    selection: Range<usize>,
+    focused: bool,
+) -> CellText {
+    let spans = markdown::spans(text);
+    let selection = byte_at(text, selection.start)..byte_at(text, selection.end);
+    let reveal = cell_reveal(text, &spans, selection, focused);
+    let color = style::color(tokens.colors.text);
+    let mut cell = CellText {
+        reveal,
+        ..Default::default()
+    };
+    let mut handled_to = 0usize;
+    for (index, span) in spans.iter().enumerate() {
+        if span.style.math {
+            if span.style.marker || span.range.start < handled_to {
+                continue;
+            }
+            let Some(source) = math_source(text, &spans, index) else {
+                continue;
+            };
+            handled_to = source.end;
+            if text[source.clone()].contains(['\n', '\r']) {
+                continue;
+            }
+            let tex = &text[span.range.clone()];
+            // Pulldown treats `$ $` as inline math; an all-whitespace body
+            // has nothing to draw, so leave the dollars visible.
+            if tex.trim().is_empty() {
+                continue;
+            }
+            let Some(layout) = math::layout(ui, tex, font_size, color) else {
+                continue;
+            };
+            if source.start < cell.reveal.end && cell.reveal.start < source.end {
+                continue;
+            }
+            // Only rendered math keeps its spans here: markers must stay
+            // visible when parsing failed or when the formula is multiline and
+            // therefore left as source.
+            for keep in &spans {
+                if source.start <= keep.range.start && keep.range.end <= source.end {
+                    cell.spans.push(cell_span(keep));
+                }
+            }
+            cell.rows.push(layout::Reserve {
+                source: source.clone(),
+                size: Vec2::new(layout.size.x, layout.size.y),
+            });
+            cell.formulas.push(CellFormula { source, layout });
+        } else if renders_in_cell(&span.style) {
+            cell.spans.push(cell_span(span));
+        }
+    }
+    cell
+}
+
+fn byte_at(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map_or(text.len(), |(byte, _)| byte)
+}
+
+/// The byte range to show as source: only while the cell has focus, the
+/// selection itself plus every formula whose full source it touches (a
+/// collapsed caret counts only strictly inside the delimiters). Unfocused
+/// cells reveal nothing, so leaving a cell immediately restores its rendering.
+fn cell_reveal(
+    text: &str,
+    spans: &[markdown::Span],
+    selection: Range<usize>,
+    focused: bool,
+) -> Range<usize> {
+    if !focused {
+        return 0..0;
+    }
+    let caret = selection.start == selection.end;
+    let mut reveal = selection.clone();
+    for (index, span) in spans.iter().enumerate() {
+        if !span.style.math || span.style.marker {
+            continue;
+        }
+        let Some(source) = math_source(text, spans, index) else {
+            continue;
+        };
+        let touched = if caret {
+            source.start < selection.start && selection.start < source.end
+        } else {
+            source.start < selection.end && selection.start < source.end
+        };
+        if touched {
+            reveal.start = reveal.start.min(source.start);
+            reveal.end = reveal.end.max(source.end);
+        }
+    }
+    reveal
+}
+
+/// The full source range of the formula whose content span sits at `index`,
+/// including both delimiter markers. Marker spans are tested for covering
+/// the delimiter bytes rather than for an exact range: back-to-back formulas
+/// (`$x$$y$`) have adjacent `$` markers which `spans` coalesces into one run.
+fn math_source(text: &str, spans: &[markdown::Span], index: usize) -> Option<Range<usize>> {
+    let content = spans.get(index)?;
+    if !content.style.math || content.style.marker {
+        return None;
+    }
+    let delimiter = if content.style.math_display { 2 } else { 1 };
+    let start = content.range.start.checked_sub(delimiter)?;
+    let end = content.range.end.checked_add(delimiter)?;
+    let covered_by_marker = |range: Range<usize>| {
+        spans.iter().any(|span| {
+            span.style.math
+                && span.style.marker
+                && span.style.math_display == content.style.math_display
+                && span.range.start <= range.start
+                && range.end <= span.range.end
+        })
+    };
+    if !covered_by_marker(start..content.range.start) || !covered_by_marker(content.range.end..end)
+    {
+        return None;
+    }
+    text.get(start..end).map(|_| start..end)
+}
+
+/// Whether a span belongs to markup a table cell should render, rather than
+/// block structure which must stay visible in its raw form.
+fn renders_in_cell(style: &markdown::Style) -> bool {
+    style.heading.is_none()
+        && !style.code_block
+        && !style.image
+        && !style.block_quote
+        && !style.list_marker
+        && style.task.is_none()
+        && !style.thematic_break
+        && !style.table_header
+        && !style.table_cell
+        && !style.footnote_definition
+}
+
+fn cell_span(span: &markdown::Span) -> markdown::Span {
+    let mut style = span.style;
+    // Inline code in a table is monospace without the page chip background;
+    // marking the span as table-cell content suppresses that background.
+    style.table_cell = true;
+    markdown::Span {
+        range: span.range.clone(),
+        style,
+    }
+}
+
+/// Lays out a cell's text with the inline styling and formula rows of
+/// `presentation`. Passing an empty presentation (as the edited fallback
+/// does) yields plain source.
+fn cell_job(
+    ui: &Ui,
+    text: &str,
+    cell: &CellText,
+    tokens: &Tokens,
+    font_size: f32,
+    width: f32,
+    header: bool,
+) -> LayoutJob {
+    let mut job = layout::job_revealing(text, &cell.spans, tokens, font_size, width, &cell.reveal);
+    if header {
+        // Header cells are bold as a whole; inline code keeps its monospace
+        // family instead of becoming bold.
+        for section in &mut job.sections {
+            if section.format.font_id.family == FontFamily::Proportional {
+                section.format.font_id.family = FontFamily::Name(crate::fonts::BOLD.into());
+            }
+        }
+    }
+    if cell.rows.is_empty() {
+        return job;
+    }
+    // `image_rows` spreads a hidden row's width over the gaps it finds inside
+    // one section, but epaint ignores extra letter spacing across section
+    // boundaries. Merge the marker and content spans of every formula into
+    // one section first so the whole source stretches as a single run.
+    let mut rows = cell.rows.clone();
+    let mut merged = Vec::with_capacity(job.sections.len());
+    let mut index = 0;
+    while index < job.sections.len() {
+        let section = &job.sections[index];
+        let row_index = rows.iter().position(|row| {
+            row.source.start <= section.byte_range.start && section.byte_range.end <= row.source.end
+        });
+        let Some(row_index) = row_index else {
+            merged.push(section.clone());
+            index += 1;
+            continue;
+        };
+        let start = section.byte_range.start;
+        let source = rows[row_index].source.clone();
+        let end = source.end;
+        let mut last = index;
+        while last + 1 < job.sections.len() && job.sections[last].byte_range.end < end {
+            let next = &job.sections[last + 1];
+            if next.byte_range.start != job.sections[last].byte_range.end
+                || next.byte_range.end > end
+            {
+                break;
+            }
+            last += 1;
+        }
+        if start == source.start && job.sections[last].byte_range.end == end {
+            let format = job.sections[index].format.clone();
+            let piece = &text[source.clone()];
+            let glyphs = piece.chars().count() as f32;
+            let gaps = (glyphs - 1.0).max(1.0);
+            let target = rows[row_index].size.x;
+            let spacing = fit_formula_spacing(ui, piece, &format, target);
+            // `image_rows` derives the letter spacing from this width. Giving
+            // it the spacing found by the probe makes its hidden run exactly
+            // as wide as the formula painted in its place.
+            rows[row_index].size.x = glyphs + gaps * spacing;
+            merged.push(LayoutSection {
+                leading_space: job.sections[index].leading_space,
+                byte_range: start..end,
+                format,
+            });
+            index = last + 1;
+        } else {
+            merged.push(section.clone());
+            index += 1;
+        }
+    }
+    job.sections = merged;
+    layout::image_rows(&mut job, &rows);
+    job
+}
+
+/// Letter spacing for a formula's 1pt hidden source that makes the laid-out
+/// run at least `target` wide. epaint rounds its cursor to whole pixels after
+/// every glyph, so the width is not linear in the spacing; probe the real
+/// layout and binary-search the spacing that reaches the formula's width.
+fn fit_formula_spacing(
+    ui: &Ui,
+    piece: &str,
+    format: &eframe::egui::TextFormat,
+    target: f32,
+) -> f32 {
+    let glyphs = piece.chars().count() as f32;
+    let gaps = (glyphs - 1.0).max(1.0);
+    let probe = |spacing: f32| {
+        let mut hidden = format.clone();
+        hidden.font_id.size = 1.0;
+        hidden.extra_letter_spacing = spacing;
+        hidden.italics = false;
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = f32::INFINITY;
+        job.append(piece, 0.0, hidden);
+        ui.fonts(|fonts| fonts.layout_job(job)).size().x
+    };
+    let base = probe(0.0);
+    if base >= target {
+        return 0.0;
+    }
+    let mut low = ((target - base) / gaps).max(0.0);
+    let mut high = low;
+    while probe(high) < target {
+        low = high;
+        high += 1.0;
+    }
+    for _ in 0..6 {
+        let mid = (low + high) / 2.0;
+        if probe(mid) >= target {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    high
+}
+
+/// Paints each rendered formula in the row space its hidden source occupies.
+fn draw_cell_formulas(
+    ui: &Ui,
+    galley: &egui::Galley,
+    galley_pos: egui::Pos2,
+    formulas: &[CellFormula],
+    tokens: &Tokens,
+    font_size: f32,
+) {
+    let painter = ui.painter();
+    let color = style::color(tokens.colors.text);
+    for formula in formulas {
+        let Some(before) = galley.text().get(..formula.source.start) else {
+            continue;
+        };
+        let at = galley.pos_from_ccursor(CCursor::new(before.chars().count()));
+        let y = cell_row_baseline(galley, at, font_size).map_or_else(
+            // No real text on this row: the reserved row is the formula's
+            // height, so start it at the top.
+            || at.top() + (at.height() - formula.layout.size.y) / 2.0,
+            |baseline| baseline - formula.layout.baseline,
+        );
+        let origin = egui::pos2(at.left() + galley_pos.x, y + galley_pos.y);
+        math::paint(painter, origin, &formula.layout, color);
+    }
+}
+
+/// The text baseline of the galley row at `at`, in galley space. The 1pt
+/// glyphs hiding formula sources are not text: the tallest real glyph wins.
+fn cell_row_baseline(galley: &egui::Galley, at: Rect, font_size: f32) -> Option<f32> {
+    let row = galley
+        .rows
+        .iter()
+        .find(|row| (row.rect.top() - at.top()).abs() < 0.5)?;
+    row.glyphs
+        .iter()
+        .filter(|glyph| glyph.font_impl_ascent > font_size * 0.5)
+        .max_by(|a, b| a.font_impl_ascent.total_cmp(&b.font_impl_ascent))
+        .map(|glyph| glyph.pos.y)
 }
 
 /// Binds the cell widget's undo history to the source characters it was drawn
@@ -706,9 +1106,53 @@ impl CellMap {
 
 #[cfg(test)]
 mod tests {
-    use super::{cell_link, decode};
+    use super::{CellText, cell_job, cell_link, cell_text, decode};
     use crate::commands::table_model::tables;
     use crate::editor::view::char_index;
+    use colamd_theme::Tokens;
+    use eframe::egui::{self, FontFamily};
+    use std::ops::Range;
+    use std::sync::Arc;
+
+    const CELL_FONT_SIZE: f32 = 16.0;
+    const CELL_WIDTH: f32 = 240.0;
+
+    fn with_cell_ui<R>(f: impl FnOnce(&egui::Ui) -> R) -> R {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let mut f = Some(f);
+        let mut result = None;
+        let _ = ctx.run(Default::default(), |_| {});
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                result = Some((f.take().expect("ui runs once"))(ui));
+            });
+        });
+        result.expect("egui frame should produce a ui")
+    }
+
+    fn present_cell(
+        ui: &egui::Ui,
+        raw: &str,
+        selection: Range<usize>,
+        focused: bool,
+        header: bool,
+    ) -> (Arc<egui::Galley>, CellText) {
+        let tokens = Tokens::light();
+        let cell = cell_text(ui, raw, &tokens, CELL_FONT_SIZE, selection, focused);
+        let job = cell_job(ui, raw, &cell, &tokens, CELL_FONT_SIZE, CELL_WIDTH, header);
+        let galley = ui.fonts(|fonts| fonts.layout_job(job));
+        (galley, cell)
+    }
+
+    fn visible_glyphs(galley: &egui::Galley) -> usize {
+        galley
+            .rows
+            .iter()
+            .flat_map(|row| row.glyphs.iter())
+            .filter(|glyph| glyph.font_impl_ascent > CELL_FONT_SIZE * 0.5)
+            .count()
+    }
 
     /// The openable target when the first character of `at` is clicked in the
     /// decoded text of the cell at `row`.
@@ -871,6 +1315,7 @@ mod tests {
             ("![alt](https://img.example/x.png)", "alt", None),
             ("`[code](https://code.example)`", "code", None),
             ("$[math](https://math.example)$", "math", None),
+            ("[a](https://e.com) $x$", "a", Some("https://e.com")),
         ];
         let mut source = String::from("| 标题 |\n| - |\n");
         for (cell, _, _) in cells {
@@ -886,5 +1331,315 @@ mod tests {
                 "cell {cell:?} clicked at {at:?}"
             );
         }
+    }
+
+    #[test]
+    fn rendered_formulas_hide_their_source_without_changing_the_galley_text() {
+        with_cell_ui(|ui| {
+            for (raw, source) in [("$x^2$", 0..5), ("a $x$ b", 2..5), ("$$x^2$$", 0..7)] {
+                let (galley, cell) = present_cell(ui, raw, 0..0, false, false);
+                assert_eq!(galley.text(), raw, "{raw:?}");
+                assert_eq!(cell.formulas.len(), 1, "{raw:?}");
+                assert_eq!(cell.formulas[0].source, source, "{raw:?}");
+                assert_eq!(cell.rows.len(), 1, "{raw:?}");
+                assert_eq!(cell.rows[0].source, source, "{raw:?}");
+                let size = cell.formulas[0].layout.size;
+                assert!(size.x > 0.0 && size.y > 0.0, "{raw:?}");
+                assert!((cell.rows[0].size.x - size.x).abs() < 0.01, "{raw:?}");
+                assert!((cell.rows[0].size.y - size.y).abs() < 0.01, "{raw:?}");
+                assert!(galley.rows.len() == 1, "{raw:?}");
+                assert!(
+                    galley.rect.width() + 0.5 >= size.x,
+                    "{raw:?}: galley width {} vs formula width {}",
+                    galley.rect.width(),
+                    size.x
+                );
+                assert!(galley.rows[0].rect.height() + 0.5 >= size.y, "{raw:?}");
+                let plain = raw.chars().count() - raw[source.clone()].chars().count();
+                assert_eq!(visible_glyphs(&galley), plain, "{raw:?}");
+                if let Some(next) = raw[source.end..].chars().find(|chr| !chr.is_whitespace()) {
+                    let before = raw[..source.start].chars().count();
+                    let left = galley
+                        .pos_from_ccursor(egui::text::CCursor::new(before))
+                        .left();
+                    let glyph = galley.rows[0]
+                        .glyphs
+                        .iter()
+                        .find(|glyph| glyph.chr == next)
+                        .expect("the text after the formula");
+                    assert!(
+                        glyph.pos.x + 0.5 >= left + size.x,
+                        "{raw:?}: text after the formula starts at {} but the formula ends at {}",
+                        glyph.pos.x,
+                        left + size.x
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn only_the_formula_touched_by_the_caret_or_selection_reveals_its_source() {
+        with_cell_ui(|ui| {
+            let raw = "$x$ and $y$";
+            let first = 0..3;
+            let second = 8..11;
+            let check = |selection: Range<usize>,
+                         focused: bool,
+                         expected: &[Range<usize>],
+                         reveal: Range<usize>| {
+                let (galley, cell) = present_cell(ui, raw, selection, focused, false);
+                assert_eq!(galley.text(), raw);
+                let sources: Vec<_> = cell.formulas.iter().map(|f| f.source.clone()).collect();
+                assert_eq!(sources, expected);
+                assert_eq!(cell.reveal, reveal);
+            };
+            let both = [first.clone(), second.clone()];
+            // Unfocused cells never show source, even with a pending selection.
+            check(0..11, false, &both, 0..0);
+            // A caret at a delimiter boundary belongs to the surrounding text.
+            check(0..0, true, &both, 0..0);
+            check(3..3, true, &both, 3..3);
+            check(11..11, true, &both, 11..11);
+            check(5..5, true, &both, 5..5);
+            // Only the formula containing the caret reveals.
+            check(1..1, true, std::slice::from_ref(&second), 0..3);
+            check(9..9, true, std::slice::from_ref(&first), 8..11);
+            // Selections reveal just the formulas they touch.
+            check(1..3, true, std::slice::from_ref(&second), 0..3);
+            check(3..8, true, &both, 3..8);
+            check(1..9, true, &[], 0..11);
+
+            let (galley, cell) = present_cell(ui, raw, 1..1, true, false);
+            assert_eq!(cell.formulas.len(), 1);
+            assert_eq!(visible_glyphs(&galley), raw.chars().count() - 3);
+
+            // Back-to-back formulas put the closing `$` of one next to the
+            // opening `$` of the next; each keeps its own source range.
+            let adjacent = "$x$$y$";
+            let (galley, cell) = present_cell(ui, adjacent, 1..1, true, false);
+            assert_eq!(galley.text(), adjacent);
+            assert_eq!(cell.reveal, 0..3);
+            let sources: Vec<_> = cell.formulas.iter().map(|f| f.source.clone()).collect();
+            assert_eq!(sources.len(), 1);
+            assert_eq!(sources[0], 3..6);
+            let (_, cell) = present_cell(ui, adjacent, 5..5, true, false);
+            assert_eq!(cell.reveal, 3..6);
+            let sources: Vec<_> = cell.formulas.iter().map(|f| f.source.clone()).collect();
+            assert_eq!(sources.len(), 1);
+            assert_eq!(sources[0], 0..3);
+        });
+    }
+
+    #[test]
+    fn unclosed_blank_escaped_and_code_dollars_are_not_formulas() {
+        with_cell_ui(|ui| {
+            for raw in [
+                "$x", "$$x", "$", "$$", "$ $", "$  $", r"\$x\$", "`$x$`", r"`\$x\$`",
+            ] {
+                let (galley, cell) = present_cell(ui, raw, 0..0, false, false);
+                assert!(cell.formulas.is_empty(), "{raw:?}");
+                assert!(cell.rows.is_empty(), "{raw:?}");
+                assert!(cell.spans.iter().all(|span| !span.style.math), "{raw:?}");
+                assert_eq!(galley.text(), raw, "{raw:?}");
+                if !raw.contains('`') {
+                    assert_eq!(visible_glyphs(&galley), raw.chars().count(), "{raw:?}");
+                }
+            }
+
+            let raw = r"\$5 and $x$";
+            let (galley, cell) = present_cell(ui, raw, 0..0, false, false);
+            assert_eq!(galley.text(), raw);
+            assert_eq!(cell.formulas.len(), 1);
+            assert_eq!(cell.formulas[0].source, 8..11);
+            assert_eq!(visible_glyphs(&galley), raw.chars().count() - 3);
+
+            let raw = "`a` $x$";
+            let (galley, cell) = present_cell(ui, raw, 0..0, false, false);
+            assert_eq!(galley.text(), raw);
+            assert_eq!(cell.formulas.len(), 1);
+            assert_eq!(cell.formulas[0].source, 4..7);
+            assert!(cell.spans.iter().any(|span| span.style.inline_code));
+        });
+    }
+
+    #[test]
+    fn decoded_pipes_breaks_and_cjk_selections_map_formulas_in_place() {
+        with_cell_ui(|ui| {
+            let (raw, _) = decode("$\\|x\\|$");
+            assert_eq!(raw, "$|x|$");
+            let (galley, cell) = present_cell(ui, &raw, 0..0, false, false);
+            assert_eq!(galley.text(), raw);
+            assert_eq!(cell.formulas.len(), 1);
+            assert_eq!(cell.formulas[0].source, 0..raw.len());
+            assert_eq!(visible_glyphs(&galley), 0);
+
+            let raw = "$a$\n$b$";
+            let (galley, cell) = present_cell(ui, raw, 0..0, false, false);
+            assert_eq!(galley.text(), raw);
+            assert_eq!(galley.rows.len(), 2);
+            let sources: Vec<_> = cell.formulas.iter().map(|f| f.source.clone()).collect();
+            assert_eq!(sources, [0..3, 4..7]);
+            assert_eq!(cell.rows.len(), 2);
+            for (row, formula) in galley.rows.iter().zip(&cell.formulas) {
+                assert!(row.rect.height() + 0.5 >= formula.layout.size.y);
+            }
+            assert_eq!(visible_glyphs(&galley), 0);
+            let (galley, cell) = present_cell(ui, raw, 1..1, true, false);
+            assert_eq!(cell.reveal, 0..3);
+            let sources: Vec<_> = cell.formulas.iter().map(|f| f.source.clone()).collect();
+            assert_eq!(sources.len(), 1);
+            assert_eq!(sources[0], 4..7);
+            assert_eq!(visible_glyphs(&galley), 3);
+            let (_, cell) = present_cell(ui, raw, 5..5, true, false);
+            assert_eq!(cell.reveal, 4..7);
+            let sources: Vec<_> = cell.formulas.iter().map(|f| f.source.clone()).collect();
+            assert_eq!(sources.len(), 1);
+            assert_eq!(sources[0], 0..3);
+
+            // Selections and carets reach `cell_text` in egui's character
+            // indices, not as the byte offsets of spans and formula sources.
+            let raw = "中 $x$ 文";
+            let (galley, cell) = present_cell(ui, raw, 0..0, false, false);
+            assert_eq!(galley.text(), raw);
+            assert_eq!(cell.formulas.len(), 1);
+            let source = cell.formulas[0].source.clone();
+            assert_eq!(&raw[source.clone()], "$x$");
+            assert_eq!(source, 4..7);
+            for caret in [3, 4] {
+                let (_, cell) = present_cell(ui, raw, caret..caret, true, false);
+                assert_eq!(cell.reveal, source, "caret {caret}");
+                assert!(cell.formulas.is_empty(), "caret {caret}");
+            }
+            for (caret, expected) in [(2, 4..4), (5, 7..7)] {
+                let (_, cell) = present_cell(ui, raw, caret..caret, true, false);
+                assert_eq!(cell.reveal, expected, "caret {caret}");
+                assert_eq!(cell.formulas.len(), 1, "caret {caret}");
+            }
+        });
+    }
+
+    #[test]
+    fn tall_and_environment_formulas_reserve_their_height_or_fall_back_to_source() {
+        with_cell_ui(|ui| {
+            let tokens = Tokens::light();
+            let color = crate::style::color(tokens.colors.text);
+            let raw = r"$\frac{1}{\frac{1}{x}}$";
+            let tex = &raw[1..raw.len() - 1];
+            let formula = super::math::layout(ui, tex, CELL_FONT_SIZE, color)
+                .expect("a fraction formula should lay out");
+            assert!(
+                formula.size.y > CELL_FONT_SIZE,
+                "expected a tall formula, got {}",
+                formula.size.y
+            );
+            let (galley, cell) = present_cell(ui, raw, 0..0, false, false);
+            assert_eq!(galley.text(), raw);
+            assert_eq!(cell.formulas.len(), 1);
+            assert_eq!(cell.formulas[0].source, 0..raw.len());
+            assert_eq!(galley.rows.len(), 1);
+            assert!(galley.rows[0].rect.height() + 0.5 >= formula.size.y);
+            assert_eq!(visible_glyphs(&galley), 0);
+
+            let raw = r"$\begin{pmatrix}a&b\\c&d\end{pmatrix}$";
+            let tex = &raw[1..raw.len() - 1];
+            let supported = super::math::layout(ui, tex, CELL_FONT_SIZE, color).is_some();
+            let (galley, cell) = present_cell(ui, raw, 0..0, false, false);
+            assert_eq!(galley.text(), raw);
+            if supported {
+                assert_eq!(cell.formulas.len(), 1);
+                assert_eq!(cell.formulas[0].source, 0..raw.len());
+                let size = cell.formulas[0].layout.size;
+                assert!(galley.rows[0].rect.height() + 0.5 >= size.y);
+                assert!(
+                    galley.rect.width() + 0.5 >= size.x,
+                    "pmatrix: galley width {} vs formula width {}",
+                    galley.rect.width(),
+                    size.x
+                );
+                assert_eq!(visible_glyphs(&galley), 0);
+            } else {
+                // While matrix environments are unsupported, the dollar
+                // source must stay fully visible rather than lose markers.
+                assert!(cell.formulas.is_empty());
+                assert!(cell.rows.is_empty());
+                assert!(cell.spans.iter().all(|span| !span.style.math));
+                assert_eq!(visible_glyphs(&galley), raw.chars().count());
+            }
+        });
+    }
+
+    #[test]
+    fn header_cells_stay_bold_and_leave_column_alignment_to_the_editor() {
+        with_cell_ui(|ui| {
+            let tokens = Tokens::light();
+            let raw = "**粗体** plain $x^2$";
+            let (_, cell) = present_cell(ui, raw, 0..0, false, true);
+            assert_eq!(cell.formulas.len(), 1);
+            let job = cell_job(ui, raw, &cell, &tokens, CELL_FONT_SIZE, CELL_WIDTH, true);
+            let bold = FontFamily::Name(crate::fonts::BOLD.into());
+            assert!(
+                job.sections
+                    .iter()
+                    .all(|section| section.format.font_id.family != FontFamily::Proportional),
+                "a header cell must not leave ordinary sections proportional"
+            );
+            assert!(job.sections.iter().any(|section| {
+                section.format.font_id.family == bold
+                    && section.format.font_id.size > CELL_FONT_SIZE * 0.5
+                    && section.format.color.a() > 0
+            }));
+            assert_eq!(job.halign, egui::Align::LEFT);
+
+            let (_, cell) = present_cell(ui, raw, 0..0, false, false);
+            let job = cell_job(ui, raw, &cell, &tokens, CELL_FONT_SIZE, CELL_WIDTH, false);
+            assert!(job.sections.iter().any(|section| {
+                section.format.font_id.family == FontFamily::Proportional
+                    && section.format.font_id.size > CELL_FONT_SIZE * 0.5
+                    && section.format.color.a() > 0
+            }));
+            assert!(job.sections.iter().any(|section| {
+                section.format.font_id.family == bold
+                    && section.format.font_id.size > CELL_FONT_SIZE * 0.5
+                    && section.format.color.a() > 0
+            }));
+
+            let raw = "`c` $x$";
+            let (_, cell) = present_cell(ui, raw, 0..0, false, true);
+            let job = cell_job(ui, raw, &cell, &tokens, CELL_FONT_SIZE, CELL_WIDTH, true);
+            assert!(job.sections.iter().any(|section| {
+                section.format.font_id.family == FontFamily::Monospace
+                    && section.format.font_id.size > CELL_FONT_SIZE * 0.5
+                    && section.format.color.a() > 0
+            }));
+            assert!(
+                job.sections
+                    .iter()
+                    .all(|section| section.format.font_id.family != FontFamily::Proportional)
+            );
+        });
+    }
+
+    #[test]
+    fn clicking_inside_a_rendered_formula_targets_its_hidden_source_characters() {
+        with_cell_ui(|ui| {
+            let raw = "$x^2$";
+            let count = raw.chars().count();
+            // The caret after the closing dollar keeps the formula rendered.
+            let (galley, cell) = present_cell(ui, raw, count..count, true, false);
+            assert_eq!(galley.text(), raw);
+            assert_eq!(cell.formulas.len(), 1);
+            assert_eq!(cell.reveal, count..count);
+            let row = &galley.rows[0];
+            let y = row.rect.center().y;
+            for fraction in [0.25_f32, 0.5, 0.75] {
+                let pos = egui::vec2(row.rect.width() * fraction, y);
+                let index = galley.cursor_from_pos(pos).ccursor.index;
+                assert!(
+                    index > 0 && index < count,
+                    "clicking at {fraction} of the formula maps to {index}, not inside {raw:?}"
+                );
+            }
+        });
     }
 }
