@@ -227,6 +227,11 @@ pub struct Strings {
 }
 
 impl Strings {
+    /// Paragraph menu and command palette: `Heading 1` / `标题 1`.
+    pub fn heading(&self, level: u8) -> String {
+        format!("{} {level}", self.item_heading)
+    }
+
     /// View-menu entry for a theme: `Theme: Light` / `主题：Light`.
     pub fn theme_label(&self, name: &str) -> String {
         match self.lang {
@@ -676,6 +681,9 @@ mod tests {
 
         assert_eq!(en.current_theme("Dark"), "Current: Dark");
         assert_eq!(zh.current_theme("Dark"), "当前：Dark");
+
+        assert_eq!(en.heading(2), "Heading 2");
+        assert_eq!(zh.heading(2), "标题 2");
     }
 
     #[test]

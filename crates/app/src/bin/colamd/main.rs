@@ -21,10 +21,11 @@ mod style;
 mod tabs;
 
 use std::{
+    borrow::Cow,
     cmp::Ordering,
     collections::BTreeSet,
     io,
-    ops::Range,
+    ops::{Range, RangeInclusive},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -48,6 +49,13 @@ const SEARCH_HITS: usize = 200;
 
 /// Spaces one indent step adds; two matches a Markdown list's `- ` marker.
 const INDENT: usize = 2;
+
+/// Font-size bounds shared by the settings stepper and the zoom shortcuts.
+const FONT_SIZE_RANGE: RangeInclusive<f32> = 8.0..=32.0;
+
+fn clamp_font_size(size: f32) -> f32 {
+    size.clamp(*FONT_SIZE_RANGE.start(), *FONT_SIZE_RANGE.end())
+}
 
 /// The name field of the tree's new-file/new-folder/rename dialog.
 const TREE_INPUT_ID: &str = "tree edit name";
@@ -166,7 +174,7 @@ enum Decision {
 }
 
 /// One entry of the command palette; the menus offer the same actions.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Command {
     Undo,
     Redo,
@@ -200,11 +208,48 @@ enum Command {
     AlignLeft,
     AlignCenter,
     AlignRight,
+    // Paragraph menu
+    Heading(u8),
+    Paragraph,
+    HeadingUp,
+    HeadingDown,
+    BulletList,
+    OrderedList,
+    TaskList,
+    TaskStatus,
+    BlockQuote,
+    CodeBlock,
+    MathBlock,
+    Table,
+    HorizontalRule,
+    TableOfContents,
+    Indent,
+    Outdent,
+    // Format menu
+    Bold,
+    Italic,
+    Underline,
+    Strikethrough,
+    InlineCode,
+    InlineMath,
+    Superscript,
+    Subscript,
+    Link,
+    Comment,
+    // Edit menu
+    Cut,
+    Copy,
+    SelectAll,
+    MoveLineUp,
+    MoveLineDown,
+    DeleteLine,
+    JumpTop,
+    JumpBottom,
 }
 
 impl Command {
     /// Every command, in palette order.
-    const ALL: [Command; 32] = [
+    const ALL: [Command; 71] = [
         Command::Undo,
         Command::Redo,
         Command::New,
@@ -237,44 +282,117 @@ impl Command {
         Command::AlignLeft,
         Command::AlignCenter,
         Command::AlignRight,
+        Command::Heading(1),
+        Command::Heading(2),
+        Command::Heading(3),
+        Command::Heading(4),
+        Command::Heading(5),
+        Command::Heading(6),
+        Command::Paragraph,
+        Command::HeadingUp,
+        Command::HeadingDown,
+        Command::BulletList,
+        Command::OrderedList,
+        Command::TaskList,
+        Command::BlockQuote,
+        Command::TaskStatus,
+        Command::CodeBlock,
+        Command::MathBlock,
+        Command::Table,
+        Command::HorizontalRule,
+        Command::TableOfContents,
+        Command::Indent,
+        Command::Outdent,
+        Command::Bold,
+        Command::Italic,
+        Command::Underline,
+        Command::Strikethrough,
+        Command::InlineCode,
+        Command::InlineMath,
+        Command::Superscript,
+        Command::Subscript,
+        Command::Link,
+        Command::Comment,
+        Command::Cut,
+        Command::Copy,
+        Command::SelectAll,
+        Command::MoveLineUp,
+        Command::MoveLineDown,
+        Command::DeleteLine,
+        Command::JumpTop,
+        Command::JumpBottom,
     ];
 
     /// What the palette lists it as.
-    fn label(self, lang: Lang) -> &'static str {
+    fn label(self, lang: Lang) -> Cow<'static, str> {
         let s = strings(lang);
         match self {
-            Command::Undo => s.item_undo,
-            Command::Redo => s.item_redo,
-            Command::New => s.item_new_file,
-            Command::Open => s.item_open,
-            Command::OpenFolder => s.item_open_folder,
-            Command::Save => s.item_save,
-            Command::SaveAs => s.item_save_as,
-            Command::ExportHtml => s.item_export_html,
-            Command::ExportPdf => s.item_export_pdf,
-            Command::Print => s.item_print,
-            Command::Find => s.item_find,
-            Command::Replace => s.item_replace,
-            Command::SearchFolder => s.item_search_folder,
-            Command::SourceMode => s.item_source_mode,
-            Command::ToggleSidebar => s.item_toggle_sidebar,
-            Command::Settings => s.settings,
-            Command::About => s.item_about,
-            Command::ZoomIn => s.item_zoom_in,
-            Command::ZoomOut => s.item_zoom_out,
-            Command::ZoomReset => s.item_zoom_reset,
-            Command::Fullscreen => s.item_fullscreen,
-            Command::LightTheme => s.light,
-            Command::DarkTheme => s.dark,
-            Command::CloseTab => s.item_close_tab,
-            Command::TableRow => s.item_table_row,
-            Command::TableColumn => s.item_table_column,
-            Command::TableRowDelete => s.item_table_row_delete,
-            Command::TableColumnDelete => s.item_table_column_delete,
-            Command::LineEnding => s.item_line_ending,
-            Command::AlignLeft => s.item_align_left,
-            Command::AlignCenter => s.item_align_center,
-            Command::AlignRight => s.item_align_right,
+            Command::Undo => s.item_undo.into(),
+            Command::Redo => s.item_redo.into(),
+            Command::New => s.item_new_file.into(),
+            Command::Open => s.item_open.into(),
+            Command::OpenFolder => s.item_open_folder.into(),
+            Command::Save => s.item_save.into(),
+            Command::SaveAs => s.item_save_as.into(),
+            Command::ExportHtml => s.item_export_html.into(),
+            Command::ExportPdf => s.item_export_pdf.into(),
+            Command::Print => s.item_print.into(),
+            Command::Find => s.item_find.into(),
+            Command::Replace => s.item_replace.into(),
+            Command::SearchFolder => s.item_search_folder.into(),
+            Command::SourceMode => s.item_source_mode.into(),
+            Command::ToggleSidebar => s.item_toggle_sidebar.into(),
+            Command::Settings => s.settings.into(),
+            Command::About => s.item_about.into(),
+            Command::ZoomIn => s.item_zoom_in.into(),
+            Command::ZoomOut => s.item_zoom_out.into(),
+            Command::ZoomReset => s.item_zoom_reset.into(),
+            Command::Fullscreen => s.item_fullscreen.into(),
+            Command::LightTheme => s.light.into(),
+            Command::DarkTheme => s.dark.into(),
+            Command::CloseTab => s.item_close_tab.into(),
+            Command::TableRow => s.item_table_row.into(),
+            Command::TableColumn => s.item_table_column.into(),
+            Command::TableRowDelete => s.item_table_row_delete.into(),
+            Command::TableColumnDelete => s.item_table_column_delete.into(),
+            Command::LineEnding => s.item_line_ending.into(),
+            Command::AlignLeft => s.item_align_left.into(),
+            Command::AlignCenter => s.item_align_center.into(),
+            Command::AlignRight => s.item_align_right.into(),
+            Command::Heading(level) => s.heading(level).into(),
+            Command::Paragraph => s.item_paragraph.into(),
+            Command::HeadingUp => s.item_heading_up.into(),
+            Command::HeadingDown => s.item_heading_down.into(),
+            Command::BulletList => s.item_bullet_list.into(),
+            Command::OrderedList => s.item_ordered_list.into(),
+            Command::TaskList => s.item_task_list.into(),
+            Command::TaskStatus => s.item_task_status.into(),
+            Command::BlockQuote => s.item_block_quote.into(),
+            Command::CodeBlock => s.item_code_block.into(),
+            Command::MathBlock => s.item_math_block.into(),
+            Command::Table => s.item_table.into(),
+            Command::HorizontalRule => s.item_horizontal_rule.into(),
+            Command::TableOfContents => s.item_toc.into(),
+            Command::Indent => s.item_indent.into(),
+            Command::Outdent => s.item_outdent.into(),
+            Command::Bold => s.item_bold.into(),
+            Command::Italic => s.item_italic.into(),
+            Command::Underline => s.item_underline.into(),
+            Command::Strikethrough => s.item_strikethrough.into(),
+            Command::InlineCode => s.item_inline_code.into(),
+            Command::InlineMath => s.item_inline_math.into(),
+            Command::Superscript => s.item_superscript.into(),
+            Command::Subscript => s.item_subscript.into(),
+            Command::Link => s.item_link.into(),
+            Command::Comment => s.item_comment.into(),
+            Command::Cut => s.item_cut.into(),
+            Command::Copy => s.item_copy.into(),
+            Command::SelectAll => s.item_select_all.into(),
+            Command::MoveLineUp => s.item_move_line_up.into(),
+            Command::MoveLineDown => s.item_move_line_down.into(),
+            Command::DeleteLine => s.item_delete_line.into(),
+            Command::JumpTop => s.item_jump_top.into(),
+            Command::JumpBottom => s.item_jump_bottom.into(),
         }
     }
 }
@@ -587,6 +705,9 @@ impl Shell {
     /// Copies the active editor's selection to the clipboard; with `cut`,
     /// also deletes it.
     fn copy_selection(&mut self, ctx: &egui::Context, cut: bool) {
+        if cut && self.readonly {
+            return;
+        }
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
@@ -602,6 +723,8 @@ impl Shell {
             tab.edited();
             editor::select_chars(ctx, id, selection.start..selection.start, true);
             editor::text_replaced(ctx, id, None);
+            // The cut came from outside the TextEdit; tell its undo history.
+            editor::feed_undo(ctx, id, &tab.text);
         }
     }
 
@@ -618,6 +741,17 @@ impl Shell {
         }
         let chars = tab.text.chars().count();
         editor::select_chars(ctx, id, 0..chars, true);
+    }
+
+    /// Switches the active tab between LF and CRLF; read-only mode leaves the
+    /// document alone.
+    fn toggle_line_ending(&mut self) {
+        if self.readonly {
+            return;
+        }
+        if let Some(tab) = self.active_tab_mut() {
+            tab.toggle_line_ending();
+        }
     }
 
     // ── Documents ─────────────────────────────────────────────────────
@@ -1133,8 +1267,12 @@ impl Shell {
     }
 
     fn set_font_size(&mut self, size: f32) {
-        self.font_size = size.clamp(8.0, 32.0);
-        self.prefs.font_size = self.font_size;
+        let size = clamp_font_size(size);
+        if size == self.font_size && size == self.prefs.font_size {
+            return;
+        }
+        self.font_size = size;
+        self.prefs.font_size = size;
         self.persist();
     }
 
@@ -1172,12 +1310,14 @@ impl Shell {
     }
 
     fn zoom(&mut self, step: f32) {
-        // The bounds the editor has always used.
-        self.font_size = (self.font_size + step).clamp(8.0, 32.0);
+        self.set_font_size(self.font_size + step);
     }
 
+    /// Back to 100%, the editor's default size. Zoom and the font-size
+    /// preference are the same persisted value, so the saved preference
+    /// cannot serve as the baseline here.
     fn reset_zoom(&mut self) {
-        self.font_size = self.prefs.font_size;
+        self.set_font_size(colamd_config::Preferences::default().font_size);
     }
 
     // ── Input ─────────────────────────────────────────────────────────
@@ -1202,13 +1342,14 @@ impl Shell {
             find,
             source,
             replace,
+            print,
             palette,
             indent,
             outdent,
             bold,
             italic,
             link,
-            print,
+            math_block,
             move_up,
             move_down,
         ) = ctx.input_mut(|input| {
@@ -1229,13 +1370,14 @@ impl Shell {
                 input.consume_key(cmd, Key::F),
                 input.consume_key(cmd, Key::Slash),
                 input.consume_key(cmd, Key::H),
+                input.consume_key(cmd | Modifiers::SHIFT | Modifiers::ALT, Key::P),
                 input.consume_key(cmd | Modifiers::SHIFT, Key::P),
                 input.consume_key(cmd, Key::CloseBracket),
                 input.consume_key(cmd, Key::OpenBracket),
                 input.consume_key(cmd, Key::B),
                 input.consume_key(cmd, Key::I),
                 input.consume_key(cmd, Key::K),
-                input.consume_key(cmd | Modifiers::SHIFT | Modifiers::ALT, Key::P),
+                input.consume_key(cmd | Modifiers::SHIFT, Key::M),
                 input.consume_key(Modifiers::ALT, Key::ArrowUp),
                 input.consume_key(Modifiers::ALT, Key::ArrowDown),
             )
@@ -1305,6 +1447,9 @@ impl Shell {
         }
         if link {
             self.apply_command(ctx, TextCommand::Link);
+        }
+        if math_block {
+            self.apply_command(ctx, TextCommand::InsertBlock("$$\n\n$$", 3));
         }
         if move_up {
             self.apply_command(ctx, TextCommand::MoveLines(true));
@@ -2048,7 +2193,7 @@ impl Shell {
         let s = strings(self.lang);
         let active = self.active.is_some();
         for level in 1..=6u8 {
-            let label = format!("{} {level}", s.item_heading);
+            let label = s.heading(level);
             if ui
                 .add_enabled(
                     active,
@@ -2211,9 +2356,8 @@ impl Shell {
         if ui
             .add_enabled(active, menu_item(s.item_line_ending, ""))
             .clicked()
-            && let Some(tab) = self.active_tab_mut()
         {
-            tab.toggle_line_ending();
+            self.toggle_line_ending();
         }
     }
 
@@ -3316,6 +3460,7 @@ impl Shell {
                         (s.menu_paragraph, ""),
                         (s.item_indent, "Ctrl+]"),
                         (s.item_outdent, "Ctrl+["),
+                        (s.item_math_block, "Ctrl+Shift+M"),
                         (s.menu_format, ""),
                         (s.item_bold, "Ctrl+B"),
                         (s.item_italic, "Ctrl+I"),
@@ -3385,7 +3530,15 @@ impl Shell {
                         dark = index == 1;
                     }
                     ui.add_space(tokens.control.space_lg);
-                    stepper_row(ui, tokens, s.font_size, &mut font_size, 8.0..=32.0, 1.0, 0);
+                    stepper_row(
+                        ui,
+                        tokens,
+                        s.font_size,
+                        &mut font_size,
+                        FONT_SIZE_RANGE,
+                        1.0,
+                        0,
+                    );
                     ui.add_space(tokens.control.space_lg);
                     stepper_row(
                         ui,
@@ -3704,7 +3857,7 @@ impl Shell {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 for (index, command) in matches.iter().enumerate() {
                                     let selected = index == self.palette.selected;
-                                    if palette_row(ui, tokens, command.label(self.lang), selected)
+                                    if palette_row(ui, tokens, &command.label(self.lang), selected)
                                         .clicked()
                                     {
                                         run = Some(*command);
@@ -3800,9 +3953,7 @@ impl Shell {
             Command::TableRowDelete => self.apply_command(ctx, TextCommand::TableRowDelete),
             Command::TableColumnDelete => self.apply_command(ctx, TextCommand::TableColumnDelete),
             Command::LineEnding => {
-                if let Some(tab) = self.active_tab_mut() {
-                    tab.toggle_line_ending();
-                }
+                self.toggle_line_ending();
             }
             Command::AlignLeft => {
                 self.apply_command(ctx, TextCommand::AlignColumn(commands::ColumnAlign::Left));
@@ -3813,6 +3964,50 @@ impl Shell {
             Command::AlignRight => {
                 self.apply_command(ctx, TextCommand::AlignColumn(commands::ColumnAlign::Right));
             }
+            Command::Heading(level) => {
+                self.apply_command(ctx, TextCommand::Heading(Some(level)));
+            }
+            Command::Paragraph => self.apply_command(ctx, TextCommand::Heading(None)),
+            Command::HeadingUp => self.apply_command(ctx, TextCommand::ShiftHeading(1)),
+            Command::HeadingDown => self.apply_command(ctx, TextCommand::ShiftHeading(-1)),
+            Command::BulletList => self.apply_command(ctx, TextCommand::LinePrefix("- ")),
+            Command::OrderedList => self.apply_command(ctx, TextCommand::LinePrefix("1. ")),
+            Command::TaskList => self.apply_command(ctx, TextCommand::LinePrefix("- [ ] ")),
+            Command::TaskStatus => self.apply_command(ctx, TextCommand::TaskStatus),
+            Command::BlockQuote => self.apply_command(ctx, TextCommand::LinePrefix("> ")),
+            Command::CodeBlock => self.apply_command(ctx, TextCommand::Wrap("```\n", "\n```")),
+            Command::MathBlock => self.apply_command(ctx, TextCommand::InsertBlock("$$\n\n$$", 3)),
+            Command::Table => self.apply_command(ctx, TextCommand::Table),
+            Command::HorizontalRule => {
+                self.apply_command(ctx, TextCommand::InsertBlock("---", 3));
+            }
+            Command::TableOfContents => {
+                self.apply_command(ctx, TextCommand::InsertBlock("[TOC]", 5));
+            }
+            Command::Indent => self.apply_command(ctx, TextCommand::Indent),
+            Command::Outdent => self.apply_command(ctx, TextCommand::Outdent),
+            Command::Bold => self.apply_command(ctx, TextCommand::Wrap("**", "**")),
+            Command::Italic => self.apply_command(ctx, TextCommand::Wrap("*", "*")),
+            Command::Underline => self.apply_command(ctx, TextCommand::Wrap("<u>", "</u>")),
+            Command::Strikethrough => self.apply_command(ctx, TextCommand::Wrap("~~", "~~")),
+            Command::InlineCode => self.apply_command(ctx, TextCommand::Wrap("`", "`")),
+            Command::InlineMath => self.apply_command(ctx, TextCommand::Wrap("$", "$")),
+            Command::Superscript => {
+                self.apply_command(ctx, TextCommand::Wrap("<sup>", "</sup>"));
+            }
+            Command::Subscript => {
+                self.apply_command(ctx, TextCommand::Wrap("<sub>", "</sub>"));
+            }
+            Command::Link => self.apply_command(ctx, TextCommand::Link),
+            Command::Comment => self.apply_command(ctx, TextCommand::Wrap("<!-- ", " -->")),
+            Command::Cut => self.copy_selection(ctx, true),
+            Command::Copy => self.copy_selection(ctx, false),
+            Command::SelectAll => self.select_all(ctx),
+            Command::MoveLineUp => self.apply_command(ctx, TextCommand::MoveLines(true)),
+            Command::MoveLineDown => self.apply_command(ctx, TextCommand::MoveLines(false)),
+            Command::DeleteLine => self.apply_command(ctx, TextCommand::DeleteLine),
+            Command::JumpTop => self.jump(ctx, true),
+            Command::JumpBottom => self.jump(ctx, false),
         }
     }
 }
@@ -5515,6 +5710,45 @@ impl eframe::App for Shell {
         // Answered or nothing to recover: the folder is stale now.
         if self.recovered.is_empty() {
             let _ = std::fs::remove_dir_all(recovery_root());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_size_is_clamped_to_the_settings_range() {
+        assert_eq!(clamp_font_size(4.0), 8.0);
+        assert_eq!(clamp_font_size(16.0), 16.0);
+        assert_eq!(clamp_font_size(40.0), 32.0);
+    }
+
+    #[test]
+    fn palette_lists_every_command_once_with_a_nonempty_label() {
+        let mut seen = BTreeSet::new();
+        for command in Command::ALL {
+            assert!(
+                seen.insert(format!("{command:?}")),
+                "duplicate palette command: {command:?}"
+            );
+        }
+        for lang in [Lang::En, Lang::Zh] {
+            for command in Command::ALL {
+                assert!(!command.label(lang).trim().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn palette_labels_are_unique_in_both_languages() {
+        for lang in [Lang::En, Lang::Zh] {
+            let mut seen = BTreeSet::new();
+            for command in Command::ALL {
+                let label = command.label(lang).to_lowercase();
+                assert!(seen.insert(label.clone()), "duplicate label: {label}");
+            }
         }
     }
 }
