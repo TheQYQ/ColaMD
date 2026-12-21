@@ -307,7 +307,9 @@ fn text_view(
     let mut reserved = pictures.rows.clone();
     reserved.extend(formulas.rows.iter().cloned());
     layout::image_rows(&mut job, &reserved);
-    let galley = ui.fonts(|fonts| fonts.layout_job(job));
+    // Chrome and the widget must measure the same rows, so every galley gets
+    // the hanging indent: this pre-layout and the layouter below alike.
+    let galley = layout::hang(ui.fonts(|fonts| fonts.layout_job(job)), &spans.spans);
     // In focus mode the chrome off the caret's line fades with the text.
     let focus_line = focus.then(|| {
         let from = galley.pos_from_ccursor(CCursor::new(char_index(&tab.text, reveal.start)));
@@ -348,7 +350,7 @@ fn text_view(
         if focus {
             layout::dim_outside(&mut job, &reveal, tokens);
         }
-        ui.fonts(|fonts| fonts.layout_job(job))
+        layout::hang(ui.fonts(|fonts| fonts.layout_job(job)), spans)
     };
     // A read-only page hands egui an immutable `&str` buffer: the widget stays
     // clickable (so text can be selected and copied) but every edit is a no-op.
@@ -685,7 +687,7 @@ fn segment_editor(
     // Build outside the font lock: `align_markers` measures through
     // `ui.fonts`, and re-entering the lock from inside it deadlocks.
     let job = build(ui, &local, width);
-    let galley = ui.fonts(|fonts| fonts.layout_job(job));
+    let galley = layout::hang(ui.fonts(|fonts| fonts.layout_job(job)), &local_spans);
     let focus_line = focus.then(|| {
         let from = galley.pos_from_ccursor(CCursor::new(char_index(original, reveal.start)));
         let to = galley.pos_from_ccursor(CCursor::new(char_index(original, reveal.end)));
@@ -701,7 +703,7 @@ fn segment_editor(
     decorations::language_labels(ui, origin, &galley, &local_spans, width, tokens);
     let mut layouter = |ui: &Ui, text: &str, width: f32| {
         let job = build(ui, text, width);
-        ui.fonts(|fonts| fonts.layout_job(job))
+        layout::hang(ui.fonts(|fonts| fonts.layout_job(job)), &local_spans)
     };
     // Same read-only buffer as the plain page: selectable but uneditable.
     let mut readonly_text = local.as_str();
