@@ -85,8 +85,8 @@
 >   非扩展章节期望 CommonMark 行为）、#652（语料只在扩展章节期望 tagfilter）。
 > 四道门禁全绿（fmt / clippy / test / build），测试 296 项。
 
-> **2026-12-21 更新：编辑体验补完。** 分支 `feat/editing-polish`，基于本地 `develop`；完成后合入本地
-> `develop`，未合并 `main`、未推送（按既定规格需另行确认）。
+> **2026-12-21 更新：编辑体验补完。** 分支 `feat/editing-polish`，基于 `develop`；经用户确认后，
+> 已合入 `develop`、合并进 `main`，并推送到 `origin`。
 > - 编辑：Enter 续写列表、任务列表与引用（嵌套标记、围栏代码、任务框重置、有序编号上限；
 >   表格与代码块内不会误触），普通段落与源码模式仍把 Enter 留给 TextEdit。表格单元格里的链接也支持
 >   Ctrl+Click。格式菜单与命令面板新增「图片…」，用 rfd 选择图片并插入相对路径的 Markdown 图片语法。
