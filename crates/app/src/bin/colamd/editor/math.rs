@@ -70,6 +70,8 @@ pub fn layout(ui: &Ui, tex: &str, size: f32, color: Color32) -> Option<MathLayou
 
 /// Paints `layout` with its top-left corner at `origin`.
 pub fn paint(painter: &Painter, origin: Pos2, layout: &MathLayout, color: Color32) {
+    // Items are baseline-relative; the box's origin is its top-left corner.
+    let origin = origin + vec2(0.0, layout.baseline);
     for item in &layout.items {
         match item {
             MathItem::Text { pos, galley } => {

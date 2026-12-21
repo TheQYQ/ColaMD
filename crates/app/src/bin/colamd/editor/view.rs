@@ -1135,7 +1135,12 @@ fn formulas(
         if tex.contains('\n') {
             continue;
         }
-        let Some(layout) = math::layout(ui, tex, font_size, color) else {
+        // A formula in a heading grows with it, like the text around it.
+        let size = match span.style.heading {
+            Some(level) => layout::heading_size(tokens, font_size, level),
+            None => font_size,
+        };
+        let Some(layout) = math::layout(ui, tex, size, color) else {
             continue;
         };
         // Display math alone on its line is centered like an image; otherwise
@@ -1196,20 +1201,6 @@ fn draw_formulas(
 ) {
     let painter = ui.painter();
     let color = style::color(tokens.colors.text);
-    // The formula's baseline must land on the row's text baseline. Row glyphs
-    // are bottom-aligned, so the text baseline sits one descent above the
-    // row's bottom.
-    let descent = {
-        let font = FontId::new(font_size, FontFamily::Proportional);
-        let probe = ui.fonts(|fonts| fonts.layout_no_wrap("x".to_owned(), font, Color32::WHITE));
-        let height = probe.size().y;
-        let ascent = probe
-            .rows
-            .first()
-            .and_then(|row| row.glyphs.first())
-            .map_or(height, |glyph| glyph.font_ascent);
-        (height - ascent).max(0.0)
-    };
     for formula in formulas {
         let Some(before) = galley.text().get(..formula.source.start) else {
             continue;
@@ -1221,13 +1212,32 @@ fn draw_formulas(
                 at.top() + galley_pos.y + tokens.control.space_md,
             )
         } else {
-            egui::pos2(
-                at.left() + galley_pos.x,
-                at.bottom() + galley_pos.y - descent - formula.layout.baseline,
-            )
+            let y = row_baseline(galley, at, font_size).map_or_else(
+                // No text on the row: center the formula in it.
+                || at.top() + (at.height() - formula.layout.size.y) / 2.0,
+                |baseline| baseline - formula.layout.baseline,
+            );
+            egui::pos2(at.left() + galley_pos.x, y + galley_pos.y)
         };
         math::paint(painter, origin, &formula.layout, color);
     }
+}
+
+/// The text baseline of the row holding the cursor rect `at`, in galley space.
+///
+/// Every glyph records its baseline in `pos.y`, but the 1pt glyphs that hide
+/// markers and image sources are pushed around by the row's height; the
+/// tallest glyph belongs to the real text.
+fn row_baseline(galley: &Galley, at: Rect, font_size: f32) -> Option<f32> {
+    let row = galley
+        .rows
+        .iter()
+        .find(|row| (row.rect.top() - at.top()).abs() < 0.5)?;
+    row.glyphs
+        .iter()
+        .filter(|glyph| glyph.font_impl_ascent > font_size * 0.5)
+        .max_by(|a, b| a.font_impl_ascent.total_cmp(&b.font_impl_ascent))
+        .map(|glyph| glyph.pos.y)
 }
 
 #[cfg(test)]

@@ -1192,4 +1192,46 @@ mod tests {
         assert!(at(22).table_cell && !at(22).table_header);
         assert!(at(24).marker);
     }
+
+    #[test]
+    fn math_marks_the_delimiters_and_styles_the_tex() {
+        assert_spans(
+            "$x^2$",
+            &[
+                styled(0..1, |style| {
+                    style.math = true;
+                    style.marker = true;
+                }),
+                styled(1..4, |style| style.math = true),
+                styled(4..5, |style| {
+                    style.math = true;
+                    style.marker = true;
+                }),
+            ],
+        );
+        assert_spans(
+            "$$E=mc^2$$",
+            &[
+                styled(0..2, |style| {
+                    style.math = true;
+                    style.math_display = true;
+                    style.marker = true;
+                }),
+                styled(2..8, |style| {
+                    style.math = true;
+                    style.math_display = true;
+                }),
+                styled(8..10, |style| {
+                    style.math = true;
+                    style.math_display = true;
+                    style.marker = true;
+                }),
+            ],
+        );
+    }
+
+    #[test]
+    fn dollars_in_prose_are_not_math() {
+        assert_spans("costs $5 and $10", &[]);
+    }
 }

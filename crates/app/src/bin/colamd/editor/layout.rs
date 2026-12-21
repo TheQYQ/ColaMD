@@ -649,17 +649,9 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
     // Spans are laid out at `font_size`, not at the token default, so every
     // size derived from the type scale is scaled by the same factor.
     let scale = font_size / t.body;
-    let heading_size = markdown.heading.map(|level| {
-        let size = match level {
-            1 => t.h1,
-            2 => t.h2,
-            3 => t.h3,
-            4 => t.h4,
-            5 => t.h5,
-            _ => t.h6,
-        };
-        size * scale
-    });
+    let heading = markdown
+        .heading
+        .map(|level| heading_size(tokens, font_size, level));
     let code_size = t.code * scale;
 
     let mut format = TextFormat {
@@ -672,7 +664,7 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
     // Precedence: code wins the family, background and line height over a
     // heading or strong; a heading still decides inline code's size.
     // Color: a link beats a block quote, which beats body text.
-    if let Some(size) = heading_size {
+    if let Some(size) = heading {
         format.font_id = FontId::new(size, FontFamily::Name(BOLD.into()));
         format.line_height = Some(size * t.line_height_heading);
     }
@@ -684,7 +676,7 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
         format.italics = true;
     }
     if markdown.inline_code {
-        let size = heading_size.unwrap_or(code_size);
+        let size = heading.unwrap_or(code_size);
         format.font_id = FontId::new(size, FontFamily::Monospace);
         // In a table cell the background belongs to the decorations: it has
         // to stay inside the column, and the text layout cannot clip it.
@@ -747,6 +739,21 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
         format.strikethrough = Stroke::new(1.0_f32, format.color);
     }
     format
+}
+
+/// The size of a heading of `level`, scaled from the body size like every
+/// other derived size.
+pub fn heading_size(tokens: &Tokens, font_size: f32, level: u8) -> f32 {
+    let t = &tokens.typography;
+    let size = match level {
+        1 => t.h1,
+        2 => t.h2,
+        3 => t.h3,
+        4 => t.h4,
+        5 => t.h5,
+        _ => t.h6,
+    };
+    size * font_size / t.body
 }
 
 /// The colour of a code token: the accent marks keywords and numbers, the
