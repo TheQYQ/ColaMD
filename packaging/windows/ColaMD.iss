@@ -41,10 +41,24 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "markdownassociation"; Description: "Open Markdown files with ColaMD (.md, .markdown)"; GroupDescription: "File associations:"; Flags: unchecked
 
 [Files]
 Source: "{#RepoRoot}\target\release\colamd.exe"; DestDir: "{app}"; DestName: "ColaMD.exe"; Flags: ignoreversion
+Source: "{#RepoRoot}\assets\icons\document.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\ColaMD.Markdown"; ValueType: string; ValueName: ""; ValueData: "Markdown document"; Flags: uninsdeletekey; Tasks: markdownassociation
+Root: HKCU; Subkey: "Software\Classes\ColaMD.Markdown\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\document.ico,0"; Tasks: markdownassociation
+Root: HKCU; Subkey: "Software\Classes\ColaMD.Markdown\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ColaMD.exe"" ""%1"""; Tasks: markdownassociation
+Root: HKCU; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: string; ValueName: "ColaMD.Markdown"; ValueData: ""; Flags: uninsdeletevalue; Tasks: markdownassociation
+Root: HKCU; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: string; ValueName: "ColaMD.Markdown"; ValueData: ""; Flags: uninsdeletevalue; Tasks: markdownassociation
+; The icon of a .md file comes from its default handler, so the association
+; task also makes ColaMD that handler. Windows keeps a per-user "UserChoice"
+; that wins over this key; the user can still switch in Settings > Apps.
+Root: HKCU; Subkey: "Software\Classes\.md"; ValueType: string; ValueName: ""; ValueData: "ColaMD.Markdown"; Flags: uninsdeletevalue; Tasks: markdownassociation
+Root: HKCU; Subkey: "Software\Classes\.markdown"; ValueType: string; ValueName: ""; ValueData: "ColaMD.Markdown"; Flags: uninsdeletevalue; Tasks: markdownassociation
 
 [Icons]
 Name: "{group}\ColaMD"; Filename: "{app}\ColaMD.exe"

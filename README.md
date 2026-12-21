@@ -1,7 +1,7 @@
 # ColaMD
 
 [![CI](https://github.com/TheQYQ/ColaMD/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/TheQYQ/ColaMD/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 ColaMD is a Typora-style, what-you-see-is-what-you-get Markdown editor for the
 desktop, written entirely in Rust. No Chromium, no Electron, and no GPL
@@ -94,5 +94,9 @@ Dependencies flow one way: `app` → everything; `markdown` → `document`;
 
 ## License
 
-MIT - see [LICENSE](LICENSE). The bundled fonts are licensed under the SIL Open
-Font License; see `assets/fonts/`.
+ColaMD's own code and original project assets are licensed under MITNC-1.0
+(`LicenseRef-MITNC-1.0`) - see [LICENSE](LICENSE). This is not an OSI open-source
+license because it excludes the parties defined in Section 2. Earlier releases
+remain available under the MIT terms already granted for those releases.
+Third-party dependencies remain under their original licenses, and the bundled
+fonts are licensed under the SIL Open Font License; see `assets/fonts/`.

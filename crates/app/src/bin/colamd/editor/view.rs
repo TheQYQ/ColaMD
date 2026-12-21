@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use colamd_theme::Tokens;
+use eframe::egui::TextBuffer;
 use eframe::egui::style::ScrollStyle;
 use eframe::egui::text::{CCursor, LayoutJob};
 use eframe::egui::text_selection::CCursorRange;
@@ -19,7 +20,9 @@ use eframe::egui::{
 };
 
 use super::images::Images;
-use super::{decorations, layout, markdown, syntax};
+use super::table_grid::{self, GridState};
+use super::{decorations, layout, markdown, math, syntax};
+use crate::commands::table_model;
 use crate::style;
 use crate::tabs::Tab;
 
@@ -56,6 +59,8 @@ pub struct Page {
     pub focus: bool,
     /// Keep the caret's line in the middle of the view.
     pub typewriter: bool,
+    /// Show the text but refuse edits; selection and copying still work.
+    pub readonly: bool,
 }
 
 /// Draws the document on the page column: at most `content_max_width` wide,
@@ -156,6 +161,111 @@ fn scroll_gutter(scroll: &ScrollStyle) -> f32 {
     }
 }
 
+fn parse_spans(text: &str, source_mode: bool) -> Vec<markdown::Span> {
+    if source_mode {
+        Vec::new()
+    } else {
+        syntax::highlight(text, markdown::spans(text))
+    }
+}
+
+#[derive(Clone)]
+struct CachedSpans {
+    revision: u64,
+    source_mode: bool,
+    text: Arc<str>,
+    spans: Arc<Vec<markdown::Span>>,
+}
+
+/// Parsing depends only on the buffer, not on caret, width or theme. Keeping
+/// it in egui memory avoids a full scan for every frame and layouter call.
+fn document_spans(
+    ctx: &egui::Context,
+    id: egui::Id,
+    tab: &Tab,
+    source_mode: bool,
+) -> Arc<CachedSpans> {
+    let cache_id = id.with("markdown-spans");
+    let cached = ctx.data(|data| data.get_temp::<Arc<CachedSpans>>(cache_id));
+    if let Some(cached) = cached
+        && cached.revision == tab.revision
+        && cached.source_mode == source_mode
+    {
+        return cached;
+    }
+    let parsed = Arc::new(CachedSpans {
+        revision: tab.revision,
+        source_mode,
+        text: Arc::from(tab.text.as_str()),
+        spans: Arc::new(parse_spans(&tab.text, source_mode)),
+    });
+    ctx.data_mut(|data| data.insert_temp(cache_id, parsed.clone()));
+    parsed
+}
+
+/// The openable link for a click at `char_index` in a widget's buffer.
+///
+/// `at` resolves one character boundary to the link covering it. A press on
+/// the right half of a label's last glyph makes egui report the boundary just
+/// past the label, where no link starts, so the character before it is tried
+/// too. Relative targets and schemes [`markdown::openable`] rejects are not
+/// followed, and do not fall back to a neighbouring link.
+fn link_to_open(
+    char_index: usize,
+    at: impl Fn(usize) -> Option<markdown::Link>,
+) -> Option<markdown::Link> {
+    at(char_index)
+        .or_else(|| char_index.checked_sub(1).and_then(at))
+        .filter(|link| markdown::openable(&link.target))
+}
+
+/// The link under `pointer`, if it lands on the drawn text of a `TextEdit`
+/// and inside an openable link label.
+fn link_under_pointer(
+    pointer: Pos2,
+    galley: &Galley,
+    galley_pos: Pos2,
+    at: impl Fn(usize) -> Option<markdown::Link>,
+) -> Option<markdown::Link> {
+    if !galley
+        .rect
+        .translate(galley_pos.to_vec2())
+        .contains(pointer)
+    {
+        return None;
+    }
+    let index = galley.cursor_from_pos(pointer - galley_pos).ccursor.index;
+    link_to_open(index, at)
+}
+
+/// Opens the link under a Ctrl/Cmd+click on a `TextEdit` output, on read-only
+/// pages too. Plain clicks are left to the widget's caret and selection.
+fn open_clicked_link(
+    ui: &Ui,
+    response: &egui::Response,
+    galley: &Galley,
+    galley_pos: Pos2,
+    at: impl Fn(usize) -> Option<markdown::Link>,
+) {
+    if response.clicked()
+        && ui.input(|input| input.modifiers.command)
+        && let Some(pointer) = ui.ctx().pointer_interact_pos()
+        && let Some(link) = link_under_pointer(pointer, galley, galley_pos, at)
+    {
+        ui.ctx().open_url(egui::OpenUrl::same_tab(link.target));
+    }
+}
+
+/// The link covering a character boundary of one displayed segment.
+///
+/// `global` is the segment's byte range in the whole `text`. Its widget uses
+/// character indices, so the boundary is converted to a byte offset within
+/// the segment and then shifted into the document.
+fn segment_link(text: &str, global: &Range<usize>, char_index: usize) -> Option<markdown::Link> {
+    let segment = text.get(global.clone())?;
+    markdown::link_at(text, global.start + byte_at(segment, char_index))
+}
+
 fn text_view(
     ui: &mut Ui,
     tab: &mut Tab,
@@ -199,31 +309,70 @@ fn text_view(
     // the TextEdit draws. The TextEdit lays the same text out again (egui
     // caches the job), and its galley starts exactly at the current cursor.
     let width = ui.available_width();
+    let mut grid = table_grid::load_state(ui.ctx(), id);
+    if grid.segmented
+        && let Some((changed, _)) = table_grid::consume_tab(ui.ctx(), id, &mut tab.text)
+        && changed
+    {
+        tab.edited();
+    }
+    let tables = table_model::tables(&tab.text);
+    if !page.source && !tables.is_empty() {
+        if !grid.segmented {
+            table_grid::invalidate(ui.ctx(), id, None);
+            grid = table_grid::load_state(ui.ctx(), id);
+        }
+        grid.segmented = true;
+        table_grid::store_state(ui.ctx(), id, grid.clone());
+        segmented_view(
+            ui, tab, tokens, font_size, page, images, width, tables, grid,
+        );
+        return;
+    }
+    if grid.segmented {
+        table_grid::invalidate(ui.ctx(), id, None);
+    }
+    grid.segmented = false;
+    table_grid::store_state(ui.ctx(), id, grid);
     let origin = ui.cursor().min;
     // Source mode is the plain text: no spans, so nothing is hidden and no
     // image stands in for its source.
     let source = page.source;
-    let spans = if source {
-        Vec::new()
-    } else {
-        syntax::highlight(&tab.text, markdown::spans(&tab.text))
-    };
+    let spans = document_spans(ui.ctx(), id, tab, source);
     let pictures = if source {
         Pictures::default()
     } else {
-        pictures(ui.ctx(), tab, &spans, width, tokens, images, &reveal)
+        pictures(
+            ui.ctx(),
+            &tab.text,
+            tab.path.as_deref(),
+            &spans.spans,
+            width,
+            tokens,
+            images,
+            &reveal,
+        )
+    };
+    let formulas = if source {
+        Formulas::default()
+    } else {
+        formulas(ui, &tab.text, &spans.spans, tokens, font_size, &reveal)
     };
     let focus = page.focus;
     let mut job: LayoutJob =
-        layout::job_revealing(&tab.text, &spans, tokens, font_size, width, &reveal);
-    let tables = layout::align_tables(&mut job, &spans, tokens, &|piece, format| {
+        layout::job_revealing(&tab.text, &spans.spans, tokens, font_size, width, &reveal);
+    let tables = layout::align_tables(&mut job, &spans.spans, tokens, &|piece, format| {
         measure(ui, piece, format)
     });
-    layout::align_markers(&mut job, &spans, &|piece, format| {
+    layout::align_markers(&mut job, &spans.spans, &|piece, format| {
         measure(ui, piece, format)
     });
-    layout::image_rows(&mut job, &pictures.rows);
-    let galley = ui.fonts(|fonts| fonts.layout_job(job));
+    let mut reserved = pictures.rows.clone();
+    reserved.extend(formulas.rows.iter().cloned());
+    layout::image_rows(&mut job, &reserved);
+    // Chrome and the widget must measure the same rows, so every galley gets
+    // the hanging indent: this pre-layout and the layouter below alike.
+    let galley = layout::hang(ui.fonts(|fonts| fonts.layout_job(job)), &spans.spans);
     // In focus mode the chrome off the caret's line fades with the text.
     let focus_line = focus.then(|| {
         let from = galley.pos_from_ccursor(CCursor::new(char_index(&tab.text, reveal.start)));
@@ -233,37 +382,52 @@ fn text_view(
     decorations::paint(
         ui,
         origin,
-        &decorations::bands(&galley, &spans, width, tokens, &tables),
+        &decorations::bands(&galley, &spans.spans, width, tokens, &tables),
         tokens,
         focus_line,
     );
     if let Some(found) = &page.found {
         paint_matches(ui, origin, &galley, found, tokens);
     }
-    decorations::language_labels(ui, origin, &galley, &spans, width, tokens);
+    decorations::language_labels(ui, origin, &galley, &spans.spans, width, tokens);
 
-    let rows = pictures.rows.clone();
+    let rows = reserved;
+    let layouter_spans = spans.clone();
     let mut layouter = move |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
-        let spans = if source {
-            Vec::new()
+        let fallback;
+        let edited = text != &*layouter_spans.text;
+        let spans = if edited {
+            // TextEdit applies input before reporting `changed`; only that
+            // one input frame needs parsing against the new buffer.
+            fallback = parse_spans(text, source);
+            fallback.as_slice()
         } else {
-            syntax::highlight(text, markdown::spans(text))
+            layouter_spans.spans.as_slice()
         };
         let mut job: LayoutJob =
-            layout::job_revealing(text, &spans, tokens, font_size, width, &reveal);
-        layout::align_tables(&mut job, &spans, tokens, &|piece, format| {
+            layout::job_revealing(text, spans, tokens, font_size, width, &reveal);
+        layout::align_tables(&mut job, spans, tokens, &|piece, format| {
             measure(ui, piece, format)
         });
-        layout::align_markers(&mut job, &spans, &|piece, format| {
-            measure(ui, piece, format)
-        });
-        layout::image_rows(&mut job, &rows);
+        layout::align_markers(&mut job, spans, &|piece, format| measure(ui, piece, format));
+        // Reserved image rows refer to byte offsets of the text they were
+        // measured from, so they cannot be placed over a just-edited buffer.
+        if !edited {
+            layout::image_rows(&mut job, &rows);
+        }
         if focus {
             layout::dim_outside(&mut job, &reveal, tokens);
         }
-        ui.fonts(|fonts| fonts.layout_job(job))
+        layout::hang(ui.fonts(|fonts| fonts.layout_job(job)), spans)
     };
-    let text = &mut tab.text;
+    // A read-only page hands egui an immutable `&str` buffer: the widget stays
+    // clickable (so text can be selected and copied) but every edit is a no-op.
+    let mut readonly_text = tab.text.as_str();
+    let text: &mut dyn TextBuffer = if page.readonly {
+        &mut readonly_text
+    } else {
+        &mut tab.text
+    };
     let view = TextEdit::multiline(text)
         .id(id)
         .font(FontId::new(font_size, FontFamily::Proportional))
@@ -274,6 +438,11 @@ fn text_view(
         .lock_focus(true)
         .layouter(&mut layouter)
         .show(ui);
+    // Ctrl/Cmd+click opens the link under the pointer, including on read-only
+    // pages. Clicks without the command modifier keep placing the caret.
+    open_clicked_link(ui, &view.response, &view.galley, view.galley_pos, |index| {
+        markdown::link_at_char(&tab.text, index)
+    });
     // Typewriter mode: the caret's line stays in the middle of the view. Only
     // when the caret moved, so the view can still be scrolled by hand.
     let seen = egui::Id::new(("typewriter", id));
@@ -304,6 +473,15 @@ fn text_view(
         tokens,
         images,
     );
+    draw_formulas(
+        ui,
+        &view.galley,
+        view.galley_pos,
+        &formulas.drawn,
+        width,
+        tokens,
+        font_size,
+    );
     // A task item's box is chrome, not text: a click on it flips the source
     // instead of only placing the caret.
     if view.response.clicked()
@@ -316,9 +494,11 @@ fn text_view(
                 .ccursor
                 .index,
         );
-        if let Some(span) = spans
-            .iter()
-            .find(|span| span.style.task.is_some() && span.range.contains(&at))
+        if !page.readonly
+            && let Some(span) = spans
+                .spans
+                .iter()
+                .find(|span| span.style.task.is_some() && span.range.contains(&at))
             && let Some(checked) = tab
                 .text
                 .get(span.range.end - 3..span.range.end)
@@ -339,9 +519,460 @@ fn text_view(
             .translate(view.galley_pos.to_vec2());
         ui.scroll_to_rect(rect, Some(Align::Center));
     }
-    if view.response.changed() {
+    if !page.readonly && view.response.changed() {
+        tab.edited();
+        // Publish the new revision for the task-box click later in this frame.
+        document_spans(ui.ctx(), id, tab, source);
+    }
+}
+
+/// Non-table byte ranges in source order, including their original newlines.
+pub(crate) fn segments(text: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for table in table_model::tables(text) {
+        if at < table.range.start {
+            out.push(at..table.range.start);
+        }
+        at = table.range.end;
+    }
+    if at < text.len() {
+        out.push(at..text.len());
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn segmented_view(
+    ui: &mut Ui,
+    tab: &mut Tab,
+    tokens: &Tokens,
+    font_size: f32,
+    page: &Page,
+    images: &mut Images,
+    width: f32,
+    tables: Vec<table_model::TableBlock>,
+    mut grid: GridState,
+) {
+    let id = edit_id(tab.id);
+    let targets = page.jump.as_ref().map(|jump| match jump {
+        Jump::Line(line) => {
+            let start = line_start(&tab.text, *line);
+            start..start
+        }
+        Jump::Range(range) => byte_at(&tab.text, range.start)..byte_at(&tab.text, range.end),
+    });
+    let pending = targets.map(|range| {
+        let start = char_index(&tab.text, range.start);
+        let end = char_index(&tab.text, range.end);
+        table_grid::PendingSelection {
+            range: start..end,
+            focus: true,
+        }
+    });
+    if let Some(pending) = &pending {
+        grid.pending = Some(pending.clone());
+    }
+
+    let spans = document_spans(ui.ctx(), id, tab, false);
+    let ranges = segments(&tab.text);
+    let mut segment_index = 0usize;
+    let mut table_index = 0usize;
+    let mut at = 0usize;
+    let revision = tab.revision;
+    let mut replacements: Vec<(Range<usize>, String)> = Vec::new();
+    let document_spans = spans;
+
+    while at < tab.text.len() || (ranges.is_empty() && tables.is_empty()) {
+        if let Some(range) = ranges.get(segment_index).cloned()
+            && range.start == at
+        {
+            let outcome = segment_editor(
+                ui,
+                tab,
+                id,
+                &range,
+                segment_index,
+                &document_spans.spans,
+                images,
+                tokens,
+                font_size,
+                width,
+                page,
+                &mut grid,
+                &mut replacements,
+            );
+            let _ = outcome;
+            at = range.end;
+            segment_index += 1;
+        }
+        if let Some(table) = tables.get(table_index)
+            && table.range.start == at
+        {
+            let pending = grid.pending.clone();
+            let output = table_grid::show_table(
+                ui,
+                id,
+                &tab.text,
+                table_index,
+                table,
+                tokens,
+                font_size,
+                width,
+                &mut grid,
+                pending.as_ref(),
+                page.readonly,
+            );
+            for edit in output.edits {
+                replacements.push((edit.range, edit.encoded));
+            }
+            if output.handled {
+                grid.pending = None;
+                if let Some(rect) = output.scroll {
+                    ui.scroll_to_rect(rect, Some(Align::Center));
+                }
+            }
+            at = table.range.end;
+            table_index += 1;
+        }
+        let next_segment = ranges.get(segment_index).map(|range| range.start);
+        let next_table = tables.get(table_index).map(|table| table.range.start);
+        let next = [next_segment, next_table].into_iter().flatten().min();
+        match next {
+            Some(next) if next > at => {
+                ui.allocate_space(Vec2::new(width, 8.0));
+                at = next;
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
+
+    let edited = !replacements.is_empty();
+    replacements.sort_by(|a, b| b.0.start.cmp(&a.0.start).then(b.0.end.cmp(&a.0.end)));
+    for (range, text) in replacements {
+        if tab.text.get(range.clone()).is_some() {
+            tab.text.replace_range(range, &text);
+        }
+    }
+    if tab.revision == revision && edited {
         tab.edited();
     }
+    grid.pending = None;
+    table_grid::store_state(ui.ctx(), id, grid);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn segment_editor(
+    ui: &mut Ui,
+    tab: &Tab,
+    id: egui::Id,
+    global: &Range<usize>,
+    index: usize,
+    all_spans: &[markdown::Span],
+    images: &mut Images,
+    tokens: &Tokens,
+    font_size: f32,
+    width: f32,
+    page: &Page,
+    grid: &mut GridState,
+    replacements: &mut Vec<(Range<usize>, String)>,
+) -> bool {
+    let original = &tab.text[global.clone()];
+    let global_start = char_index(&tab.text, global.start);
+    let widget_id = table_grid::segment_id(id, grid.epoch, index);
+    let mut local = original.to_owned();
+    let mut state = TextEditState::load(ui.ctx(), widget_id).unwrap_or_default();
+    let target = grid.pending.as_ref().and_then(|pending| {
+        let start = pending.range.start.checked_sub(global_start)?;
+        let end = pending.range.end.checked_sub(global_start)?;
+        let local_chars = original.chars().count();
+        (start <= local_chars && end <= local_chars && pending.range.start >= global_start)
+            .then_some(start..end)
+    });
+    let mut jumped = false;
+    if let Some(range) = target.clone() {
+        let range = if range.is_empty() {
+            CCursorRange::one(CCursor::new(range.start))
+        } else {
+            CCursorRange::two(CCursor::new(range.start), CCursor::new(range.end))
+        };
+        state.cursor.set_char_range(Some(range));
+        state.clone().store(ui.ctx(), widget_id);
+        if grid.pending.as_ref().is_some_and(|pending| pending.focus) {
+            ui.memory_mut(|memory| memory.request_focus(widget_id));
+        }
+        grid.active_segment = Some(index);
+        grid.active_cell = None;
+        grid.selection =
+            Some((global_start + range.primary.index)..(global_start + range.primary.index));
+        jumped = true;
+    } else if state.cursor.char_range().is_none() {
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(0))));
+        state.clone().store(ui.ctx(), widget_id);
+    }
+
+    let local_spans: Vec<_> = all_spans
+        .iter()
+        .filter(|span| span.range.start < global.end && global.start < span.range.end)
+        .filter_map(|span| {
+            Some(markdown::Span {
+                range: span.range.start.saturating_sub(global.start)
+                    ..span.range.end.min(global.end).checked_sub(global.start)?,
+                style: span.style,
+            })
+        })
+        .collect();
+    let reveal = state
+        .cursor
+        .char_range()
+        .map_or(0..0, |range| line_at(original, range.primary.index));
+    let pictures = pictures(
+        ui.ctx(),
+        original,
+        tab.path.as_deref(),
+        &local_spans,
+        width,
+        tokens,
+        images,
+        &reveal,
+    );
+    let formulas = formulas(ui, original, &local_spans, tokens, font_size, &reveal);
+    let focus = page.focus;
+    let mut picture_rows = pictures.rows.clone();
+    picture_rows.extend(formulas.rows.iter().cloned());
+    let build = |ui: &Ui,
+                 text: &str,
+                 width: f32,
+                 spans: &[markdown::Span],
+                 reserve_rows: bool|
+     -> LayoutJob {
+        let mut job = layout::job_revealing(text, spans, tokens, font_size, width, &reveal);
+        if reserve_rows {
+            layout::image_rows(&mut job, &picture_rows);
+        }
+        layout::align_markers(&mut job, spans, &|piece, format| measure(ui, piece, format));
+        if focus {
+            layout::dim_outside(&mut job, &reveal, tokens);
+        }
+        job
+    };
+    // Block chrome is painted behind the text, so lay the segment out before
+    // the TextEdit draws; egui's job cache serves the TextEdit the same galley.
+    let origin = ui.cursor().min;
+    // Build outside the font lock: `align_markers` measures through
+    // `ui.fonts`, and re-entering the lock from inside it deadlocks.
+    let job = build(ui, &local, width, &local_spans, true);
+    let galley = layout::hang(ui.fonts(|fonts| fonts.layout_job(job)), &local_spans);
+    let focus_line = focus.then(|| {
+        let from = galley.pos_from_ccursor(CCursor::new(char_index(original, reveal.start)));
+        let to = galley.pos_from_ccursor(CCursor::new(char_index(original, reveal.end)));
+        from.union(to)
+    });
+    decorations::paint(
+        ui,
+        origin,
+        &decorations::bands(&galley, &local_spans, width, tokens, &[]),
+        tokens,
+        focus_line,
+    );
+    decorations::language_labels(ui, origin, &galley, &local_spans, width, tokens);
+    let mut layouter = |ui: &Ui, text: &str, width: f32| {
+        let fallback;
+        // A keystroke is applied to the segment inside TextEdit before it is
+        // written back to the document. Spans and reserved rows measured from
+        // the old slice no longer cover that buffer, so lay out this one frame
+        // from the edited text alone; the next frame reparses the document.
+        let (spans, reserve_rows) = if text == original {
+            (local_spans.as_slice(), true)
+        } else {
+            fallback = parse_spans(text, false);
+            (fallback.as_slice(), false)
+        };
+        let job = build(ui, text, width, spans, reserve_rows);
+        layout::hang(ui.fonts(|fonts| fonts.layout_job(job)), spans)
+    };
+    // Same read-only buffer as the plain page: selectable but uneditable.
+    let mut readonly_text = local.as_str();
+    let text: &mut dyn TextBuffer = if page.readonly {
+        &mut readonly_text
+    } else {
+        &mut local
+    };
+    let output = TextEdit::multiline(text)
+        .id(widget_id)
+        .font(FontId::new(font_size, FontFamily::Proportional))
+        .desired_width(f32::INFINITY)
+        .desired_rows(1)
+        .frame(false)
+        .margin(Margin::ZERO)
+        .lock_focus(true)
+        .layouter(&mut layouter)
+        .show(ui);
+    // A segment widget counts characters in its own text: map the clicked
+    // character back into the document before resolving the link there.
+    open_clicked_link(
+        ui,
+        &output.response,
+        &output.galley,
+        output.galley_pos,
+        |index| segment_link(&tab.text, global, index),
+    );
+
+    draw_pictures(
+        ui,
+        &output.galley,
+        output.galley_pos,
+        &pictures.drawn,
+        width,
+        tokens,
+        images,
+    );
+    draw_formulas(
+        ui,
+        &output.galley,
+        output.galley_pos,
+        &formulas.drawn,
+        width,
+        tokens,
+        font_size,
+    );
+    let edited = !page.readonly && output.response.changed();
+    if edited {
+        replacements.push((global.clone(), local.clone()));
+    }
+    if output.response.has_focus() {
+        grid.active_segment = Some(index);
+        grid.active_cell = None;
+        let end_char = global_start + local.chars().count();
+        grid.active_range = Some(global_start..end_char);
+        grid.history = Some(table_grid::HistoryAnchor {
+            widget: widget_id,
+            range: global_start..end_char,
+            text: local.clone(),
+        });
+        if let Some(range) = output
+            .cursor_range
+            .map(|cursor| cursor.as_sorted_char_range())
+        {
+            grid.selection = Some(global_start + range.start..global_start + range.end);
+        }
+    }
+    if let Some(found) = &page.found {
+        let matches = found
+            .matches
+            .iter()
+            .filter(|range| global.start <= range.start && range.end <= global.end)
+            .map(|range| {
+                let start = byte_at(original, char_index(&tab.text, range.start) - global_start);
+                let end = byte_at(original, char_index(&tab.text, range.end) - global_start);
+                start..end
+            })
+            .collect();
+        let local_found = Found {
+            matches,
+            current: None,
+        };
+        paint_matches(ui, output.galley_pos, &output.galley, &local_found, tokens);
+    }
+    if target.is_some() {
+        let caret = target.as_ref().map_or(0, |range| range.start);
+        let rect = output
+            .galley
+            .pos_from_ccursor(CCursor::new(caret))
+            .translate(output.galley_pos.to_vec2());
+        ui.scroll_to_rect(rect, Some(Align::Center));
+    }
+    jumped
+}
+
+/// Document char range of the focused widget in segmented mode.
+pub fn active_range(ctx: &egui::Context, id: egui::Id) -> Option<Range<usize>> {
+    table_grid::load_state(ctx, id).active_range
+}
+
+/// Current selection in whole-document character offsets.
+pub fn selection(ctx: &egui::Context, id: egui::Id) -> Range<usize> {
+    let state = table_grid::load_state(ctx, id);
+    if state.segmented {
+        return state.selection.unwrap_or(0..0);
+    }
+    char_selection(ctx, id)
+}
+
+/// Requests a whole-document character selection in the grid or a segment.
+pub fn select_chars(ctx: &egui::Context, id: egui::Id, range: Range<usize>, focus: bool) {
+    if table_grid::load_state(ctx, id).segmented {
+        table_grid::request_selection(ctx, id, range, focus);
+    } else {
+        store_char_selection(ctx, id, range);
+    }
+}
+
+/// Focuses the active cell/segment rather than the hidden whole-text widget.
+pub fn focus(ctx: &egui::Context, id: egui::Id) {
+    if table_grid::load_state(ctx, id).segmented {
+        table_grid::focus_editor(ctx, id);
+    } else {
+        ctx.memory_mut(|memory| memory.request_focus(id));
+    }
+}
+
+/// Invalidates per-cell cursor state after a whole-text replacement.
+pub fn text_replaced(ctx: &egui::Context, id: egui::Id, selection: Option<Range<usize>>) {
+    if table_grid::load_state(ctx, id).segmented {
+        table_grid::invalidate(ctx, id, selection);
+    }
+}
+
+pub fn reset_state(ctx: &egui::Context, id: egui::Id) {
+    table_grid::reset(ctx, id);
+}
+
+pub fn is_segmented(ctx: &egui::Context, id: egui::Id) -> bool {
+    table_grid::load_state(ctx, id).segmented
+}
+
+pub fn has_editor_focus(ctx: &egui::Context, id: egui::Id) -> bool {
+    let state = table_grid::load_state(ctx, id);
+    if let Some(cell) = state.active_cell {
+        return ctx.memory(|memory| memory.has_focus(table_grid::cell_id(id, state.epoch, cell)));
+    }
+    state.active_segment.is_some_and(|index| {
+        ctx.memory(|memory| memory.has_focus(table_grid::segment_id(id, state.epoch, index)))
+    })
+}
+
+pub fn navigate_table(
+    ctx: &egui::Context,
+    id: egui::Id,
+    text: &mut String,
+    backward: bool,
+) -> Option<bool> {
+    table_grid::navigate(ctx, id, text, backward)
+}
+
+fn char_selection(ctx: &egui::Context, id: egui::Id) -> Range<usize> {
+    TextEditState::load(ctx, id)
+        .and_then(|state| state.cursor.char_range())
+        .map_or(0..0, |range| {
+            let (a, b) = (range.primary.index, range.secondary.index);
+            a.min(b)..a.max(b)
+        })
+}
+
+fn store_char_selection(ctx: &egui::Context, id: egui::Id, selection: Range<usize>) {
+    let range = if selection.is_empty() {
+        CCursorRange::one(CCursor::new(selection.start))
+    } else {
+        CCursorRange::two(CCursor::new(selection.start), CCursor::new(selection.end))
+    };
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+    state.cursor.set_char_range(Some(range));
+    state.store(ctx, id);
+    ctx.memory_mut(|memory| memory.request_focus(id));
 }
 
 /// Records an edit made outside the TextEdit in its undo history, so undoing
@@ -358,8 +989,153 @@ pub fn feed_undo(ctx: &egui::Context, id: egui::Id, text: &str) {
     state.store(ctx, id);
 }
 
+/// The widget whose undo history stands for the page right now.
+struct HistoryEdit {
+    widget: egui::Id,
+    text: String,
+    scope: HistoryScope,
+}
+
+enum HistoryScope {
+    Page,
+    Segment { global: Range<usize> },
+    Cell { location: table_model::CellLocation },
+}
+
+/// Binds the focused segmented widget to the document text it was drawn from.
+/// Any mismatch (stale layout, an external edit, structural changes) means
+/// its local history cannot be mapped back safely.
+fn history_edit(ctx: &egui::Context, id: egui::Id, text: &str) -> Option<HistoryEdit> {
+    let grid = table_grid::load_state(ctx, id);
+    if !grid.segmented {
+        return Some(HistoryEdit {
+            widget: id,
+            text: text.to_owned(),
+            scope: HistoryScope::Page,
+        });
+    }
+    let anchor = grid.history.clone()?;
+    let (widget, local, range, scope) = if let Some(location) = grid.active_cell {
+        let (widget, raw, range) = table_grid::cell_history(id, grid.epoch, text, location)?;
+        (widget, raw, range, HistoryScope::Cell { location })
+    } else {
+        let index = grid.active_segment?;
+        let global = segments(text).get(index)?.clone();
+        let local = text.get(global.clone())?.to_owned();
+        let range = char_index(text, global.start)..char_index(text, global.end);
+        (
+            table_grid::segment_id(id, grid.epoch, index),
+            local,
+            range,
+            HistoryScope::Segment { global },
+        )
+    };
+    if anchor.widget != widget || anchor.range != range || anchor.text != local {
+        return None;
+    }
+    Some(HistoryEdit {
+        widget,
+        text: local,
+        scope,
+    })
+}
+
+fn history_current(state: &TextEditState, text: &str) -> (CCursorRange, String) {
+    let range = state
+        .cursor
+        .char_range()
+        .unwrap_or_else(|| CCursorRange::one(CCursor::new(0)));
+    (range, text.to_owned())
+}
+
+fn clamp_cursor(range: &CCursorRange, text: &str) -> CCursorRange {
+    let max = text.chars().count();
+    CCursorRange {
+        primary: CCursor::new(range.primary.index.min(max)),
+        secondary: CCursor::new(range.secondary.index.min(max)),
+    }
+}
+
+/// Whether the page's undo and redo histories are non-empty right now.
+pub fn history_available(ctx: &egui::Context, id: egui::Id, text: &str) -> (bool, bool) {
+    let Some(edit) = history_edit(ctx, id, text) else {
+        return (false, false);
+    };
+    let state = TextEditState::load(ctx, edit.widget).unwrap_or_default();
+    let current = history_current(&state, &edit.text);
+    let undoer = state.undoer();
+    (undoer.has_undo(&current), undoer.has_redo(&current))
+}
+
+/// Steps the page's focused widget through its own undo or redo history and
+/// writes the restored text back into `text`. Returns whether text changed.
+pub fn history_step(ctx: &egui::Context, id: egui::Id, text: &mut String, redo: bool) -> bool {
+    let Some(edit) = history_edit(ctx, id, text) else {
+        return false;
+    };
+    let mut state = TextEditState::load(ctx, edit.widget).unwrap_or_default();
+    let current = history_current(&state, &edit.text);
+    let mut undoer = state.undoer();
+    let next = if redo {
+        undoer.redo(&current)
+    } else {
+        undoer.undo(&current)
+    };
+    let Some((recorded, restored)) = next.cloned() else {
+        return false;
+    };
+    let cursor = clamp_cursor(&recorded, &restored);
+    match edit.scope {
+        HistoryScope::Page => {
+            *text = restored;
+            state.cursor.set_char_range(Some(cursor));
+            state.set_undoer(undoer);
+            state.store(ctx, edit.widget);
+        }
+        HistoryScope::Segment { global } => {
+            if text.get(global.clone()).is_none() {
+                return false;
+            }
+            let start = char_index(text, global.start);
+            text.replace_range(global, &restored);
+            let mut grid = table_grid::load_state(ctx, id);
+            let end = start + restored.chars().count();
+            grid.selection = Some(
+                start + cursor.primary.index.min(cursor.secondary.index)
+                    ..start + cursor.primary.index.max(cursor.secondary.index),
+            );
+            grid.history = Some(table_grid::HistoryAnchor {
+                widget: edit.widget,
+                range: start..end,
+                text: restored,
+            });
+            state.cursor.set_char_range(Some(cursor));
+            state.set_undoer(undoer);
+            state.store(ctx, edit.widget);
+            table_grid::store_state(ctx, id, grid);
+        }
+        HistoryScope::Cell { location } => {
+            let mut grid = table_grid::load_state(ctx, id);
+            let local = cursor.primary.index.min(cursor.secondary.index)
+                ..cursor.primary.index.max(cursor.secondary.index);
+            let Some((widget, selection, anchor)) =
+                table_grid::restore_cell(id, grid.epoch, text, location, &restored, local)
+            else {
+                return false;
+            };
+            grid.selection = Some(selection);
+            grid.history = Some(anchor);
+            state.cursor.set_char_range(Some(cursor));
+            state.set_undoer(undoer);
+            state.store(ctx, widget);
+            table_grid::store_state(ctx, id, grid);
+        }
+    }
+    true
+}
+
 /// The byte offset of a char index, or the text's length past its end.
-fn byte_at(text: &str, index: usize) -> usize {
+pub(super) fn byte_at(text: &str, index: usize) -> usize {
     text.char_indices()
         .nth(index)
         .map_or(text.len(), |(at, _)| at)
@@ -397,7 +1173,7 @@ fn line_at(text: &str, index: usize) -> Range<usize> {
 }
 
 /// Character offset (what `CCursor` counts) of a byte offset.
-fn char_index(text: &str, byte: usize) -> usize {
+pub(super) fn char_index(text: &str, byte: usize) -> usize {
     text.get(..byte).map_or(0, |before| before.chars().count())
 }
 
@@ -461,9 +1237,13 @@ struct Pictures {
 /// keeps its text: the alt text is then the fallback, and the destination
 /// stays hidden. The line holding the caret, `reveal`, shows its source
 /// instead, so the image can be edited.
+/// The display context travels together through the whole-document and
+/// per-segment call sites; a bundle struct would just rename these fields.
+#[allow(clippy::too_many_arguments)]
 fn pictures(
     ctx: &egui::Context,
-    tab: &Tab,
+    text: &str,
+    document_path: Option<&Path>,
     spans: &[markdown::Span],
     width: f32,
     tokens: &Tokens,
@@ -471,14 +1251,12 @@ fn pictures(
     reveal: &Range<usize>,
 ) -> Pictures {
     let mut pictures = Pictures::default();
-    let base = tab
-        .path
-        .as_ref()
+    let base = document_path
         .and_then(|path| path.parent())
         .map(Path::to_path_buf);
     let margin = tokens.control.space_md;
-    for image in markdown::images(&tab.text) {
-        let line = line_at(&tab.text, char_index(&tab.text, image.source.start));
+    for image in markdown::images(text) {
+        let line = line_at(text, char_index(text, image.source.start));
         if line.start <= reveal.end && reveal.start < line.end {
             continue;
         }
@@ -488,7 +1266,7 @@ fn pictures(
         }) {
             continue;
         }
-        let Some(path) = resolve(base.as_deref(), &tab.text[image.target]) else {
+        let Some(path) = resolve(base.as_deref(), &text[image.target]) else {
             continue;
         };
         let Some(natural) = images.size(ctx, &path) else {
@@ -497,7 +1275,7 @@ fn pictures(
         let size = fitted(natural, Vec2::new(width, IMAGE_MAX_HEIGHT));
         // Alone on its line, the image is centered in the column; inside a
         // paragraph it sits where its source is.
-        let centered = tab.text[line.clone()].trim() == tab.text[image.source.clone()].trim();
+        let centered = text[line.clone()].trim() == text[image.source.clone()].trim();
         let source = if centered {
             pictures.rows.push(layout::Reserve {
                 source: line.clone(),
@@ -582,13 +1360,320 @@ fn draw_pictures(
     }
 }
 
+/// A formula drawn over its hidden source.
+struct Formula {
+    source: Range<usize>,
+    layout: math::MathLayout,
+    centered: bool,
+}
+
+/// What the page does with the formulas of a document.
+#[derive(Default)]
+struct Formulas {
+    /// Source ranges and the space each formula takes, for the text layout.
+    rows: Vec<layout::Reserve>,
+    /// The formulas to paint over their hidden source.
+    drawn: Vec<Formula>,
+}
+
+/// Finds the math spans of a document and measures their formulas. The line
+/// holding the caret, `reveal`, shows its source instead, so the formula can
+/// be edited. A display formula whose opening and closing `$$` each own a line
+/// is centered as one formula even when its TeX spans several lines; any other
+/// math spanning several lines keeps its source too.
+fn formulas(
+    ui: &Ui,
+    text: &str,
+    spans: &[markdown::Span],
+    tokens: &Tokens,
+    font_size: f32,
+    reveal: &Range<usize>,
+) -> Formulas {
+    let mut formulas = Formulas::default();
+    let margin = tokens.control.space_md;
+    let color = style::color(tokens.colors.text);
+    for span in spans
+        .iter()
+        .filter(|span| span.style.math && !span.style.marker)
+    {
+        let Some(tex) = text.get(span.range.clone()) else {
+            continue;
+        };
+        let first = line_at(text, char_index(text, span.range.start));
+        // The end is the first byte of the closing `$$`, which may be on a
+        // later line than the last TeX byte.
+        let multiline = tex.contains('\n');
+        // A row break would flatten to a space in this one-line math layout;
+        // keep multi-line source visible until rows can be laid out.
+        if multiline && tex.contains("\\\\") {
+            continue;
+        }
+        // Multi-line math ends before the line break ahead of its closing `$$`.
+        let closing = if text[span.range.end..].starts_with("\r\n") {
+            span.range.end + 2
+        } else if text[span.range.end..].starts_with('\n') {
+            span.range.end + 1
+        } else {
+            span.range.end
+        };
+        let last = line_at(text, char_index(text, closing));
+        // Display math alone on its line is centered like an image; otherwise
+        // it sits where its source is. Multi-line display math is only
+        // rendered when its delimiters own the first and last line.
+        let centered = span.style.math_display
+            && if multiline {
+                text[first.clone()].trim() == "$$" && text[last.clone()].trim() == "$$"
+            } else {
+                let trimmed = text[first.clone()].trim();
+                trimmed.starts_with("$$") && trimmed.ends_with("$$")
+            };
+        if multiline && !centered {
+            continue;
+        }
+        // A centered display formula owns its whole block, so the caret on any
+        // line of it reveals all of its source; single-line math only reveals
+        // the line holding the TeX start.
+        let source = if multiline {
+            first.start..last.end
+        } else {
+            first.clone()
+        };
+        if source.start <= reveal.end && reveal.start < source.end {
+            continue;
+        }
+        // A line of a code block is code, even when it looks like math.
+        if spans.iter().any(|other| {
+            other.style.code_block
+                && other.range.start < source.end
+                && source.start < other.range.end
+        }) {
+            continue;
+        }
+        // A formula in a heading grows with it, like the text around it.
+        let size = match span.style.heading {
+            Some(level) => layout::heading_size(tokens, font_size, level),
+            None => font_size,
+        };
+        let Some(layout) = math::layout(ui, tex, size, color) else {
+            continue;
+        };
+        if centered {
+            let height = layout.size.y + 2.0 * margin;
+            formulas.rows.push(layout::Reserve {
+                source: first.clone(),
+                size: Vec2::new(0.0, height),
+            });
+            if multiline {
+                // The first line reserves the whole formula; the other lines
+                // of the block collapse to zero height so the formula takes
+                // only one line's space.
+                let mut at = first.end + 1;
+                while at <= last.end {
+                    let line = line_at(text, char_index(text, at));
+                    formulas.rows.push(layout::Reserve {
+                        source: line.clone(),
+                        size: Vec2::ZERO,
+                    });
+                    at = line.end + 1;
+                }
+            }
+            formulas.drawn.push(Formula {
+                source,
+                layout,
+                centered,
+            });
+        } else {
+            // image_rows spreads `target - chars` over the gaps of the hidden
+            // source, whose glyphs keep their natural advance at 1pt. Asking
+            // for `formula + chars - natural` makes the source end up exactly
+            // one formula wide.
+            let natural = ui.fonts(|fonts| {
+                fonts
+                    .layout_no_wrap(
+                        tex.to_owned(),
+                        FontId::new(1.0, FontFamily::Proportional),
+                        Color32::WHITE,
+                    )
+                    .size()
+                    .x
+            });
+            let chars = tex.chars().count() as f32;
+            formulas.rows.push(layout::Reserve {
+                source: span.range.clone(),
+                size: Vec2::new(layout.size.x + chars - natural, layout.size.y),
+            });
+            formulas.drawn.push(Formula {
+                source: span.range.clone(),
+                layout,
+                centered,
+            });
+        }
+    }
+    formulas
+}
+
+/// Paints each formula over its hidden source: centered in `width` for display
+/// math, in place otherwise.
+fn draw_formulas(
+    ui: &Ui,
+    galley: &Galley,
+    galley_pos: Pos2,
+    formulas: &[Formula],
+    width: f32,
+    tokens: &Tokens,
+    font_size: f32,
+) {
+    let painter = ui.painter();
+    let color = style::color(tokens.colors.text);
+    for formula in formulas {
+        let Some(before) = galley.text().get(..formula.source.start) else {
+            continue;
+        };
+        let at = galley.pos_from_ccursor(CCursor::new(before.chars().count()));
+        let origin = if formula.centered {
+            egui::pos2(
+                galley_pos.x + (width - formula.layout.size.x) / 2.0,
+                at.top() + galley_pos.y + tokens.control.space_md,
+            )
+        } else {
+            let y = row_baseline(galley, at, font_size).map_or_else(
+                // No text on the row: center the formula in it.
+                || at.top() + (at.height() - formula.layout.size.y) / 2.0,
+                |baseline| baseline - formula.layout.baseline,
+            );
+            egui::pos2(at.left() + galley_pos.x, y + galley_pos.y)
+        };
+        math::paint(painter, origin, &formula.layout, color);
+    }
+}
+
+/// The text baseline of the row holding the cursor rect `at`, in galley space.
+///
+/// Every glyph records its baseline in `pos.y`, but the 1pt glyphs that hide
+/// markers and image sources are pushed around by the row's height; the
+/// tallest glyph belongs to the real text.
+fn row_baseline(galley: &Galley, at: Rect, font_size: f32) -> Option<f32> {
+    let row = galley
+        .rows
+        .iter()
+        .find(|row| (row.rect.top() - at.top()).abs() < 0.5)?;
+    row.glyphs
+        .iter()
+        .filter(|glyph| glyph.font_impl_ascent > font_size * 0.5)
+        .max_by(|a, b| a.font_impl_ascent.total_cmp(&b.font_impl_ascent))
+        .map(|glyph| glyph.pos.y)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{fitted, line_at, page_padding, resolve, scroll_gutter};
+    use eframe::egui;
+    use eframe::egui::text::CCursor;
+    use eframe::egui::text_selection::CCursorRange;
+    use eframe::egui::widgets::text_edit::TextEditState;
+
+    use super::table_grid;
+    use super::{
+        Images, Jump, Page, char_index, edit_id, fitted, history_available, history_step, line_at,
+        link_to_open, link_under_pointer, page_padding, resolve, scroll_gutter, segment_link,
+        segments,
+    };
+    use crate::commands::table_model;
     use colamd_theme::Tokens;
     use eframe::egui::Vec2;
     use eframe::egui::style::ScrollStyle;
     use std::path::{Path, PathBuf};
+
+    fn formulas_in(text: &str, reveal: &std::ops::Range<usize>) -> super::Formulas {
+        let spans = super::markdown::spans(text);
+        let tokens = Tokens::light();
+        let mut result = None;
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                result = Some(super::formulas(ui, text, &spans, &tokens, 16.0, reveal));
+            });
+        });
+        result.expect("formulas should run")
+    }
+
+    #[test]
+    fn multiline_display_math_is_one_centered_formula() {
+        let text = "before\n$$\na=b\n$$\nafter";
+        let formulas = formulas_in(text, &(text.len()..text.len()));
+        assert_eq!(formulas.rows.len(), 3, "one reserved row per source line");
+        assert_eq!(formulas.rows[0].source, 7..9);
+        assert_eq!(formulas.rows[1].source, 10..13);
+        assert_eq!(formulas.rows[2].source, 14..16);
+        assert!(formulas.rows[0].size.y > 0.0);
+        assert_eq!(formulas.rows[1].size, Vec2::ZERO);
+        assert_eq!(formulas.rows[2].size, Vec2::ZERO);
+        assert_eq!(formulas.drawn.len(), 1);
+        assert!(formulas.drawn[0].centered);
+        assert_eq!(formulas.drawn[0].source, 7..16);
+    }
+
+    #[test]
+    fn a_caret_on_any_line_of_multiline_display_math_shows_its_source() {
+        let text = "before\n$$\na=b\n$$\nafter";
+        for reveal in [7..9, 10..13, 14..16] {
+            let formulas = formulas_in(text, &reveal);
+            assert!(formulas.rows.is_empty(), "{reveal:?}");
+            assert!(formulas.drawn.is_empty(), "{reveal:?}");
+        }
+        // Lines around the block do not reveal it.
+        for reveal in [0..6, 17..22] {
+            let formulas = formulas_in(text, &reveal);
+            assert_eq!(formulas.drawn.len(), 1, "{reveal:?}");
+        }
+    }
+
+    #[test]
+    fn multiline_math_not_fenced_by_own_lines_keeps_its_source() {
+        let text = "before\n$$a\nb$$\nafter";
+        let formulas = formulas_in(text, &(text.len()..text.len()));
+        assert!(formulas.rows.is_empty());
+        assert!(formulas.drawn.is_empty());
+
+        let text = "before $a\nb$ after";
+        let formulas = formulas_in(text, &(text.len()..text.len()));
+        assert!(formulas.rows.is_empty());
+        assert!(formulas.drawn.is_empty());
+    }
+
+    #[test]
+    fn multiline_display_math_with_row_break_keeps_its_source() {
+        let text = "before\n$$\na=b \\\\ c=d\n$$\nafter";
+        let formulas = formulas_in(text, &(text.len()..text.len()));
+        assert!(formulas.rows.is_empty());
+        assert!(formulas.drawn.is_empty());
+    }
+
+    #[test]
+    fn single_line_display_math_still_centers_like_before() {
+        let text = "before\n$$a=b$$\nafter";
+        let formulas = formulas_in(text, &(text.len()..text.len()));
+        assert_eq!(formulas.rows.len(), 1);
+        assert_eq!(formulas.rows[0].source, 7..14);
+        assert!(formulas.rows[0].size.y > 0.0);
+        assert_eq!(formulas.drawn.len(), 1);
+        assert!(formulas.drawn[0].centered);
+        assert_eq!(formulas.drawn[0].source, 7..14);
+    }
+
+    #[test]
+    fn multiline_display_math_accepts_crlf_line_endings() {
+        let text = "before\r\n$$\r\na=b\r\n$$\r\nafter";
+        let formulas = formulas_in(text, &(text.len()..text.len()));
+        assert_eq!(formulas.rows.len(), 3);
+        assert_eq!(formulas.rows[0].source, 8..11);
+        assert_eq!(formulas.rows[1].source, 12..16);
+        assert_eq!(formulas.rows[2].source, 17..20);
+        assert_eq!(formulas.drawn.len(), 1);
+        assert!(formulas.drawn[0].centered);
+        assert_eq!(formulas.drawn[0].source, 8..20);
+    }
 
     #[test]
     fn page_padding_breathes_out_and_gives_narrow_sheets_the_room() {
@@ -696,5 +1781,497 @@ mod tests {
             Vec2::new(240.0, 480.0)
         );
         assert_eq!(fitted(Vec2::ZERO, max), Vec2::ZERO);
+    }
+
+    #[test]
+    fn undo_history_steps_both_ways_and_clears_redo_on_edit() {
+        use eframe::egui::util::undoer::Undoer;
+
+        let mut undoer: Undoer<(CCursorRange, String)> = Undoer::default();
+        let at =
+            |index: usize, text: &str| (CCursorRange::one(CCursor::new(index)), text.to_owned());
+        let a = at(1, "ab");
+        let b = at(2, "abc");
+        undoer.add_undo(&a);
+        undoer.add_undo(&b);
+        assert!(undoer.has_undo(&b));
+        assert!(!undoer.has_redo(&b));
+        let back = undoer.undo(&b).cloned().unwrap();
+        assert_eq!(back, a);
+        assert!(undoer.has_redo(&back));
+        let forward = undoer.redo(&back).cloned().unwrap();
+        assert_eq!(forward, b);
+        let back = undoer.undo(&b).cloned().unwrap();
+        assert_eq!(back, a);
+        // An edit after undo starts a new branch and drops the redo states.
+        let c = at(3, "abcd");
+        undoer.feed_state(1.0, &c);
+        assert!(!undoer.has_redo(&c));
+        undoer.feed_state(2.5, &c);
+        assert_eq!(undoer.undo(&c).cloned().unwrap(), a);
+    }
+
+    #[test]
+    fn page_history_restores_text_and_cursor() {
+        let ctx = egui::Context::default();
+        let id = edit_id(1);
+        let mut text = "hello world".to_owned();
+        let mut state = TextEditState::default();
+        let mut undoer = state.undoer();
+        undoer.add_undo(&(CCursorRange::one(CCursor::new(0)), String::new()));
+        undoer.add_undo(&(CCursorRange::one(CCursor::new(5)), "hello".to_owned()));
+        undoer.add_undo(&(CCursorRange::one(CCursor::new(11)), text.clone()));
+        state.set_undoer(undoer);
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(11))));
+        state.store(&ctx, id);
+
+        assert_eq!(history_available(&ctx, id, &text), (true, false));
+        assert!(history_step(&ctx, id, &mut text, false));
+        assert_eq!(text, "hello");
+        let state = TextEditState::load(&ctx, id).unwrap();
+        assert_eq!(state.cursor.char_range().unwrap().primary.index, 5);
+        assert_eq!(history_available(&ctx, id, &text), (true, true));
+
+        assert!(history_step(&ctx, id, &mut text, false));
+        assert_eq!(text, "");
+        assert_eq!(history_available(&ctx, id, &text), (false, true));
+        assert!(!history_step(&ctx, id, &mut text, false));
+
+        assert!(history_step(&ctx, id, &mut text, true));
+        assert_eq!(text, "hello");
+        assert!(history_step(&ctx, id, &mut text, true));
+        assert_eq!(text, "hello world");
+        assert_eq!(history_available(&ctx, id, &text), (true, false));
+    }
+
+    #[test]
+    fn cell_history_writes_only_the_cell_content() {
+        let ctx = egui::Context::default();
+        let id = edit_id(2);
+        let mut text = "intro\n\n| A | B |\n| - | - |\n| ab | cd |\n\noutro".to_owned();
+        let before = text.clone();
+        let blocks = table_model::tables(&text);
+        let table = &blocks[0];
+        let location = table_model::CellLocation {
+            table: 0,
+            row: 2,
+            col: 0,
+        };
+        let content = table.row(2).unwrap().cells[0].content.clone();
+        let base = char_index(&text, content.start);
+        let widget = table_grid::cell_id(id, 7, location);
+        let mut grid = table_grid::load_state(&ctx, id);
+        grid.segmented = true;
+        grid.epoch = 7;
+        grid.active_cell = Some(location);
+        grid.history = Some(table_grid::HistoryAnchor {
+            widget,
+            range: base..base + 2,
+            text: "ab".to_owned(),
+        });
+        table_grid::store_state(&ctx, id, grid);
+
+        let mut state = TextEditState::default();
+        let mut undoer = state.undoer();
+        undoer.add_undo(&(CCursorRange::one(CCursor::new(1)), "a".to_owned()));
+        undoer.add_undo(&(CCursorRange::one(CCursor::new(2)), "ab".to_owned()));
+        state.set_undoer(undoer);
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(2))));
+        state.store(&ctx, widget);
+
+        assert_eq!(history_available(&ctx, id, &text), (true, false));
+        assert!(history_step(&ctx, id, &mut text, false));
+        assert_eq!(text, before.replacen("| ab | cd |", "| a | cd |", 1));
+        assert_eq!(history_available(&ctx, id, &text), (false, true));
+        let state = TextEditState::load(&ctx, widget).unwrap();
+        assert_eq!(state.cursor.char_range().unwrap().primary.index, 1);
+
+        assert!(history_step(&ctx, id, &mut text, true));
+        assert_eq!(text, before);
+    }
+
+    #[test]
+    fn segment_history_maps_local_cursor_back_to_the_document() {
+        let ctx = egui::Context::default();
+        let id = edit_id(3);
+        let text0 = "alpha\n\n| A |\n| - |\n| x |\n\nbeta gamma\n";
+        let mut text = text0.to_owned();
+        let ranges = segments(&text);
+        assert_eq!(ranges.len(), 2);
+        let index = 1;
+        let global = ranges[index].clone();
+        let local = text[global.clone()].to_owned();
+        let start = char_index(&text, global.start);
+        let widget = table_grid::segment_id(id, 4, index);
+        let grid = table_grid::GridState {
+            segmented: true,
+            epoch: 4,
+            active_segment: Some(index),
+            history: Some(table_grid::HistoryAnchor {
+                widget,
+                range: start..start + local.chars().count(),
+                text: local.clone(),
+            }),
+            ..Default::default()
+        };
+        table_grid::store_state(&ctx, id, grid);
+
+        let mut state = TextEditState::default();
+        let mut undoer = state.undoer();
+        undoer.add_undo(&(
+            CCursorRange::one(CCursor::new(1)),
+            "beta gamma\n".to_owned(),
+        ));
+        undoer.add_undo(&(
+            CCursorRange::one(CCursor::new(local.chars().count())),
+            local.clone(),
+        ));
+        state.set_undoer(undoer);
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(local.chars().count()))));
+        state.store(&ctx, widget);
+
+        assert_eq!(history_available(&ctx, id, &text), (true, false));
+        assert!(history_step(&ctx, id, &mut text, false));
+        assert_eq!(text, format!("{}beta gamma\n", &text0[..global.start]));
+        assert_eq!(super::selection(&ctx, id), start + 1..start + 1);
+        // Two states only: this undo reached the oldest one.
+        assert_eq!(history_available(&ctx, id, &text), (false, true));
+        assert!(history_step(&ctx, id, &mut text, true));
+        assert_eq!(text, text0);
+    }
+
+    #[test]
+    fn stale_cell_history_is_refused_without_touching_text() {
+        let ctx = egui::Context::default();
+        let id = edit_id(4);
+        let mut text = "| A |\n| - |\n| new |\n| ab |\n".to_owned();
+        let location = table_model::CellLocation {
+            table: 0,
+            row: 2,
+            col: 0,
+        };
+        let widget = table_grid::cell_id(id, 1, location);
+        let grid = table_grid::GridState {
+            segmented: true,
+            epoch: 1,
+            active_cell: Some(location),
+            history: Some(table_grid::HistoryAnchor {
+                widget,
+                range: 14..16,
+                text: "ab".to_owned(),
+            }),
+            ..Default::default()
+        };
+        table_grid::store_state(&ctx, id, grid);
+        let mut state = TextEditState::default();
+        let mut undoer = state.undoer();
+        undoer.add_undo(&(CCursorRange::one(CCursor::new(1)), "a".to_owned()));
+        undoer.add_undo(&(CCursorRange::one(CCursor::new(2)), "ab".to_owned()));
+        state.set_undoer(undoer);
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::one(CCursor::new(2))));
+        state.store(&ctx, widget);
+
+        // A row was inserted without the editor being told: the anchor's span
+        // and text no longer match, so the old local history must not apply.
+        let before = text.clone();
+        assert_eq!(history_available(&ctx, id, &text), (false, false));
+        assert!(!history_step(&ctx, id, &mut text, false));
+        assert_eq!(text, before);
+        assert!(!history_step(&ctx, id, &mut text, true));
+        assert_eq!(text, before);
+    }
+
+    #[test]
+    fn click_maps_to_openable_link_text_only() {
+        let text = concat!(
+            "[inline](https://example.com) <https://auto.example> https://bare.example\n",
+            "[ref][r] [shortcut] [mail](mailto:hi@example.com)\n",
+            "[rel](./local.md) [anchor](#part) [js](javascript:alert(1))\n",
+            "![alt](https://img.example) `[code](https://code.example)` $[math](https://math.example)$\n",
+            "\n",
+            "[r]: https://ref.example\n",
+            "[shortcut]: https://shortcut.example\n",
+        );
+        let links = super::markdown::links(text);
+        let mut targets: Vec<&str> = links.iter().map(|link| link.target.as_str()).collect();
+        targets.sort_unstable();
+        assert_eq!(
+            targets,
+            [
+                "#part",
+                "./local.md",
+                "https://auto.example",
+                "https://bare.example",
+                "https://example.com",
+                "https://ref.example",
+                "https://shortcut.example",
+                "javascript:alert(1)",
+                "mailto:hi@example.com",
+            ]
+        );
+        let at = |index| super::markdown::link_at_char(text, index);
+        for link in &links {
+            let first = char_index(text, link.text.start);
+            let last = char_index(text, link.text.end) - 1;
+            let edge = char_index(text, link.text.end);
+            let openable =
+                link.target.starts_with("https://") || link.target.starts_with("mailto:");
+            for index in [first, last, edge] {
+                assert_eq!(
+                    link_to_open(index, at).map(|found| found.target),
+                    openable.then(|| link.target.clone()),
+                    "target {:?} at char {index}",
+                    link.target
+                );
+            }
+        }
+        // Only the reference's visible label opens it, not the `[r]` suffix.
+        let suffix = char_index(text, text.find("[ref][r]").unwrap() + "[ref]".len());
+        for index in [suffix, suffix + 1, suffix + 3] {
+            assert!(
+                link_to_open(index, at).is_none(),
+                "reference suffix {index}"
+            );
+        }
+        let len = text.chars().count();
+        for index in [0, len] {
+            assert!(link_to_open(index, at).is_none(), "char {index}");
+        }
+        for needle in [
+            "![alt]",
+            "https://img.example",
+            "[code]",
+            "https://code.example",
+            "[math]",
+            "https://math.example",
+            "[r]:",
+            "https://ref.example",
+            "[shortcut]:",
+            "https://shortcut.example",
+            "https://example.com)",
+        ] {
+            let index = char_index(text, text.find(needle).unwrap());
+            assert!(
+                link_to_open(index, at).is_none(),
+                "{needle:?} must not open at char {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn relative_link_does_not_fall_back_to_a_previous_openable_link() {
+        let link = |start: usize, end: usize, target: &str| super::markdown::Link {
+            source: start..end,
+            text: start..end,
+            target: target.to_owned(),
+        };
+        let open = link(0, 1, "https://a.example");
+        let relative = link(1, 2, "./b.md");
+        let at = |index| match index {
+            0 => Some(open.clone()),
+            1 => Some(relative.clone()),
+            _ => None,
+        };
+        assert_eq!(
+            link_to_open(0, at).map(|found| found.target),
+            Some("https://a.example".to_owned())
+        );
+        assert!(link_to_open(1, at).is_none());
+        // Boundary retry is one character only, and a relative link there must
+        // not let the openable link before it take over.
+        assert!(link_to_open(2, at).is_none());
+    }
+
+    #[test]
+    fn segment_click_maps_characters_back_to_document_bytes() {
+        let text = concat!(
+            "before [top](https://top.example)\n\n",
+            "| A | B |\n| - | - |\n| 1 | 2 |\n\n",
+            "中文 [段内](https://segment.example) tail\n",
+        );
+        let ranges = segments(text);
+        assert_eq!(ranges.len(), 2);
+        let links = super::markdown::links(text);
+        for (range, target) in [
+            (&ranges[0], "https://top.example"),
+            (&ranges[1], "https://segment.example"),
+        ] {
+            let link = links.iter().find(|link| link.target == target).unwrap();
+            let base = char_index(text, range.start);
+            let first = char_index(text, link.text.start) - base;
+            let last = char_index(text, link.text.end) - base - 1;
+            let edge = char_index(text, link.text.end) - base;
+            for index in [first, last, edge] {
+                assert_eq!(
+                    link_to_open(index, |i| segment_link(text, range, i)).map(|found| found.target),
+                    Some(target.to_owned()),
+                    "target {target:?} at local char {index}"
+                );
+            }
+            let local_len = text[range.clone()].chars().count();
+            assert!(link_to_open(0, |i| segment_link(text, range, i)).is_none());
+            assert!(link_to_open(local_len, |i| segment_link(text, range, i)).is_none());
+        }
+        // The second segment's local index must not resolve against the first
+        // segment, nor the other way around.
+        let second = &ranges[1];
+        let second_link = links
+            .iter()
+            .find(|link| link.target == "https://segment.example")
+            .unwrap();
+        let local = char_index(text, second_link.text.start) - char_index(text, second.start);
+        assert!(link_to_open(local, |i| segment_link(text, &ranges[0], i)).is_none());
+    }
+
+    #[test]
+    fn pointer_inside_a_link_label_opens_even_on_its_trailing_edge() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let text = "[链接 label](https://example.com) after";
+        let target = "https://example.com";
+        let galley = ctx.fonts(|fonts| {
+            fonts.layout_no_wrap(
+                text.to_owned(),
+                egui::FontId::proportional(16.0),
+                egui::Color32::BLACK,
+            )
+        });
+        let origin = egui::pos2(10.0, 20.0);
+        let at = |index| super::markdown::link_at_char(text, index);
+        let links = super::markdown::links(text);
+        let link = links.iter().find(|link| link.target == target).unwrap();
+        let first = char_index(text, link.text.start);
+        let edge = char_index(text, link.text.end);
+        let y = galley.pos_from_ccursor(CCursor::new(first)).center().y;
+        let glyph = |index: usize| {
+            let left = galley.pos_from_ccursor(CCursor::new(index)).left();
+            let right = galley.pos_from_ccursor(CCursor::new(index + 1)).left();
+            (left, right)
+        };
+        let click = |local_x: f32, local_y: f32| {
+            link_under_pointer(
+                egui::pos2(origin.x + local_x, origin.y + local_y),
+                &galley,
+                origin,
+                at,
+            )
+            .map(|found| found.target)
+        };
+
+        let middle = first + 4;
+        let (left, right) = glyph(middle);
+        assert_eq!(
+            click((left + right) / 2.0, y),
+            Some(target.to_owned()),
+            "a click inside the label opens the link"
+        );
+
+        let (left, right) = glyph(edge - 1);
+        let trailing_x = left + (right - left) * 0.75;
+        assert_eq!(
+            galley
+                .cursor_from_pos(egui::vec2(trailing_x, y))
+                .ccursor
+                .index,
+            edge,
+            "the trailing half of the last glyph maps past the label"
+        );
+        assert_eq!(
+            click(trailing_x, y),
+            Some(target.to_owned()),
+            "the label's trailing boundary still opens it"
+        );
+
+        let after = char_index(text, text.find("after").unwrap());
+        let (left, right) = glyph(after);
+        assert_eq!(click((left + right) / 2.0, y), None);
+        let destination = char_index(text, text.find("https://").unwrap() + 2);
+        let (left, right) = glyph(destination);
+        assert_eq!(click((left + right) / 2.0, y), None);
+
+        // A galley ending in the link: egui clamps clicks right of it or below
+        // it to the end of the text, where the boundary fallback would find the
+        // label unless the hit test first requires the pointer inside the galley.
+        let tight_text = "[链接 label](https://example.com)";
+        let tight = ctx.fonts(|fonts| {
+            fonts.layout_no_wrap(
+                tight_text.to_owned(),
+                egui::FontId::proportional(16.0),
+                egui::Color32::BLACK,
+            )
+        });
+        let tight_at = |index| super::markdown::link_at_char(tight_text, index);
+        let tight_y = tight.pos_from_ccursor(CCursor::new(2)).center().y;
+        let inside_x = (tight.pos_from_ccursor(CCursor::new(2)).left()
+            + tight.pos_from_ccursor(CCursor::new(3)).left())
+            / 2.0;
+        let tight_click = |local_x: f32, local_y: f32| {
+            link_under_pointer(
+                egui::pos2(origin.x + local_x, origin.y + local_y),
+                &tight,
+                origin,
+                tight_at,
+            )
+            .map(|found| found.target)
+        };
+        assert_eq!(tight_click(inside_x, tight_y), Some(target.to_owned()));
+        assert_eq!(tight_click(tight.rect.right() + 5.0, tight_y), None);
+        assert_eq!(tight_click(inside_x, tight.rect.bottom() + 5.0), None);
+        assert_eq!(tight_click(-5.0, tight_y), None);
+    }
+
+    #[test]
+    fn typing_in_a_segment_with_tables_lays_out_the_edited_text() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let mut tab = crate::tabs::Tab::new(77);
+        tab.text = concat!(
+            "第一段**中文**文字，继续写一些内容让它换行排版。\n\n",
+            "| 列 | 值 |\n| --- | --- |\n| 甲 | 乙 |\n\n",
+            "尾段中文。"
+        )
+        .to_owned();
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let page = Page {
+            jump: Some(Jump::Range(0..0)),
+            ..Page::default()
+        };
+        let input = |events: Vec<egui::Event>| egui::RawInput {
+            events,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let frame = |tab: &mut crate::tabs::Tab, images: &mut Images, events: Vec<egui::Event>| {
+            let _ = ctx.run(input(events), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::show(ui, tab, &tokens, 16.0, &page, images);
+                });
+            });
+        };
+
+        // The first frame places the caret in the paragraph before the table,
+        // which is drawn by its own segment widget.
+        frame(&mut tab, &mut images, Vec::new());
+        // The widget edits its local buffer before writing it back. Laying the
+        // result out with spans from the longer pre-edit text used to slice
+        // inside a multi-byte character.
+        frame(&mut tab, &mut images, vec![egui::Event::Text("x".into())]);
+        frame(&mut tab, &mut images, Vec::new());
+        assert_eq!(tab.text.matches('x').count(), 1, "{}", tab.text);
+        assert!(tab.text.starts_with("x第一段**中文**文字"), "{}", tab.text);
+        assert!(tab.text.contains("| 列 | 值 |"), "{}", tab.text);
     }
 }

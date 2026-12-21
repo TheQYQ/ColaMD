@@ -55,10 +55,19 @@ pub fn rename_path(from: &Path, to: &Path) -> io::Result<()> {
         ));
     }
     if to.try_exists()? {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("target path already exists: {}", to.display()),
-        ));
+        // A case-only rename (notes.md -> Notes.md) resolves to the same
+        // file on case-insensitive filesystems; `rename` handles it, so it
+        // must not be mistaken for a collision with a different file.
+        let same_file = match (from.canonicalize(), to.canonicalize()) {
+            (Ok(from), Ok(to)) => from == to,
+            _ => false,
+        };
+        if !same_file {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("target path already exists: {}", to.display()),
+            ));
+        }
     }
     // `Path::parent` of a bare file name is `Some("")`; that is the current
     // directory, not a missing parent.
@@ -286,6 +295,27 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read_to_string(&from).unwrap(), "a");
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "b");
+    }
+
+    #[test]
+    fn rename_path_allows_case_only_rename() {
+        let dir = TempDir::new("rename-case-only");
+        let from = dir.path().join("notes.md");
+        let to = dir.path().join("Notes.md");
+        std::fs::write(&from, "# Notes").unwrap();
+        if !to.exists() {
+            // Case-sensitive filesystem: this is an ordinary rename.
+            return;
+        }
+
+        rename_path(&from, &to).unwrap();
+
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from("Notes.md")]);
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "# Notes");
     }
 
     #[test]

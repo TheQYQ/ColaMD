@@ -9,6 +9,7 @@ fn main() {
             .canonicalize()
             .unwrap_or_else(|e| panic!("icon.ico not found at {icon_path}: {e}"));
         let icon_str = icon_path.to_str().expect("path should be UTF-8");
+        println!("cargo:rerun-if-changed={icon_str}");
 
         let mut res = winresource::WindowsResource::new();
         res.set_icon(icon_str);

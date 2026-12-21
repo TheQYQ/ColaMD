@@ -4,6 +4,10 @@
 //! documents, a sidebar with its own tabs and a centered sheet floating over
 //! the desk, above a quiet footer.
 
+// A GUI application: without this Windows opens a console window behind the
+// editor. Redirected stderr still receives debug output.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod chrome;
 mod commands;
 mod editor;
@@ -11,15 +15,19 @@ mod fonts;
 #[path = "../../i18n.rs"]
 #[allow(dead_code)]
 mod i18n;
+#[path = "pdf_export.rs"]
+mod pdf_export;
 mod style;
 mod tabs;
 
 use std::{
+    borrow::Cow,
     cmp::Ordering,
     collections::BTreeSet,
+    ffi::OsStr,
     io,
-    ops::Range,
-    path::{Path, PathBuf},
+    ops::{Range, RangeInclusive},
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
@@ -28,13 +36,11 @@ use colamd_document::{
     outline::Heading,
 };
 use colamd_theme::Tokens;
-use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::text::{LayoutJob, TextWrapping};
-use eframe::egui::widgets::text_edit::TextEditState;
 use eframe::egui::{
-    self, Align, Align2, Color32, FontFamily, FontId, Key, Layout, Modifiers, Painter, Pos2, Rect,
-    Response, RichText, Rounding, ScrollArea, Sense, Stroke, TextFormat, TextStyle, Theme, Ui,
-    UiBuilder, ViewportCommand, Widget,
+    self, Align, Align2, Color32, Event, FontFamily, FontId, Key, Layout, Modifiers, Painter, Pos2,
+    Rect, Response, RichText, Rounding, ScrollArea, Sense, Stroke, TextFormat, TextStyle, Theme,
+    Ui, UiBuilder, ViewportCommand, Widget,
 };
 use i18n::{Lang, strings};
 use tabs::{Tab, TreeEntry};
@@ -44,6 +50,13 @@ const SEARCH_HITS: usize = 200;
 
 /// Spaces one indent step adds; two matches a Markdown list's `- ` marker.
 const INDENT: usize = 2;
+
+/// Font-size bounds shared by the settings stepper and the zoom shortcuts.
+const FONT_SIZE_RANGE: RangeInclusive<f32> = 8.0..=32.0;
+
+fn clamp_font_size(size: f32) -> f32 {
+    size.clamp(*FONT_SIZE_RANGE.start(), *FONT_SIZE_RANGE.end())
+}
 
 /// The name field of the tree's new-file/new-folder/rename dialog.
 const TREE_INPUT_ID: &str = "tree edit name";
@@ -74,6 +87,17 @@ enum TextCommand {
     AlignColumn(commands::ColumnAlign),
     /// Tab (or Shift+Tab) to the next (or previous) table cell.
     TableCell(bool),
+    /// Insert a block of Markdown on its own lines; the number is the caret's
+    /// byte offset into it.
+    InsertBlock(&'static str, usize),
+    /// Raise (positive) or lower the heading level.
+    ShiftHeading(i8),
+    /// Move the touched lines up (true) or down.
+    MoveLines(bool),
+    /// Delete the touched lines.
+    DeleteLine,
+    /// Flip a task list marker.
+    TaskStatus,
 }
 
 fn main() -> eframe::Result<()> {
@@ -123,6 +147,8 @@ enum Pending {
     Quit,
     /// Delete this path once its unsaved tabs are settled.
     Delete(PathBuf),
+    /// Read this tab's file again once its unsaved changes are settled.
+    Reload(usize),
 }
 
 /// A tree change waiting for a name to be typed.
@@ -149,14 +175,18 @@ enum Decision {
 }
 
 /// One entry of the command palette; the menus offer the same actions.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Command {
+    Undo,
+    Redo,
     New,
     Open,
     OpenFolder,
     Save,
     SaveAs,
     ExportHtml,
+    ExportPdf,
+    Print,
     Find,
     Replace,
     SearchFolder,
@@ -179,17 +209,59 @@ enum Command {
     AlignLeft,
     AlignCenter,
     AlignRight,
+    // Paragraph menu
+    Heading(u8),
+    Paragraph,
+    HeadingUp,
+    HeadingDown,
+    BulletList,
+    OrderedList,
+    TaskList,
+    TaskStatus,
+    BlockQuote,
+    CodeBlock,
+    MathBlock,
+    Table,
+    HorizontalRule,
+    TableOfContents,
+    Indent,
+    Outdent,
+    // Format menu
+    Bold,
+    Italic,
+    Underline,
+    Strikethrough,
+    InlineCode,
+    InlineMath,
+    Superscript,
+    Subscript,
+    Link,
+    Image,
+    Comment,
+    // Edit menu
+    Cut,
+    Copy,
+    SelectAll,
+    MoveLineUp,
+    MoveLineDown,
+    DeleteLine,
+    JumpTop,
+    JumpBottom,
 }
 
 impl Command {
     /// Every command, in palette order.
-    const ALL: [Command; 28] = [
+    const ALL: [Command; 72] = [
+        Command::Undo,
+        Command::Redo,
         Command::New,
         Command::Open,
         Command::OpenFolder,
         Command::Save,
         Command::SaveAs,
         Command::ExportHtml,
+        Command::ExportPdf,
+        Command::Print,
         Command::Find,
         Command::Replace,
         Command::SearchFolder,
@@ -212,40 +284,119 @@ impl Command {
         Command::AlignLeft,
         Command::AlignCenter,
         Command::AlignRight,
+        Command::Heading(1),
+        Command::Heading(2),
+        Command::Heading(3),
+        Command::Heading(4),
+        Command::Heading(5),
+        Command::Heading(6),
+        Command::Paragraph,
+        Command::HeadingUp,
+        Command::HeadingDown,
+        Command::BulletList,
+        Command::OrderedList,
+        Command::TaskList,
+        Command::BlockQuote,
+        Command::TaskStatus,
+        Command::CodeBlock,
+        Command::MathBlock,
+        Command::Table,
+        Command::HorizontalRule,
+        Command::TableOfContents,
+        Command::Indent,
+        Command::Outdent,
+        Command::Bold,
+        Command::Italic,
+        Command::Underline,
+        Command::Strikethrough,
+        Command::InlineCode,
+        Command::InlineMath,
+        Command::Superscript,
+        Command::Subscript,
+        Command::Link,
+        Command::Image,
+        Command::Comment,
+        Command::Cut,
+        Command::Copy,
+        Command::SelectAll,
+        Command::MoveLineUp,
+        Command::MoveLineDown,
+        Command::DeleteLine,
+        Command::JumpTop,
+        Command::JumpBottom,
     ];
 
     /// What the palette lists it as.
-    fn label(self, lang: Lang) -> &'static str {
+    fn label(self, lang: Lang) -> Cow<'static, str> {
         let s = strings(lang);
         match self {
-            Command::New => s.item_new_file,
-            Command::Open => s.item_open,
-            Command::OpenFolder => s.item_open_folder,
-            Command::Save => s.item_save,
-            Command::SaveAs => s.item_save_as,
-            Command::ExportHtml => s.item_export_html,
-            Command::Find => s.item_find,
-            Command::Replace => s.item_replace,
-            Command::SearchFolder => s.item_search_folder,
-            Command::SourceMode => s.item_source_mode,
-            Command::ToggleSidebar => s.item_toggle_sidebar,
-            Command::Settings => s.settings,
-            Command::About => s.item_about,
-            Command::ZoomIn => s.item_zoom_in,
-            Command::ZoomOut => s.item_zoom_out,
-            Command::ZoomReset => s.item_zoom_reset,
-            Command::Fullscreen => s.item_fullscreen,
-            Command::LightTheme => s.light,
-            Command::DarkTheme => s.dark,
-            Command::CloseTab => s.item_close_tab,
-            Command::TableRow => s.item_table_row,
-            Command::TableColumn => s.item_table_column,
-            Command::TableRowDelete => s.item_table_row_delete,
-            Command::TableColumnDelete => s.item_table_column_delete,
-            Command::LineEnding => s.item_line_ending,
-            Command::AlignLeft => s.item_align_left,
-            Command::AlignCenter => s.item_align_center,
-            Command::AlignRight => s.item_align_right,
+            Command::Undo => s.item_undo.into(),
+            Command::Redo => s.item_redo.into(),
+            Command::New => s.item_new_file.into(),
+            Command::Open => s.item_open.into(),
+            Command::OpenFolder => s.item_open_folder.into(),
+            Command::Save => s.item_save.into(),
+            Command::SaveAs => s.item_save_as.into(),
+            Command::ExportHtml => s.item_export_html.into(),
+            Command::ExportPdf => s.item_export_pdf.into(),
+            Command::Print => s.item_print.into(),
+            Command::Find => s.item_find.into(),
+            Command::Replace => s.item_replace.into(),
+            Command::SearchFolder => s.item_search_folder.into(),
+            Command::SourceMode => s.item_source_mode.into(),
+            Command::ToggleSidebar => s.item_toggle_sidebar.into(),
+            Command::Settings => s.settings.into(),
+            Command::About => s.item_about.into(),
+            Command::ZoomIn => s.item_zoom_in.into(),
+            Command::ZoomOut => s.item_zoom_out.into(),
+            Command::ZoomReset => s.item_zoom_reset.into(),
+            Command::Fullscreen => s.item_fullscreen.into(),
+            Command::LightTheme => s.light.into(),
+            Command::DarkTheme => s.dark.into(),
+            Command::CloseTab => s.item_close_tab.into(),
+            Command::TableRow => s.item_table_row.into(),
+            Command::TableColumn => s.item_table_column.into(),
+            Command::TableRowDelete => s.item_table_row_delete.into(),
+            Command::TableColumnDelete => s.item_table_column_delete.into(),
+            Command::LineEnding => s.item_line_ending.into(),
+            Command::AlignLeft => s.item_align_left.into(),
+            Command::AlignCenter => s.item_align_center.into(),
+            Command::AlignRight => s.item_align_right.into(),
+            Command::Heading(level) => s.heading(level).into(),
+            Command::Paragraph => s.item_paragraph.into(),
+            Command::HeadingUp => s.item_heading_up.into(),
+            Command::HeadingDown => s.item_heading_down.into(),
+            Command::BulletList => s.item_bullet_list.into(),
+            Command::OrderedList => s.item_ordered_list.into(),
+            Command::TaskList => s.item_task_list.into(),
+            Command::TaskStatus => s.item_task_status.into(),
+            Command::BlockQuote => s.item_block_quote.into(),
+            Command::CodeBlock => s.item_code_block.into(),
+            Command::MathBlock => s.item_math_block.into(),
+            Command::Table => s.item_table.into(),
+            Command::HorizontalRule => s.item_horizontal_rule.into(),
+            Command::TableOfContents => s.item_toc.into(),
+            Command::Indent => s.item_indent.into(),
+            Command::Outdent => s.item_outdent.into(),
+            Command::Bold => s.item_bold.into(),
+            Command::Italic => s.item_italic.into(),
+            Command::Underline => s.item_underline.into(),
+            Command::Strikethrough => s.item_strikethrough.into(),
+            Command::InlineCode => s.item_inline_code.into(),
+            Command::InlineMath => s.item_inline_math.into(),
+            Command::Superscript => s.item_superscript.into(),
+            Command::Subscript => s.item_subscript.into(),
+            Command::Link => s.item_link.into(),
+            Command::Image => s.item_image.into(),
+            Command::Comment => s.item_comment.into(),
+            Command::Cut => s.item_cut.into(),
+            Command::Copy => s.item_copy.into(),
+            Command::SelectAll => s.item_select_all.into(),
+            Command::MoveLineUp => s.item_move_line_up.into(),
+            Command::MoveLineDown => s.item_move_line_down.into(),
+            Command::DeleteLine => s.item_delete_line.into(),
+            Command::JumpTop => s.item_jump_top.into(),
+            Command::JumpBottom => s.item_jump_bottom.into(),
         }
     }
 }
@@ -311,6 +462,8 @@ struct Shell {
     tree: Vec<TreeEntry>,
     sidebar_visible: bool,
     sidebar_tab: SidebarTab,
+    /// Whether the bottom status bar is drawn.
+    statusbar: bool,
     /// Width of the sidebar as last drawn.
     sidebar_width: f32,
     /// Editor font size; zoom changes it.
@@ -355,6 +508,8 @@ struct Shell {
     focus_mode: bool,
     /// Whether the view keeps the caret's line centered.
     typewriter: bool,
+    /// Whether the page refuses edits (selection and copying still work).
+    readonly: bool,
     /// Saved versions of files, on disk.
     history: VersionHistory,
     /// The active document's versions, newest first.
@@ -369,6 +524,10 @@ struct Shell {
     autosave_at: std::time::Instant,
     /// Last window size, saved on exit.
     window_size: egui::Vec2,
+    /// Temporary print PDFs are removed on normal application exit.
+    print_temps: Vec<PathBuf>,
+    /// Short export status shown in the footer.
+    export_status: Option<String>,
     /// The window edge the pointer is dragging, while the system resizes.
     resize: Option<egui::viewport::ResizeDirection>,
     /// Whether the native window chrome was applied; it needs a window.
@@ -377,13 +536,26 @@ struct Shell {
 
 impl Shell {
     fn new(prefs: colamd_config::Preferences) -> Self {
+        let mut shell = Self::blank(prefs);
+        shell.recovered = tabs::recover(&recovery_root());
+        // A path on the command line wins over the last session's documents.
+        if std::env::args_os().len() > 1 {
+            shell.open_arguments();
+        } else {
+            shell.open_session();
+        }
+        shell
+    }
+
+    /// A fresh shell with no documents; [`Shell::new`] restores the session.
+    fn blank(prefs: colamd_config::Preferences) -> Self {
         let tokens = Tokens::preset(&prefs.theme).unwrap_or_else(Tokens::light);
         let window_size = prefs
             .window_size
             .map_or(egui::vec2(1040.0, 807.0), |(w, h)| egui::vec2(w, h));
         let (font_size, line_height, content_width) =
             (prefs.font_size, prefs.line_height, prefs.content_width);
-        let mut shell = Self {
+        Self {
             lang: if prefs.lang == "zh" {
                 Lang::Zh
             } else {
@@ -400,6 +572,7 @@ impl Shell {
             expanded: BTreeSet::new(),
             tree: Vec::new(),
             sidebar_tab: SidebarTab::Files,
+            statusbar: true,
             sidebar_width: tokens.layout.sidebar_width,
             font_size,
             line_height,
@@ -423,23 +596,19 @@ impl Shell {
             source: false,
             focus_mode: false,
             typewriter: false,
+            readonly: false,
             history: VersionHistory::new(&history_root()),
             versions: Vec::new(),
             versions_open: false,
-            recovered: tabs::recover(&recovery_root()),
+            recovered: Vec::new(),
             backup_at: std::time::Instant::now(),
             autosave_at: std::time::Instant::now(),
             window_size,
+            print_temps: Vec::new(),
+            export_status: None,
             resize: None,
             chrome_applied: false,
-        };
-        // A path on the command line wins over the last session's documents.
-        if std::env::args_os().len() > 1 {
-            shell.open_arguments();
-        } else {
-            shell.open_session();
         }
-        shell
     }
 
     /// Reopens the documents of the last run, skipping ones that are gone.
@@ -486,11 +655,14 @@ impl Shell {
     /// Applies a Paragraph or Format command to the active editor's
     /// selection and leaves the caret on the command's result.
     fn apply_command(&mut self, ctx: &egui::Context, command: TextCommand) {
+        if self.readonly || self.source || self.palette.open || self.modal_open() {
+            return;
+        }
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
         let id = editor::edit_id(tab.id);
-        let selection = char_selection(ctx, id);
+        let selection = editor::selection(ctx, id);
         let outcome = match command {
             TextCommand::Wrap(prefix, suffix) => {
                 Some(commands::toggle_wrap(&tab.text, selection, prefix, suffix))
@@ -519,25 +691,87 @@ impl Shell {
             TextCommand::TableCell(backward) => {
                 commands::table_next_cell(&tab.text, selection, backward)
             }
+            TextCommand::InsertBlock(block, caret) => {
+                Some(commands::insert_block(&tab.text, selection, block, caret))
+            }
+            TextCommand::ShiftHeading(delta) => {
+                Some(commands::shift_heading(&tab.text, selection, delta))
+            }
+            TextCommand::MoveLines(up) => commands::move_lines(&tab.text, selection, up),
+            TextCommand::DeleteLine => Some(commands::delete_lines(&tab.text, selection)),
+            TextCommand::TaskStatus => Some(commands::toggle_task(&tab.text, selection)),
         };
+        self.apply_outcome(ctx, id, outcome);
+    }
+
+    /// Writes a text command's outcome into the active tab and tells the
+    /// editor and its undo history about the edit made outside the TextEdit.
+    fn apply_outcome(
+        &mut self,
+        ctx: &egui::Context,
+        id: egui::Id,
+        outcome: Option<commands::Outcome>,
+    ) {
         let Some(outcome) = outcome else {
+            return;
+        };
+        let Some(tab) = self.active_tab_mut() else {
             return;
         };
         tab.text = outcome.text;
         tab.edited();
-        store_selection(ctx, id, outcome.selection);
+        editor::select_chars(ctx, id, outcome.selection, true);
+        editor::text_replaced(ctx, id, None);
         // The edit came from outside the TextEdit; tell its undo history.
         editor::feed_undo(ctx, id, &tab.text);
+    }
+
+    /// Asks for an image file and inserts a Markdown image reference for it at
+    /// the caret, replacing any selection.
+    fn insert_image(&mut self, ctx: &egui::Context) {
+        if self.readonly || self.source || self.palette.open || self.modal_open() {
+            return;
+        }
+        let Some((id, document)) = self
+            .active_tab()
+            .map(|tab| (editor::edit_id(tab.id), tab.path.clone()))
+        else {
+            return;
+        };
+        let Some(image) = rfd::FileDialog::new()
+            .add_filter(strings(self.lang).image_filter, IMAGE_EXTENSIONS)
+            .pick_file()
+        else {
+            return;
+        };
+        if !image.is_file() {
+            return;
+        }
+        let image = tabs::plain(&image);
+        // Only edit the tab the dialog was opened for.
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        if editor::edit_id(tab.id) != id {
+            return;
+        }
+        let selection = editor::selection(ctx, id);
+        let markdown = image_markdown(document.as_deref(), &image);
+        let outcome = insert_at(&tab.text, selection, &markdown);
+        self.apply_outcome(ctx, id, Some(outcome));
     }
 
     /// Copies the active editor's selection to the clipboard; with `cut`,
     /// also deletes it.
     fn copy_selection(&mut self, ctx: &egui::Context, cut: bool) {
+        if cut && self.readonly {
+            return;
+        }
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
         let id = editor::edit_id(tab.id);
-        let selection = char_selection(ctx, id);
+        let selection = editor::selection(ctx, id);
         if selection.is_empty() {
             return;
         }
@@ -546,7 +780,10 @@ impl Shell {
         if cut {
             tab.text.replace_range(bytes, "");
             tab.edited();
-            store_selection(ctx, id, selection.start..selection.start);
+            editor::select_chars(ctx, id, selection.start..selection.start, true);
+            editor::text_replaced(ctx, id, None);
+            // The cut came from outside the TextEdit; tell its undo history.
+            editor::feed_undo(ctx, id, &tab.text);
         }
     }
 
@@ -554,8 +791,26 @@ impl Shell {
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
+        let id = editor::edit_id(tab.id);
+        // In segmented mode the whole document is split across editors, so
+        // "all" means the focused cell or text segment.
+        if let Some(range) = editor::active_range(ctx, id) {
+            editor::select_chars(ctx, id, range, true);
+            return;
+        }
         let chars = tab.text.chars().count();
-        store_selection(ctx, editor::edit_id(tab.id), 0..chars);
+        editor::select_chars(ctx, id, 0..chars, true);
+    }
+
+    /// Switches the active tab between LF and CRLF; read-only mode leaves the
+    /// document alone.
+    fn toggle_line_ending(&mut self) {
+        if self.readonly {
+            return;
+        }
+        if let Some(tab) = self.active_tab_mut() {
+            tab.toggle_line_ending();
+        }
     }
 
     // ── Documents ─────────────────────────────────────────────────────
@@ -667,13 +922,65 @@ impl Shell {
         };
         let id = self.tabs[index].id;
         match Tab::open(id, path.clone()) {
-            Ok(tab) => {
+            Ok(mut tab) => {
+                // Widget memory is keyed by the stable tab id; never let a
+                // replacement buffer reuse the previous revision's spans.
+                tab.revision = self.tabs[index].revision.wrapping_add(1);
                 self.tabs[index] = tab;
                 // The old cursor pointed into text that no longer exists.
-                TextEditState::default().store(ctx, editor::edit_id(id));
+                editor::reset_state(ctx, editor::edit_id(id));
             }
             Err(error) => self.error = Some((path, error.to_string())),
         }
+    }
+
+    /// Reads the active tab's file again, asking first when it has edits.
+    fn reload_active(&mut self, ctx: &egui::Context) {
+        let Some(index) = self.active else {
+            return;
+        };
+        if self.tabs[index].is_dirty() {
+            self.prompt = Some(Pending::Reload(index));
+        } else {
+            self.reload(index, ctx);
+        }
+    }
+
+    /// Saves every tab that has both a path and unsaved changes.
+    fn save_all(&mut self) {
+        let dirty: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| tab.is_dirty() && tab.path.is_some())
+            .map(|(index, _)| index)
+            .collect();
+        for index in dirty {
+            if let Some(path) = self.tabs[index].path.clone() {
+                self.save_to(index, path);
+            }
+        }
+    }
+
+    /// Shows the active tab's file in the system file manager.
+    fn reveal_active(&mut self) {
+        let Some(path) = self.active_tab().and_then(|tab| tab.path.clone()) else {
+            return;
+        };
+        if let Err(error) = colamd_fs::reveal_in_explorer(&path) {
+            self.error = Some((path, error.to_string()));
+        }
+    }
+
+    /// Puts the caret at the start or the end of the active document.
+    fn jump(&mut self, ctx: &egui::Context, end: bool) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let id = editor::edit_id(tab.id);
+        let caret = if end { tab.text.chars().count() } else { 0 };
+        editor::select_chars(ctx, id, caret..caret, true);
+        self.focus = true;
     }
 
     fn activate(&mut self, index: usize) {
@@ -685,6 +992,15 @@ impl Shell {
         self.tabs.push(Tab::new(self.next_id));
         self.next_id += 1;
         self.activate(self.tabs.len() - 1);
+    }
+
+    /// Starts another copy of the editor in its own window.
+    fn new_window(&mut self) {
+        let result = std::env::current_exe()
+            .and_then(|exe| std::process::Command::new(&exe).spawn().map(|_| exe));
+        if let Err(error) = result {
+            self.error = Some((PathBuf::from("colamd"), error.to_string()));
+        }
     }
 
     /// Closes a tab; one with unsaved changes asks first.
@@ -775,6 +1091,59 @@ impl Shell {
         }
     }
 
+    fn export_pdf(&mut self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let title = tab.name(self.untitled()).to_owned();
+        let markdown = tab.text.clone();
+        let source = tab.path.clone();
+        let default_name = title
+            .strip_suffix(".md")
+            .or_else(|| title.strip_suffix(".markdown"))
+            .unwrap_or(&title);
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("PDF", &["pdf"])
+            .set_file_name(format!("{default_name}.pdf"))
+            .save_file()
+        else {
+            return;
+        };
+        match pdf_export::write_pdf(&markdown, &title, &path, source.as_deref()) {
+            Ok(()) => {
+                self.export_status = Some(format!("PDF: {}", path.display()));
+            }
+            Err(error) => self.error = Some((path, error)),
+        }
+    }
+
+    fn print_pdf(&mut self) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let title = tab.name(self.untitled()).to_owned();
+        let markdown = tab.text.clone();
+        let source = tab.path.clone();
+        let path = std::env::temp_dir().join(format!(
+            "colamd-print-{}-{}-{}.pdf",
+            std::process::id(),
+            self.active.unwrap_or(0),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_millis())
+                .unwrap_or(0)
+        ));
+        if let Err(error) = pdf_export::write_pdf(&markdown, &title, &path, source.as_deref()) {
+            self.error = Some((path, error));
+            return;
+        }
+        if chrome::print_pdf(&path).is_err() {
+            let message = strings(self.lang).print_failed.to_string();
+            self.error = Some((path.clone(), message));
+        }
+        self.print_temps.push(path);
+    }
+
     // ── Unsaved changes ───────────────────────────────────────────────
 
     /// The dirty tab the prompt asks about, if any is left.
@@ -789,6 +1158,11 @@ impl Shell {
             Pending::Delete(path) => self.tabs.iter().position(|tab| {
                 tab.is_dirty() && tab.path.as_ref().is_some_and(|open| open.starts_with(path))
             }),
+            Pending::Reload(index) => self
+                .tabs
+                .get(*index)
+                .filter(|tab| tab.is_dirty())
+                .map(|_| *index),
         }
     }
 
@@ -798,6 +1172,7 @@ impl Shell {
             Some(Pending::Close(index)) => self.remove_tab(index),
             Some(Pending::Quit) => ctx.send_viewport_cmd(ViewportCommand::Close),
             Some(Pending::Delete(path)) => self.delete_tree_path(path),
+            Some(Pending::Reload(index)) => self.reload(index, ctx),
             None => {}
         }
     }
@@ -951,8 +1326,12 @@ impl Shell {
     }
 
     fn set_font_size(&mut self, size: f32) {
-        self.font_size = size.clamp(8.0, 32.0);
-        self.prefs.font_size = self.font_size;
+        let size = clamp_font_size(size);
+        if size == self.font_size && size == self.prefs.font_size {
+            return;
+        }
+        self.font_size = size;
+        self.prefs.font_size = size;
         self.persist();
     }
 
@@ -990,12 +1369,14 @@ impl Shell {
     }
 
     fn zoom(&mut self, step: f32) {
-        // The bounds the editor has always used.
-        self.font_size = (self.font_size + step).clamp(8.0, 32.0);
+        self.set_font_size(self.font_size + step);
     }
 
+    /// Back to 100%, the editor's default size. Zoom and the font-size
+    /// preference are the same persisted value, so the saved preference
+    /// cannot serve as the baseline here.
     fn reset_zoom(&mut self) {
-        self.font_size = self.prefs.font_size;
+        self.set_font_size(colamd_config::Preferences::default().font_size);
     }
 
     // ── Input ─────────────────────────────────────────────────────────
@@ -1009,6 +1390,7 @@ impl Shell {
             open,
             save,
             new,
+            new_tab,
             close,
             sidebar,
             fullscreen,
@@ -1019,12 +1401,16 @@ impl Shell {
             find,
             source,
             replace,
+            print,
             palette,
             indent,
             outdent,
             bold,
             italic,
             link,
+            math_block,
+            move_up,
+            move_down,
         ) = ctx.input_mut(|input| {
             (
                 input.consume_key(cmd | Modifiers::SHIFT, Key::S),
@@ -1032,6 +1418,7 @@ impl Shell {
                 input.consume_key(cmd, Key::O),
                 input.consume_key(cmd, Key::S),
                 input.consume_key(cmd, Key::N),
+                input.consume_key(cmd, Key::T),
                 input.consume_key(cmd, Key::W),
                 input.consume_key(cmd | Modifiers::SHIFT, Key::B),
                 input.consume_key(Modifiers::NONE, Key::F11),
@@ -1042,12 +1429,16 @@ impl Shell {
                 input.consume_key(cmd, Key::F),
                 input.consume_key(cmd, Key::Slash),
                 input.consume_key(cmd, Key::H),
+                input.consume_key(cmd | Modifiers::SHIFT | Modifiers::ALT, Key::P),
                 input.consume_key(cmd | Modifiers::SHIFT, Key::P),
                 input.consume_key(cmd, Key::CloseBracket),
                 input.consume_key(cmd, Key::OpenBracket),
                 input.consume_key(cmd, Key::B),
                 input.consume_key(cmd, Key::I),
                 input.consume_key(cmd, Key::K),
+                input.consume_key(cmd | Modifiers::SHIFT, Key::M),
+                input.consume_key(Modifiers::ALT, Key::ArrowUp),
+                input.consume_key(Modifiers::ALT, Key::ArrowDown),
             )
         });
         if save_as {
@@ -1056,13 +1447,16 @@ impl Shell {
         if export {
             self.export_html();
         }
+        if print {
+            self.print_pdf();
+        }
         if open {
             self.pick_file();
         }
         if save {
             self.save();
         }
-        if new {
+        if new || new_tab {
             self.new_file();
         }
         if close && let Some(index) = self.active {
@@ -1113,7 +1507,17 @@ impl Shell {
         if link {
             self.apply_command(ctx, TextCommand::Link);
         }
+        if math_block {
+            self.apply_command(ctx, TextCommand::InsertBlock("$$\n\n$$", 3));
+        }
+        if move_up {
+            self.apply_command(ctx, TextCommand::MoveLines(true));
+        }
+        if move_down {
+            self.apply_command(ctx, TextCommand::MoveLines(false));
+        }
         self.handle_tab(ctx);
+        self.handle_enter(ctx);
         if ctx.input_mut(|input| input.consume_key(cmd, Key::Comma)) {
             self.settings = true;
         }
@@ -1123,29 +1527,99 @@ impl Shell {
     /// both. Only while the editor has the focus, so fields and menus keep
     /// their own meaning for the key.
     fn handle_tab(&mut self, ctx: &egui::Context) {
-        let Some(tab) = self.active_tab() else {
+        if self.readonly || self.source || self.palette.open || self.modal_open() {
+            return;
+        }
+        let Some(index) = self.active else {
+            return;
+        };
+        let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
         let id = editor::edit_id(tab.id);
-        if !ctx.memory(|memory| memory.has_focus(id)) {
+        let segmented = editor::is_segmented(ctx, id);
+        let focused = if segmented {
+            editor::has_editor_focus(ctx, id)
+        } else {
+            ctx.memory(|memory| memory.has_focus(id))
+        };
+        if !focused {
             return;
         }
-        let selection = char_selection(ctx, id);
-        let table = commands::in_table(&tab.text, selection);
         let backward = ctx.input_mut(|input| input.consume_key(Modifiers::SHIFT, Key::Tab));
         let forward =
             !backward && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Tab));
         if !(backward || forward) {
             return;
         }
-        self.apply_command(
-            ctx,
-            match (table, backward) {
-                (true, backward) => TextCommand::TableCell(backward),
-                (false, true) => TextCommand::Outdent,
-                (false, false) => TextCommand::Indent,
-            },
-        );
+        if segmented
+            && !self.readonly
+            && let Some(changed) = editor::navigate_table(ctx, id, &mut tab.text, backward)
+        {
+            if changed {
+                tab.edited();
+                editor::feed_undo(ctx, id, &tab.text);
+            }
+            return;
+        }
+        let selection = editor::selection(ctx, id);
+        let table = commands::in_table(&tab.text, selection);
+        if segmented && table {
+            self.apply_command(ctx, TextCommand::TableCell(backward));
+        } else {
+            self.apply_command(
+                ctx,
+                if backward {
+                    TextCommand::Outdent
+                } else {
+                    TextCommand::Indent
+                },
+            );
+        }
+    }
+
+    /// Enter on a list item, task or blockquote line continues its marker on
+    /// the next line, and clears an empty item to leave the block. Runs before
+    /// the editor draws, so the TextEdit sees the final text and cursor.
+    fn handle_enter(&mut self, ctx: &egui::Context) {
+        if self.readonly || self.source || self.palette.open || self.modal_open() {
+            return;
+        }
+        let Some(index) = self.active else {
+            return;
+        };
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        let id = editor::edit_id(tab.id);
+        if editor::is_segmented(ctx, id) || !ctx.memory(|memory| memory.has_focus(id)) {
+            return;
+        }
+        // `consume_key` ignores extra Shift/Alt, so require plain Enter and no
+        // IME composition first; an IME uses Enter to accept its candidate.
+        let plain = ctx.input(|input| {
+            input.modifiers == Modifiers::NONE
+                && input.key_pressed(Key::Enter)
+                && !input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, Event::Ime(_)))
+        });
+        if !plain {
+            return;
+        }
+        let selection = editor::selection(ctx, id);
+        let Some(outcome) = commands::continue_block(&tab.text, selection) else {
+            return;
+        };
+        if !ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter)) {
+            return;
+        }
+        tab.text = outcome.text;
+        tab.edited();
+        editor::select_chars(ctx, id, outcome.selection, true);
+        // The edit came from outside the TextEdit; tell its undo history.
+        editor::feed_undo(ctx, id, &tab.text);
     }
 
     fn open_palette(&mut self) {
@@ -1382,7 +1856,7 @@ impl Shell {
         self.find.open = false;
         self.find.focus = false;
         if let Some(tab) = self.active_tab() {
-            ctx.memory_mut(|memory| memory.request_focus(editor::edit_id(tab.id)));
+            editor::focus(ctx, editor::edit_id(tab.id));
         }
     }
 
@@ -1480,16 +1954,22 @@ impl Shell {
 
     fn menu_bar(&mut self, ui: &mut Ui) {
         let s = strings(self.lang);
-        ui.menu_button(s.menu_file, |ui| self.file_menu(ui));
-        ui.menu_button(s.menu_edit, |ui| self.edit_menu(ui));
-        ui.menu_button(s.menu_paragraph, |ui| self.paragraph_menu(ui));
-        ui.menu_button(s.menu_format, |ui| self.format_menu(ui));
-        ui.menu_button(s.menu_view, |ui| self.view_menu(ui));
-        ui.menu_button(s.theme, |ui| self.theme_menu(ui));
-        ui.menu_button(s.menu_help, |ui| self.help_menu(ui));
+        ui.menu_button(s.menu_file, |ui| {
+            menu_frame(ui, |ui| self.file_menu_items(ui))
+        });
+        ui.menu_button(s.menu_edit, |ui| menu_frame(ui, |ui| self.edit_menu(ui)));
+        ui.menu_button(s.menu_paragraph, |ui| {
+            menu_frame(ui, |ui| self.paragraph_menu(ui))
+        });
+        ui.menu_button(s.menu_format, |ui| {
+            menu_frame(ui, |ui| self.format_menu(ui))
+        });
+        ui.menu_button(s.menu_view, |ui| menu_frame(ui, |ui| self.view_menu(ui)));
+        ui.menu_button(s.theme, |ui| menu_frame(ui, |ui| self.theme_menu(ui)));
+        ui.menu_button(s.menu_help, |ui| menu_frame(ui, |ui| self.help_menu(ui)));
     }
 
-    fn file_menu(&mut self, ui: &mut Ui) {
+    fn file_menu_items(&mut self, ui: &mut Ui) {
         let s = strings(self.lang);
         let muted = style::color(self.tokens().colors.text_tertiary);
         let (active, tabs) = (self.active.is_some(), !self.tabs.is_empty());
@@ -1502,7 +1982,10 @@ impl Shell {
         if ui.add(menu_item(s.item_open_folder, "")).clicked() {
             self.pick_folder();
         }
-        ui.separator();
+        if ui.add(menu_item(s.item_new_window, "")).clicked() {
+            self.new_window();
+        }
+        menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_save, "Ctrl+S"))
             .clicked()
@@ -1515,11 +1998,47 @@ impl Shell {
         {
             self.save_as_active();
         }
+        let unsaved = self
+            .tabs
+            .iter()
+            .any(|tab| tab.is_dirty() && tab.path.is_some());
+        if ui
+            .add_enabled(unsaved, menu_item(s.item_save_all, ""))
+            .clicked()
+        {
+            self.save_all();
+        }
+        menu_separator(ui);
+        if ui
+            .add_enabled(active, menu_item(s.item_reload, ""))
+            .clicked()
+        {
+            self.reload_active(ui.ctx());
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_open_location, ""))
+            .clicked()
+        {
+            self.reveal_active();
+        }
+        menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_export_html, "Ctrl+Shift+E"))
             .clicked()
         {
             self.export_html();
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_export_pdf, ""))
+            .clicked()
+        {
+            self.export_pdf();
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_print, "Ctrl+Shift+Alt+P"))
+            .clicked()
+        {
+            self.print_pdf();
         }
         if ui
             .add_enabled(active, menu_item(s.version_history, ""))
@@ -1534,12 +2053,12 @@ impl Shell {
         {
             self.close_tab(index);
         }
-        ui.separator();
+        menu_separator(ui);
         if ui.add(menu_item(s.settings, "Ctrl+,")).clicked() {
             self.settings = true;
         }
         if !self.prefs.recent_files.is_empty() {
-            ui.separator();
+            menu_separator(ui);
             ui.add(egui::Label::new(
                 RichText::new(s.recent_files)
                     .text_style(TextStyle::Small)
@@ -1564,10 +2083,10 @@ impl Shell {
 
     fn view_menu(&mut self, ui: &mut Ui) {
         let s = strings(self.lang);
-        let tokens = self.tokens();
-        // A gutter for the check marks, so a toggle and a plain entry keep
-        // their labels in one column (egui's checkbox pushes toggles right).
-        ui.spacing_mut().button_padding.x += tokens.control.space_lg;
+        if ui.add(menu_item(s.item_new_tab, "Ctrl+T")).clicked() {
+            self.new_file();
+        }
+        menu_separator(ui);
         if ui.add(menu_item(s.item_zoom_in, "Ctrl+=")).clicked() {
             self.zoom(1.0);
         }
@@ -1580,10 +2099,9 @@ impl Shell {
         if ui.add(menu_item(s.item_fullscreen, "F11")).clicked() {
             toggle_fullscreen(ui.ctx());
         }
-        ui.separator();
+        menu_separator(ui);
         if check_item(
             ui,
-            &tokens,
             self.sidebar_visible,
             s.item_toggle_sidebar,
             "Ctrl+Shift+B",
@@ -1591,20 +2109,28 @@ impl Shell {
             self.set_sidebar(!self.sidebar_visible);
         }
         let outline = self.sidebar_visible && self.sidebar_tab == SidebarTab::Outline;
-        if check_item(ui, &tokens, outline, s.outline, "") {
+        if check_item(ui, outline, s.outline, "") {
             self.toggle_outline();
         }
         let source = self.source;
-        if check_item(ui, &tokens, source, s.item_source_mode, "Ctrl+/") {
+        if check_item(ui, source, s.item_source_mode, "Ctrl+/") {
             self.source = !source;
         }
         let focus = self.focus_mode;
-        if check_item(ui, &tokens, focus, s.item_focus_mode, "") {
+        if check_item(ui, focus, s.item_focus_mode, "") {
             self.focus_mode = !focus;
         }
         let typewriter = self.typewriter;
-        if check_item(ui, &tokens, typewriter, s.item_typewriter_mode, "") {
+        if check_item(ui, typewriter, s.item_typewriter_mode, "") {
             self.typewriter = !typewriter;
+        }
+        let readonly = self.readonly;
+        if check_item(ui, readonly, s.item_readonly_mode, "") {
+            self.readonly = !readonly;
+        }
+        let statusbar = self.statusbar;
+        if check_item(ui, statusbar, s.item_status_bar, "") {
+            self.statusbar = !statusbar;
         }
         if ui
             .add(menu_item(s.command_palette, "Ctrl+Shift+P"))
@@ -1617,6 +2143,25 @@ impl Shell {
     fn edit_menu(&mut self, ui: &mut Ui) {
         let s = strings(self.lang);
         let active = self.active.is_some();
+        let (undo, redo) = match self.active_tab() {
+            Some(tab) if !self.readonly => {
+                editor::history_available(ui.ctx(), editor::edit_id(tab.id), &tab.text)
+            }
+            _ => (false, false),
+        };
+        if ui
+            .add_enabled(undo, menu_item(s.item_undo, "Ctrl+Z"))
+            .clicked()
+        {
+            self.history(ui.ctx(), false);
+        }
+        if ui
+            .add_enabled(redo, menu_item(s.item_redo, "Ctrl+Y"))
+            .clicked()
+        {
+            self.history(ui.ctx(), true);
+        }
+        menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_copy, "Ctrl+C"))
             .clicked()
@@ -1635,7 +2180,39 @@ impl Shell {
         {
             self.select_all(ui.ctx());
         }
-        ui.separator();
+        menu_separator(ui);
+        if ui
+            .add_enabled(active, menu_item(s.item_move_line_up, "Alt+↑"))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::MoveLines(true));
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_move_line_down, "Alt+↓"))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::MoveLines(false));
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_delete_line, ""))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::DeleteLine);
+        }
+        menu_separator(ui);
+        if ui
+            .add_enabled(active, menu_item(s.item_jump_top, "Ctrl+Home"))
+            .clicked()
+        {
+            self.jump(ui.ctx(), false);
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_jump_bottom, "Ctrl+End"))
+            .clicked()
+        {
+            self.jump(ui.ctx(), true);
+        }
+        menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_find, "Ctrl+F"))
             .clicked()
@@ -1659,40 +2236,97 @@ impl Shell {
         }
     }
 
+    /// Undoes or redoes one step in the focused editor widget.
+    fn history(&mut self, ctx: &egui::Context, redo: bool) {
+        if self.readonly {
+            return;
+        }
+        let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) else {
+            return;
+        };
+        let id = editor::edit_id(tab.id);
+        if !editor::history_step(ctx, id, &mut tab.text, redo) {
+            return;
+        }
+        tab.edited();
+        let selection = editor::selection(ctx, id);
+        self.jump = Some(editor::Jump::Range(byte_range(&tab.text, selection)));
+        self.focus = true;
+    }
+
     fn paragraph_menu(&mut self, ui: &mut Ui) {
         let s = strings(self.lang);
         let active = self.active.is_some();
         for level in 1..=6u8 {
-            let label = format!("{} {level}", s.item_heading);
-            if ui.add_enabled(active, menu_item(&label, "")).clicked() {
+            let label = s.heading(level);
+            if ui
+                .add_enabled(
+                    active,
+                    menu_item(&label, "").marker(HEADING_MARKERS[level as usize - 1]),
+                )
+                .clicked()
+            {
                 self.apply_command(ui.ctx(), TextCommand::Heading(Some(level)));
             }
         }
         if ui
-            .add_enabled(active, menu_item(s.item_paragraph, ""))
+            .add_enabled(active, menu_item(s.item_paragraph, "").marker("¶"))
             .clicked()
         {
             self.apply_command(ui.ctx(), TextCommand::Heading(None));
         }
-        ui.separator();
+        menu_separator(ui);
+        if ui
+            .add_enabled(active, menu_item(s.item_heading_up, "").marker("↑"))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::ShiftHeading(1));
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_heading_down, "").marker("↓"))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::ShiftHeading(-1));
+        }
+        menu_separator(ui);
         let prefixes = [
-            (s.item_bullet_list, "- "),
-            (s.item_ordered_list, "1. "),
-            (s.item_block_quote, "> "),
+            (s.item_bullet_list, "- ", "•"),
+            (s.item_ordered_list, "1. ", "1."),
+            (s.item_task_list, "- [ ] ", "[ ]"),
+            (s.item_block_quote, "> ", ">"),
         ];
-        for (label, prefix) in prefixes {
-            if ui.add_enabled(active, menu_item(label, "")).clicked() {
+        for (label, prefix, marker) in prefixes {
+            if ui
+                .add_enabled(active, menu_item(label, "").marker(marker))
+                .clicked()
+            {
                 self.apply_command(ui.ctx(), TextCommand::LinePrefix(prefix));
             }
         }
         if ui
-            .add_enabled(active, menu_item(s.item_code_block, ""))
+            .add_enabled(active, menu_item(s.item_task_status, "").marker("[x]"))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::TaskStatus);
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_code_block, "").marker("</>"))
             .clicked()
         {
             self.apply_command(ui.ctx(), TextCommand::Wrap("```\n", "\n```"));
         }
         if ui
-            .add_enabled(active, menu_item(s.item_table, ""))
+            .add_enabled(
+                active,
+                menu_item(s.item_math_block, "Ctrl+Shift+M").marker("$$"),
+            )
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::InsertBlock("$$\n\n$$", 3));
+        }
+        menu_separator(ui);
+        if ui
+            .add_enabled(active, menu_item(s.item_table, "").marker("T"))
             .clicked()
         {
             self.apply_command(ui.ctx(), TextCommand::Table);
@@ -1716,7 +2350,20 @@ impl Shell {
                 self.apply_command(ui.ctx(), TextCommand::AlignColumn(align));
             }
         }
-        ui.separator();
+        menu_separator(ui);
+        if ui
+            .add_enabled(active, menu_item(s.item_horizontal_rule, "").marker("---"))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::InsertBlock("---", 3));
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_toc, "").marker("TOC"))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::InsertBlock("[TOC]", 5));
+        }
+        menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_indent, "Ctrl+]"))
             .clicked()
@@ -1735,51 +2382,73 @@ impl Shell {
         let s = strings(self.lang);
         let active = self.active.is_some();
         let items = [
-            (s.item_bold, "Ctrl+B", TextCommand::Wrap("**", "**")),
-            (s.item_italic, "Ctrl+I", TextCommand::Wrap("*", "*")),
-            (s.item_strikethrough, "", TextCommand::Wrap("~~", "~~")),
-            (s.item_inline_code, "", TextCommand::Wrap("`", "`")),
-            (s.item_link, "Ctrl+K", TextCommand::Link),
+            (s.item_bold, "Ctrl+B", "B", TextCommand::Wrap("**", "**")),
+            (s.item_italic, "Ctrl+I", "I", TextCommand::Wrap("*", "*")),
+            (s.item_underline, "", "U", TextCommand::Wrap("<u>", "</u>")),
+            (s.item_strikethrough, "", "S", TextCommand::Wrap("~~", "~~")),
+            (s.item_inline_code, "", "</>", TextCommand::Wrap("`", "`")),
+            (s.item_inline_math, "", "$$", TextCommand::Wrap("$", "$")),
+            (
+                s.item_superscript,
+                "",
+                "x²",
+                TextCommand::Wrap("<sup>", "</sup>"),
+            ),
+            (
+                s.item_subscript,
+                "",
+                "x₂",
+                TextCommand::Wrap("<sub>", "</sub>"),
+            ),
+            (s.item_link, "Ctrl+K", "→", TextCommand::Link),
         ];
-        for (label, shortcut, command) in items {
-            if ui.add_enabled(active, menu_item(label, shortcut)).clicked() {
+        for (label, shortcut, marker, command) in items {
+            if ui
+                .add_enabled(active, menu_item(label, shortcut).marker(marker))
+                .clicked()
+            {
                 self.apply_command(ui.ctx(), command);
             }
         }
-        ui.separator();
+        if ui
+            .add_enabled(active, menu_item(s.item_image, "").marker("img"))
+            .clicked()
+        {
+            self.insert_image(ui.ctx());
+        }
+        menu_separator(ui);
+        if ui
+            .add_enabled(active, menu_item(s.item_comment, ""))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::Wrap("<!-- ", " -->"));
+        }
+        menu_separator(ui);
         if ui
             .add_enabled(active, menu_item(s.item_line_ending, ""))
             .clicked()
-            && let Some(tab) = self.active_tab_mut()
         {
-            tab.toggle_line_ending();
+            self.toggle_line_ending();
         }
     }
 
     fn theme_menu(&mut self, ui: &mut Ui) {
         let s = strings(self.lang);
-        let tokens = self.tokens();
-        ui.spacing_mut().button_padding.x += tokens.control.space_lg;
         let current = self.prefs.theme.as_str();
         let mut chosen = None;
-        if check_item(ui, &tokens, current == "Light", s.light, "") {
+        if check_item(ui, current == "Light", s.light, "") {
             chosen = Some("Light");
         }
-        if check_item(ui, &tokens, current == "Dark", s.dark, "") {
+        if check_item(ui, current == "Dark", s.dark, "") {
             chosen = Some("Dark");
         }
-        ui.separator();
-        // The whole preset catalog is long, so it scrolls inside the menu.
-        ScrollArea::vertical()
-            .id_salt("theme presets")
-            .max_height(420.0)
-            .show(ui, |ui| {
-                for theme in colamd_theme::Theme::presets().into_iter().skip(2) {
-                    if check_item(ui, &tokens, current == theme.name, theme.name, "") {
-                        chosen = Some(theme.name);
-                    }
-                }
-            });
+        menu_separator(ui);
+        // The menu frame already scrolls, so the preset catalog just flows.
+        for theme in colamd_theme::Theme::presets().into_iter().skip(2) {
+            if check_item(ui, current == theme.name, theme.name, "") {
+                chosen = Some(theme.name);
+            }
+        }
         if let Some(name) = chosen {
             self.set_theme(name);
         }
@@ -1865,9 +2534,18 @@ impl Shell {
     /// The sidebar's own view switches, kept under the document strip.
     fn sidebar_tabs(&mut self, ui: &mut Ui, tokens: &Tokens) {
         let s = strings(self.lang);
-        let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), tokens.layout.tab_height),
-            Sense::hover(),
+        let height = tokens.layout.tab_height + tokens.control.space_sm;
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
+        // The strip's hairline runs the whole width; an active tab paints its
+        // own rule over its half.
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - tokens.control.border_width / 2.0,
+            Stroke::new(
+                tokens.control.border_width,
+                style::color(tokens.colors.divider),
+            ),
         );
         let mut tabs = ui.new_child(
             UiBuilder::new()
@@ -1875,12 +2553,14 @@ impl Shell {
                 .max_rect(rect)
                 .layout(Layout::left_to_right(Align::Center)),
         );
+        tabs.spacing_mut().item_spacing.x = 0.0;
         let mut switch = None;
+        let width = rect.width() / 2.0;
         for (tab, label) in [
             (SidebarTab::Files, s.menu_file),
             (SidebarTab::Outline, s.outline),
         ] {
-            if sidebar_tab(&mut tabs, label, self.sidebar_tab == tab, tokens).clicked() {
+            if sidebar_tab(&mut tabs, label, self.sidebar_tab == tab, tokens, width).clicked() {
                 switch = Some(tab);
             }
         }
@@ -2018,15 +2698,12 @@ impl Shell {
         }
         // The section the caret is in: its heading is the last one above it.
         let line = self.active_tab().map_or(0, |tab| {
-            TextEditState::load(ui.ctx(), editor::edit_id(tab.id))
-                .and_then(|state| state.cursor.char_range())
-                .map_or(0, |range| {
-                    tab.text
-                        .chars()
-                        .take(range.primary.index)
-                        .filter(|char| *char == '\n')
-                        .count()
-                })
+            let caret = editor::selection(ui.ctx(), editor::edit_id(tab.id)).start;
+            tab.text
+                .chars()
+                .take(caret)
+                .filter(|char| *char == '\n')
+                .count()
         });
         let current = headings
             .iter()
@@ -2102,9 +2779,7 @@ impl Shell {
         if let Some(tab) = tab {
             // Find matches jump while the query field keeps the keyboard.
             if jump.is_some() && !self.find.open {
-                sheet_ui
-                    .ctx()
-                    .memory_mut(|memory| memory.request_focus(editor::edit_id(tab.id)));
+                editor::focus(sheet_ui.ctx(), editor::edit_id(tab.id));
             }
             let page = editor::Page {
                 jump,
@@ -2112,6 +2787,7 @@ impl Shell {
                 source: self.source,
                 focus: self.focus_mode,
                 typewriter: self.typewriter,
+                readonly: self.readonly,
             };
             editor::show(
                 &mut sheet_ui,
@@ -2333,6 +3009,9 @@ impl Shell {
     /// Replaces the current match, or every match when `every` is set, and
     /// stays on the same index so the next match follows a single replace.
     fn replace_matches(&mut self, ctx: &egui::Context, every: bool) {
+        if self.readonly {
+            return;
+        }
         if let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) {
             let matches = editor::find::all(&tab.text, &self.find.query);
             let ranges: Vec<Range<usize>> = if every {
@@ -2347,6 +3026,7 @@ impl Shell {
                 return;
             }
             tab.edited();
+            editor::text_replaced(ctx, editor::edit_id(tab.id), None);
             editor::feed_undo(ctx, editor::edit_id(tab.id), &tab.text);
         }
         if every {
@@ -2445,6 +3125,9 @@ impl Shell {
             counts.add(count(&s.words(tab.words)));
             counts.add(count(tab.encoding_name()));
             counts.add(count(tab.line_ending_name()));
+            if let Some(status) = &self.export_status {
+                counts.add(count(status));
+            }
             // Hovering the counts gives the rest of the numbers.
             let chars = tab.text.chars().count();
             let tight = tab.text.chars().filter(|c| !c.is_whitespace()).count();
@@ -2559,16 +3242,16 @@ impl Shell {
         let tab = &mut self.tabs[index];
         tab.text = text;
         tab.edited();
-        tab.refresh();
         // The old cursor points into text that no longer exists.
-        TextEditState::default().store(ctx, editor::edit_id(tab.id));
+        editor::reset_state(ctx, editor::edit_id(tab.id));
         self.versions = self.history.list(&path);
         self.focus = true;
     }
 
-    fn dialogs(&mut self, ctx: &egui::Context, tokens: &Tokens) {
-        let s = strings(self.lang);
-        let any_modal = self.prompted().is_some()
+    /// Whether a modal dialog is covering the editor, so shortcuts that edit
+    /// the document must not reach the view behind it.
+    fn modal_open(&self) -> bool {
+        self.prompted().is_some()
             || self.error.is_some()
             || self.conflict.is_some()
             || self.about
@@ -2578,7 +3261,12 @@ impl Shell {
             || self.search.open
             || self.tree_edit.is_some()
             || self.tree_delete.is_some()
-            || !self.recovered.is_empty();
+            || !self.recovered.is_empty()
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        let s = strings(self.lang);
+        let any_modal = self.modal_open();
         if any_modal {
             modal_backdrop(ctx, tokens, "dialog backdrop");
         }
@@ -2833,6 +3521,8 @@ impl Shell {
                         (s.save, "Ctrl+S"),
                         (s.item_save_as, "Ctrl+Shift+S"),
                         (s.item_export_html, "Ctrl+Shift+E"),
+                        (s.item_export_pdf, ""),
+                        (s.item_print, "Ctrl+Shift+Alt+P"),
                         (s.item_close_tab, "Ctrl+W"),
                         (s.settings, "Ctrl+,"),
                         (s.menu_edit, ""),
@@ -2847,6 +3537,7 @@ impl Shell {
                         (s.menu_paragraph, ""),
                         (s.item_indent, "Ctrl+]"),
                         (s.item_outdent, "Ctrl+["),
+                        (s.item_math_block, "Ctrl+Shift+M"),
                         (s.menu_format, ""),
                         (s.item_bold, "Ctrl+B"),
                         (s.item_italic, "Ctrl+I"),
@@ -2916,7 +3607,15 @@ impl Shell {
                         dark = index == 1;
                     }
                     ui.add_space(tokens.control.space_lg);
-                    stepper_row(ui, tokens, s.font_size, &mut font_size, 8.0..=32.0, 1.0, 0);
+                    stepper_row(
+                        ui,
+                        tokens,
+                        s.font_size,
+                        &mut font_size,
+                        FONT_SIZE_RANGE,
+                        1.0,
+                        0,
+                    );
                     ui.add_space(tokens.control.space_lg);
                     stepper_row(
                         ui,
@@ -3235,7 +3934,7 @@ impl Shell {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 for (index, command) in matches.iter().enumerate() {
                                     let selected = index == self.palette.selected;
-                                    if palette_row(ui, tokens, command.label(self.lang), selected)
+                                    if palette_row(ui, tokens, &command.label(self.lang), selected)
                                         .clicked()
                                     {
                                         run = Some(*command);
@@ -3291,19 +3990,23 @@ impl Shell {
         self.palette.open = false;
         self.palette.focus = false;
         if let Some(tab) = self.active_tab() {
-            ctx.memory_mut(|memory| memory.request_focus(editor::edit_id(tab.id)));
+            editor::focus(ctx, editor::edit_id(tab.id));
         }
     }
 
     /// Runs a palette command; the menus offer the same actions.
     fn run_command(&mut self, command: Command, ctx: &egui::Context) {
         match command {
+            Command::Undo => self.history(ctx, false),
+            Command::Redo => self.history(ctx, true),
             Command::New => self.new_file(),
             Command::Open => self.pick_file(),
             Command::OpenFolder => self.pick_folder(),
             Command::Save => self.save(),
             Command::SaveAs => self.save_as_active(),
             Command::ExportHtml => self.export_html(),
+            Command::ExportPdf => self.export_pdf(),
+            Command::Print => self.print_pdf(),
             Command::Find => self.open_find(),
             Command::Replace => self.open_replace(),
             Command::SearchFolder => self.open_search(),
@@ -3327,9 +4030,7 @@ impl Shell {
             Command::TableRowDelete => self.apply_command(ctx, TextCommand::TableRowDelete),
             Command::TableColumnDelete => self.apply_command(ctx, TextCommand::TableColumnDelete),
             Command::LineEnding => {
-                if let Some(tab) = self.active_tab_mut() {
-                    tab.toggle_line_ending();
-                }
+                self.toggle_line_ending();
             }
             Command::AlignLeft => {
                 self.apply_command(ctx, TextCommand::AlignColumn(commands::ColumnAlign::Left));
@@ -3340,21 +4041,144 @@ impl Shell {
             Command::AlignRight => {
                 self.apply_command(ctx, TextCommand::AlignColumn(commands::ColumnAlign::Right));
             }
+            Command::Heading(level) => {
+                self.apply_command(ctx, TextCommand::Heading(Some(level)));
+            }
+            Command::Paragraph => self.apply_command(ctx, TextCommand::Heading(None)),
+            Command::HeadingUp => self.apply_command(ctx, TextCommand::ShiftHeading(1)),
+            Command::HeadingDown => self.apply_command(ctx, TextCommand::ShiftHeading(-1)),
+            Command::BulletList => self.apply_command(ctx, TextCommand::LinePrefix("- ")),
+            Command::OrderedList => self.apply_command(ctx, TextCommand::LinePrefix("1. ")),
+            Command::TaskList => self.apply_command(ctx, TextCommand::LinePrefix("- [ ] ")),
+            Command::TaskStatus => self.apply_command(ctx, TextCommand::TaskStatus),
+            Command::BlockQuote => self.apply_command(ctx, TextCommand::LinePrefix("> ")),
+            Command::CodeBlock => self.apply_command(ctx, TextCommand::Wrap("```\n", "\n```")),
+            Command::MathBlock => self.apply_command(ctx, TextCommand::InsertBlock("$$\n\n$$", 3)),
+            Command::Table => self.apply_command(ctx, TextCommand::Table),
+            Command::HorizontalRule => {
+                self.apply_command(ctx, TextCommand::InsertBlock("---", 3));
+            }
+            Command::TableOfContents => {
+                self.apply_command(ctx, TextCommand::InsertBlock("[TOC]", 5));
+            }
+            Command::Indent => self.apply_command(ctx, TextCommand::Indent),
+            Command::Outdent => self.apply_command(ctx, TextCommand::Outdent),
+            Command::Bold => self.apply_command(ctx, TextCommand::Wrap("**", "**")),
+            Command::Italic => self.apply_command(ctx, TextCommand::Wrap("*", "*")),
+            Command::Underline => self.apply_command(ctx, TextCommand::Wrap("<u>", "</u>")),
+            Command::Strikethrough => self.apply_command(ctx, TextCommand::Wrap("~~", "~~")),
+            Command::InlineCode => self.apply_command(ctx, TextCommand::Wrap("`", "`")),
+            Command::InlineMath => self.apply_command(ctx, TextCommand::Wrap("$", "$")),
+            Command::Superscript => {
+                self.apply_command(ctx, TextCommand::Wrap("<sup>", "</sup>"));
+            }
+            Command::Subscript => {
+                self.apply_command(ctx, TextCommand::Wrap("<sub>", "</sub>"));
+            }
+            Command::Link => self.apply_command(ctx, TextCommand::Link),
+            Command::Image => self.insert_image(ctx),
+            Command::Comment => self.apply_command(ctx, TextCommand::Wrap("<!-- ", " -->")),
+            Command::Cut => self.copy_selection(ctx, true),
+            Command::Copy => self.copy_selection(ctx, false),
+            Command::SelectAll => self.select_all(ctx),
+            Command::MoveLineUp => self.apply_command(ctx, TextCommand::MoveLines(true)),
+            Command::MoveLineDown => self.apply_command(ctx, TextCommand::MoveLines(false)),
+            Command::DeleteLine => self.apply_command(ctx, TextCommand::DeleteLine),
+            Command::JumpTop => self.jump(ctx, true),
+            Command::JumpBottom => self.jump(ctx, false),
         }
     }
 }
 
 // ── Small parts ────────────────────────────────────────────────────────
 
-/// A flat menu entry with its shortcut right-aligned.
-struct MenuItem<'a> {
+/// One entry of a dropdown menu: a full-width row with a marker gutter, the
+/// label and a right-aligned shortcut. Menus draw these instead of buttons so
+/// every entry lines up, rows stay compact and shortcuts share one edge.
+struct MenuRow<'a> {
     label: &'a str,
     shortcut: &'a str,
+    marker: &'a str,
+    checked: bool,
 }
 
-impl Widget for MenuItem<'_> {
+impl MenuRow<'_> {
+    /// Puts a short glyph (`H1`, `•`, `$$`, ...) in the left gutter.
+    fn marker(mut self, marker: &'static str) -> Self {
+        self.marker = marker;
+        self
+    }
+}
+
+impl Widget for MenuRow<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        let response = ui.add(egui::Button::new(self.label).shortcut_text(self.shortcut));
+        let spacing = ui.spacing().clone();
+        let height = spacing.interact_size.y;
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if !ui.is_rect_visible(rect) {
+            return response;
+        }
+        let visuals = ui.visuals().clone();
+        let enabled = ui.is_enabled();
+        if enabled && response.hovered() {
+            ui.painter().rect_filled(
+                rect,
+                visuals.widgets.hovered.rounding,
+                visuals.widgets.hovered.weak_bg_fill,
+            );
+        }
+        let text_color = if enabled {
+            visuals.widgets.inactive.fg_stroke.color
+        } else {
+            visuals.weak_text_color()
+        };
+        let muted = visuals.weak_text_color();
+        let (label_font, small_font) = (
+            TextStyle::Button.resolve(ui.style()),
+            TextStyle::Small.resolve(ui.style()),
+        );
+        // Wide enough for a three-character marker (`[ ]`, `</>`, `TOC`)
+        // while keeping every label on one column.
+        let gutter = spacing.interact_size.y;
+        let left = rect.left() + spacing.button_padding.x;
+        let middle = rect.center().y;
+        let painter = ui.painter();
+        if self.checked {
+            check_mark(
+                painter,
+                egui::pos2(left + gutter / 2.0, middle),
+                Stroke::new(spacing.interact_size.y / 16.0, text_color),
+            );
+        } else if !self.marker.is_empty() {
+            let marker = painter.layout_no_wrap(self.marker.to_owned(), small_font.clone(), muted);
+            painter.galley(
+                egui::pos2(
+                    left + (gutter - marker.size().x) / 2.0,
+                    middle - marker.size().y / 2.0,
+                ),
+                marker,
+                muted,
+            );
+        }
+        let label = painter.layout_no_wrap(self.label.to_owned(), label_font, text_color);
+        painter.galley(
+            egui::pos2(left + gutter, middle - label.size().y / 2.0),
+            label,
+            text_color,
+        );
+        if !self.shortcut.is_empty() {
+            let shortcut = painter.layout_no_wrap(self.shortcut.to_owned(), small_font, muted);
+            painter.galley(
+                egui::pos2(
+                    rect.right() - spacing.button_padding.x - shortcut.size().x,
+                    middle - shortcut.size().y / 2.0,
+                ),
+                shortcut,
+                muted,
+            );
+        }
         if response.clicked() {
             ui.close_menu();
         }
@@ -3362,9 +4186,41 @@ impl Widget for MenuItem<'_> {
     }
 }
 
-fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> MenuItem<'a> {
-    MenuItem { label, shortcut }
+fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> MenuRow<'a> {
+    MenuRow {
+        label,
+        shortcut,
+        marker: "",
+        checked: false,
+    }
 }
+
+/// One dropdown's body: rows sit flush (each keeps its own hit area), the
+/// popup has a stable width, and a menu taller than the window scrolls instead
+/// of running off the screen.
+fn menu_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let screen = ui.ctx().screen_rect();
+    let width = (screen.width() / 4.0).clamp(220.0, 320.0);
+    ui.set_min_width(width);
+    ui.set_max_width(width);
+    let height = (screen.height() - 90.0).max(200.0);
+    // A popup starts as a small default Area on its first frame; without
+    // growing the body the scroll area would measure against that first guess
+    // and the Area would keep the same size forever.
+    ui.set_max_height(ui.available_height().max(height));
+    egui::ScrollArea::vertical()
+        .max_height(height)
+        .show(ui, add);
+}
+
+/// A group divider with its own breathing room, since rows sit flush.
+fn menu_separator(ui: &mut Ui) {
+    ui.add(egui::Separator::default().spacing(ui.spacing().interact_size.y * 0.4));
+}
+
+/// Gutter markers for the six heading levels.
+const HEADING_MARKERS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
 
 /// A hairline that separates groups inside a horizontal toolbar.
 fn vertical_rule(ui: &mut Ui, tokens: &Tokens) {
@@ -3513,21 +4369,14 @@ fn palette_row(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool) -> Res
 
 /// A toggling menu entry: a plain check mark in the gutter when `checked`,
 /// with no box around it. Returns whether it was clicked.
-fn check_item(ui: &mut Ui, tokens: &Tokens, checked: bool, label: &str, shortcut: &str) -> bool {
-    let response = ui.add(menu_item(label, shortcut));
-    if checked {
-        let gutter = ui.spacing().button_padding.x - tokens.control.space_lg / 2.0;
-        let center = egui::pos2(response.rect.left() + gutter, response.rect.center().y);
-        check_mark(
-            ui.painter(),
-            center,
-            Stroke::new(
-                tokens.control.border_width,
-                style::color(tokens.colors.text),
-            ),
-        );
-    }
-    response.clicked()
+fn check_item(ui: &mut Ui, checked: bool, label: &str, shortcut: &str) -> bool {
+    let row = MenuRow {
+        label,
+        shortcut,
+        marker: "",
+        checked,
+    };
+    ui.add(row).clicked()
 }
 
 /// A check mark centered on `center`: a short stroke down, a long one up.
@@ -4100,29 +4949,6 @@ fn size(bytes: usize) -> String {
     }
 }
 
-/// The active editor's selection in chars, or an empty one at the start.
-fn char_selection(ctx: &egui::Context, id: egui::Id) -> Range<usize> {
-    TextEditState::load(ctx, id)
-        .and_then(|state| state.cursor.char_range())
-        .map_or(0..0, |range| {
-            let (a, b) = (range.primary.index, range.secondary.index);
-            a.min(b)..a.max(b)
-        })
-}
-
-/// Stores a char selection for the editor and focuses it.
-fn store_selection(ctx: &egui::Context, id: egui::Id, selection: Range<usize>) {
-    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
-    let range = if selection.is_empty() {
-        CCursorRange::one(CCursor::new(selection.start))
-    } else {
-        CCursorRange::two(CCursor::new(selection.start), CCursor::new(selection.end))
-    };
-    state.cursor.set_char_range(Some(range));
-    state.store(ctx, id);
-    ctx.memory_mut(|memory| memory.request_focus(id));
-}
-
 /// The byte range of a char range.
 fn byte_range(text: &str, chars: Range<usize>) -> Range<usize> {
     let byte_at = |index: usize| {
@@ -4135,6 +4961,135 @@ fn byte_range(text: &str, chars: Range<usize>) -> Range<usize> {
     byte_at(chars.start)..byte_at(chars.end)
 }
 
+/// Image types the insert dialog offers.
+const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+
+/// The Markdown image reference `![alt](target)` for `image`: `target` is
+/// relative to the folder holding `document` when the two share a root, and
+/// absolute otherwise (an unsaved document has no folder to be relative to).
+fn image_markdown(document: Option<&Path>, image: &Path) -> String {
+    let target = document
+        .and_then(Path::parent)
+        .and_then(|folder| relative_path(folder, image))
+        .unwrap_or_else(|| slash_path(image));
+    format!("![{}]({})", image_alt(image), markdown_destination(&target))
+}
+
+/// `target` relative to `base` with `/` separators, or `None` when one is
+/// absolute and the other is not, or they do not share a root (another drive
+/// on Windows).
+fn relative_path(base: &Path, target: &Path) -> Option<String> {
+    if base.is_absolute() != target.is_absolute() {
+        return None;
+    }
+    let base: Vec<_> = base.components().collect();
+    let target: Vec<_> = target.components().collect();
+    let common = base
+        .iter()
+        .zip(&target)
+        .take_while(|(a, b)| same_component(a, b))
+        .count();
+    if common == 0 {
+        return None;
+    }
+    let mut parts: Vec<&str> = vec![".."; base.len() - common];
+    for part in &target[common..] {
+        match part {
+            Component::Normal(name) => parts.push(name.to_str()?),
+            // A root or a `.`/`..` in the rest means the paths are not in the
+            // normalized form a document path has; absolute is always safe.
+            _ => return None,
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Whether two path components name the same place. Windows compares names
+/// case-insensitively, the way its file system does.
+fn same_component(a: &Component<'_>, b: &Component<'_>) -> bool {
+    match (a, b) {
+        (Component::Prefix(a), Component::Prefix(b)) => same_name(a.as_os_str(), b.as_os_str()),
+        (Component::Normal(a), Component::Normal(b)) => same_name(a, b),
+        (Component::RootDir, Component::RootDir)
+        | (Component::CurDir, Component::CurDir)
+        | (Component::ParentDir, Component::ParentDir) => true,
+        _ => false,
+    }
+}
+
+fn same_name(a: &OsStr, b: &OsStr) -> bool {
+    if cfg!(windows) {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    } else {
+        a == b
+    }
+}
+
+/// `path` with `/` separators, the form Markdown destinations use.
+fn slash_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    }
+}
+
+/// A Markdown link destination: bare when it needs no protection, `<...>` when
+/// it holds whitespace, parentheses or angle brackets that would end it early.
+fn markdown_destination(target: &str) -> String {
+    let plain = !target
+        .chars()
+        .any(|ch| ch.is_whitespace() || matches!(ch, '(' | ')' | '<' | '>' | '\\'));
+    if plain {
+        return target.to_owned();
+    }
+    format!(
+        "<{}>",
+        target
+            .replace('\\', r"\\")
+            .replace('<', r"\<")
+            .replace('>', r"\>")
+    )
+}
+
+/// The alt text for an inserted image: the file name without extension, with
+/// the characters that would end or nest the alt text escaped.
+fn image_alt(image: &Path) -> String {
+    let stem = image
+        .file_stem()
+        .map(|stem| stem.to_string_lossy())
+        .unwrap_or_default();
+    let mut alt = String::new();
+    for ch in stem.chars() {
+        if matches!(ch, '\\' | '[' | ']') {
+            alt.push('\\');
+        }
+        alt.push(ch);
+    }
+    if alt.is_empty() {
+        "image".to_owned()
+    } else {
+        alt
+    }
+}
+
+/// Replaces the selected chars with `insert` and leaves the caret after it.
+fn insert_at(text: &str, selection: Range<usize>, insert: &str) -> commands::Outcome {
+    let chars = text.chars().count();
+    let start = selection.start.min(selection.end).min(chars);
+    let end = selection.start.max(selection.end).min(chars);
+    let bytes = byte_range(text, start..end);
+    let mut text = text.to_owned();
+    text.replace_range(bytes, insert);
+    let caret = start + insert.chars().count();
+    commands::Outcome {
+        text,
+        selection: caret..caret,
+    }
+}
+
 /// A sidebar line that stands in for a list, indented like the list's rows.
 fn hint(ui: &mut Ui, tokens: &Tokens, text: &str) {
     let muted = style::color(tokens.colors.text_tertiary);
@@ -4144,26 +5099,20 @@ fn hint(ui: &mut Ui, tokens: &Tokens, text: &str) {
     });
 }
 
-/// A sidebar view switch: a quiet text label with a short accent underline
-/// while it is the selected view.
-fn sidebar_tab(ui: &mut Ui, label: &str, active: bool, tokens: &Tokens) -> Response {
+/// A sidebar view switch on a subtle selected surface.
+fn sidebar_tab(ui: &mut Ui, label: &str, active: bool, tokens: &Tokens, width: f32) -> Response {
     let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
     let family = if active {
         FontFamily::Name(fonts::BOLD.into())
     } else {
         FontFamily::Proportional
     };
-    let font = FontId::new(typography.ui, family);
+    let font = FontId::new(typography.title, family);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(
-            galley.size().x + 2.0 * control.space_md,
-            ui.available_height(),
-        ),
-        Sense::click(),
-    );
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, ui.available_height()), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if !ui.is_rect_visible(rect) {
         return response;
@@ -4174,23 +5123,21 @@ fn sidebar_tab(ui: &mut Ui, label: &str, active: bool, tokens: &Tokens) -> Respo
     } else {
         colors.text_secondary
     });
-    painter.galley(
-        egui::pos2(
-            rect.center().x - galley.size().x / 2.0,
-            rect.center().y - galley.size().y / 2.0,
-        ),
-        galley.clone(),
-        color,
+    let text_pos = egui::pos2(
+        rect.center().x - galley.size().x / 2.0,
+        rect.center().y - galley.size().y / 2.0,
     );
-    if active {
-        let indicator = Rect::from_center_size(
-            egui::pos2(rect.center().x, rect.bottom() - control.space_xs),
-            egui::vec2(galley.size().x + control.space_sm, control.focus_ring_width),
-        );
-        painter.rect_filled(
-            indicator,
-            Rounding::same(control.focus_ring_width / 2.0),
-            style::color(colors.accent),
+    painter.galley(text_pos, galley.clone(), color);
+    // Typora marks the active view with a rule under it, not a chip; the rule
+    // covers the tab's whole half so the header reads like a tab bar.
+    if active || response.hovered() {
+        painter.hline(
+            rect.x_range(),
+            rect.bottom() - control.border_width / 2.0,
+            Stroke::new(
+                2.0_f32,
+                style::color(if active { colors.text } else { colors.divider }),
+            ),
         );
     }
     response
@@ -4253,8 +5200,7 @@ fn row_surface(painter: &Painter, rect: Rect, active: bool, hovered: bool, token
     }
 }
 
-/// An open document tab, drawn as a plain label with its own close button:
-/// no box around it. Selection is carried by ink, weight and an underline.
+/// An open document tab on a quiet contained surface, with its own close button.
 fn document_tab(ui: &mut Ui, label: &str, selected: bool, dirty: bool, tokens: &Tokens) -> Chip {
     let (control, colors, typography, layout) = (
         &tokens.control,
@@ -4272,8 +5218,8 @@ fn document_tab(ui: &mut Ui, label: &str, selected: bool, dirty: bool, tokens: &
     } else {
         0.0
     };
-    let close_width = control.hit_min;
-    let left_pad = control.space_lg;
+    let close_width = 24.0;
+    let left_pad = control.space_md;
     let max_text = (layout.tab_max_width - left_pad - dot - close_width).max(control.space_lg);
     let text = row_text(
         ui,
@@ -4294,19 +5240,47 @@ fn document_tab(ui: &mut Ui, label: &str, selected: bool, dirty: bool, tokens: &
     }
 
     let painter = ui.painter();
-    if !selected && response.hovered() {
-        let hover = Rect::from_min_max(
-            egui::pos2(rect.left(), rect.top() + control.space_sm),
-            egui::pos2(rect.right(), rect.bottom() - control.space_sm),
-        );
-        painter.rect_filled(
-            hover,
+    // The active tab sits flush on the editor's edge so the strip reads as
+    // one piece with the document below it; the others float as chips.
+    let (tab_rect, rounding) = if selected {
+        (
+            Rect::from_min_max(
+                egui::pos2(
+                    rect.left() + control.space_xs,
+                    rect.top() + control.space_xs,
+                ),
+                egui::pos2(rect.right() - control.space_xs, rect.bottom()),
+            ),
+            Rounding {
+                nw: control.radius_small,
+                ne: control.radius_small,
+                sw: 0.0,
+                se: 0.0,
+            },
+        )
+    } else {
+        (
+            rect.shrink2(egui::vec2(control.space_xs, control.space_xs)),
             Rounding::same(control.radius_small),
-            style::color(colors.surface_alt),
+        )
+    };
+    let fill = if selected {
+        colors.bg
+    } else if response.hovered() {
+        colors.surface_alt
+    } else {
+        colors.surface
+    };
+    painter.rect_filled(tab_rect, rounding, style::color(fill));
+    if selected {
+        painter.hline(
+            tab_rect.x_range(),
+            tab_rect.bottom() - 1.0,
+            Stroke::new(2.0_f32, style::color(colors.accent)),
         );
     }
     let text_pos = egui::pos2(
-        rect.left() + left_pad,
+        tab_rect.left() + left_pad,
         rect.center().y - text.size().y / 2.0,
     );
     let elided = text.elided;
@@ -4322,22 +5296,9 @@ fn document_tab(ui: &mut Ui, label: &str, selected: bool, dirty: bool, tokens: &
             style::color(colors.accent),
         );
     }
-    if selected {
-        let width = text_width.max(control.space_xl);
-        let indicator = Rect::from_center_size(
-            egui::pos2(text_pos.x + width / 2.0, rect.bottom() - control.space_xs),
-            egui::vec2(width, control.focus_ring_width),
-        );
-        painter.rect_filled(
-            indicator,
-            Rounding::same(control.focus_ring_width / 2.0),
-            style::color(colors.accent),
-        );
-    }
-
     let close_rect = Rect::from_min_size(
-        egui::pos2(text_pos.x + text_width + dot, rect.top()),
-        egui::vec2(close_width, rect.height()),
+        egui::pos2(text_pos.x + text_width + dot, tab_rect.top()),
+        egui::vec2(close_width, tab_rect.height()),
     );
     let close_response = ui.interact(close_rect, response.id.with("close"), Sense::click());
     let close_response = close_response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -4591,7 +5552,7 @@ fn chevron_icon(painter: &Painter, at: Pos2, expanded: bool, stroke: Stroke) {
 }
 
 /// A document page with its corner folded.
-fn page_icon(painter: &Painter, at: Pos2, stroke: Stroke) {
+fn page_icon(painter: &Painter, at: Pos2, stroke: Stroke, markdown: bool, accent: Color32) {
     let rect = Rect::from_center_size(at, egui::vec2(8.0, 10.0));
     let (left, right, top, bottom) = (rect.left(), rect.right(), rect.top(), rect.bottom());
     let fold = 3.0;
@@ -4610,6 +5571,36 @@ fn page_icon(painter: &Painter, at: Pos2, stroke: Stroke) {
     ];
     for segment in outline.windows(2).chain(crease.windows(2)) {
         painter.line_segment([segment[0], segment[1]], stroke);
+    }
+    if markdown {
+        let ink = Stroke::new(1.1_f32, accent);
+        let y = rect.center().y + 1.2;
+        let x = left + 1.7;
+        let points = [
+            egui::pos2(x, y + 1.7),
+            egui::pos2(x, y - 1.4),
+            egui::pos2(x + 1.5, y),
+            egui::pos2(x + 3.0, y - 1.4),
+            egui::pos2(x + 3.0, y + 1.7),
+        ];
+        for pair in points.windows(2) {
+            painter.line_segment([pair[0], pair[1]], ink);
+        }
+        painter.line_segment(
+            [
+                egui::pos2(right - 2.7, y - 1.4),
+                egui::pos2(right - 2.7, y + 1.6),
+            ],
+            ink,
+        );
+        let arrow = [
+            egui::pos2(right - 3.7, y + 0.6),
+            egui::pos2(right - 2.7, y + 1.7),
+            egui::pos2(right - 1.7, y + 0.6),
+        ];
+        for pair in arrow.windows(2) {
+            painter.line_segment([pair[0], pair[1]], ink);
+        }
     }
 }
 
@@ -4640,7 +5631,20 @@ fn tree_row(ui: &mut Ui, entry: &TreeEntry, selected: bool, tokens: &Tokens) -> 
     if entry.dir {
         chevron_icon(painter, glyph, entry.expanded, stroke);
     } else {
-        page_icon(painter, glyph, stroke);
+        let markdown = entry
+            .path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                matches!(extension.to_ascii_lowercase().as_str(), "md" | "markdown")
+            });
+        page_icon(
+            painter,
+            glyph,
+            stroke,
+            markdown,
+            style::color(colors.accent),
+        );
     }
     let name = entry
         .path
@@ -4775,7 +5779,7 @@ impl eframe::App for Shell {
         if self.focus && ctx.input(|input| input.focused) {
             if let Some(tab) = self.active_tab() {
                 let id = editor::edit_id(tab.id);
-                ctx.memory_mut(|memory| memory.request_focus(id));
+                editor::focus(ctx, id);
             }
             self.focus = false;
         }
@@ -4849,12 +5853,14 @@ impl eframe::App for Shell {
                 }
             });
 
-        egui::TopBottomPanel::bottom("footer")
-            .exact_height(layout.statusbar_height)
-            .frame(egui::Frame::none().fill(style::color(colors.surface)))
-            .show(ctx, |ui| {
-                self.footer(ui, &tokens);
-            });
+        if self.statusbar {
+            egui::TopBottomPanel::bottom("footer")
+                .exact_height(layout.statusbar_height)
+                .frame(egui::Frame::none().fill(style::color(colors.surface)))
+                .show(ctx, |ui| {
+                    self.footer(ui, &tokens);
+                });
+        }
 
         if self.sidebar_visible {
             let panel = egui::SidePanel::left("sidebar")
@@ -4892,6 +5898,9 @@ impl eframe::App for Shell {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        for path in std::mem::take(&mut self.print_temps) {
+            let _ = std::fs::remove_file(path);
+        }
         let size = (self.window_size.x, self.window_size.y);
         let session: Vec<String> = self
             .tabs
@@ -4909,5 +5918,270 @@ impl eframe::App for Shell {
         if self.recovered.is_empty() {
             let _ = std::fs::remove_dir_all(recovery_root());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_size_is_clamped_to_the_settings_range() {
+        assert_eq!(clamp_font_size(4.0), 8.0);
+        assert_eq!(clamp_font_size(16.0), 16.0);
+        assert_eq!(clamp_font_size(40.0), 32.0);
+    }
+
+    #[test]
+    fn palette_lists_every_command_once_with_a_nonempty_label() {
+        let mut seen = BTreeSet::new();
+        for command in Command::ALL {
+            assert!(
+                seen.insert(format!("{command:?}")),
+                "duplicate palette command: {command:?}"
+            );
+        }
+        for lang in [Lang::En, Lang::Zh] {
+            for command in Command::ALL {
+                assert!(!command.label(lang).trim().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn palette_labels_are_unique_in_both_languages() {
+        for lang in [Lang::En, Lang::Zh] {
+            let mut seen = BTreeSet::new();
+            for command in Command::ALL {
+                let label = command.label(lang).to_lowercase();
+                assert!(seen.insert(label.clone()), "duplicate label: {label}");
+            }
+        }
+    }
+
+    #[test]
+    fn image_target_is_relative_to_the_document_folder() {
+        let document = Path::new("/notes/doc.md");
+        assert_eq!(
+            image_markdown(Some(document), Path::new("/notes/pic.png")),
+            "![pic](pic.png)"
+        );
+        assert_eq!(
+            image_markdown(Some(document), Path::new("/notes/assets/pic.png")),
+            "![pic](assets/pic.png)"
+        );
+        assert_eq!(
+            image_markdown(Some(document), Path::new("/pictures/pic.png")),
+            "![pic](../pictures/pic.png)"
+        );
+        assert_eq!(
+            image_markdown(
+                Some(Path::new("/notes/sub/doc.md")),
+                Path::new("/notes/assets/pic.png")
+            ),
+            "![pic](../assets/pic.png)"
+        );
+    }
+
+    #[test]
+    fn image_target_falls_back_to_an_absolute_path_without_a_document() {
+        assert_eq!(
+            image_markdown(None, Path::new("/pictures/a.png")),
+            "![a](/pictures/a.png)"
+        );
+        assert_eq!(
+            image_markdown(
+                Some(Path::new("/notes/doc.md")),
+                Path::new("/pictures/a.png")
+            ),
+            "![a](../pictures/a.png)"
+        );
+    }
+
+    #[test]
+    fn image_destination_protects_spaces_and_parentheses() {
+        let document = Path::new("/notes/doc.md");
+        assert_eq!(
+            image_markdown(Some(document), Path::new("/notes/my pics/a (1).png")),
+            "![a (1)](<my pics/a (1).png>)"
+        );
+        assert_eq!(markdown_destination("a.png"), "a.png");
+        assert_eq!(markdown_destination("a b.png"), "<a b.png>");
+        assert_eq!(markdown_destination("a(1).png"), "<a(1).png>");
+        assert_eq!(markdown_destination("a<b>.png"), r"<a\<b\>.png>");
+    }
+
+    #[test]
+    fn image_alt_escapes_brackets() {
+        assert_eq!(image_alt(Path::new("/notes/a[b]c.png")), r"a\[b\]c");
+        assert_eq!(image_alt(Path::new("/notes/.png")), ".png");
+        assert_eq!(image_alt(Path::new("/")), "image");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn image_target_uses_slashes_and_compares_windows_paths_by_name() {
+        assert_eq!(
+            image_markdown(
+                Some(Path::new(r"C:\notes\doc.md")),
+                Path::new(r"C:\notes\pics\a.png")
+            ),
+            "![a](pics/a.png)"
+        );
+        assert_eq!(
+            image_markdown(
+                Some(Path::new(r"c:\notes\doc.md")),
+                Path::new(r"C:\Notes\Pics\A.PNG")
+            ),
+            "![A](Pics/A.PNG)"
+        );
+        assert_eq!(
+            image_markdown(
+                Some(Path::new(r"C:\notes\doc.md")),
+                Path::new(r"D:\pics\a.png")
+            ),
+            "![a](D:/pics/a.png)"
+        );
+        assert_eq!(
+            image_markdown(None, Path::new(r"C:\pics\a.png")),
+            "![a](C:/pics/a.png)"
+        );
+    }
+
+    #[test]
+    fn inserted_image_markdown_parses_as_an_image() {
+        let markdown = image_markdown(
+            Some(Path::new("/notes/doc.md")),
+            Path::new("/pictures/a b (1).png"),
+        );
+        assert_eq!(markdown, "![a b (1)](<../pictures/a b (1).png>)");
+        let mut destination = None;
+        for event in pulldown_cmark::Parser::new(&markdown) {
+            if let pulldown_cmark::Event::Start(pulldown_cmark::Tag::Image { dest_url, .. }) = event
+            {
+                destination = Some(dest_url.to_string());
+            }
+        }
+        assert_eq!(destination.as_deref(), Some("../pictures/a b (1).png"));
+    }
+
+    #[test]
+    fn insert_at_replaces_the_selection_and_leaves_the_caret_after() {
+        let outcome = insert_at("hello world", 6..11, "![a](a.png)");
+        assert_eq!(outcome.text, "hello ![a](a.png)");
+        assert_eq!(outcome.selection, 17..17);
+
+        let (start, end) = (11, 6);
+        let outcome = insert_at("hello world", start..end, "![a](a.png)");
+        assert_eq!(outcome.text, "hello ![a](a.png)");
+        assert_eq!(outcome.selection, 17..17);
+
+        let outcome = insert_at("hello world", 5..5, "![a](a.png)");
+        assert_eq!(outcome.text, "hello![a](a.png) world");
+        assert_eq!(outcome.selection, 16..16);
+
+        let outcome = insert_at("你好世界", 1..3, "图");
+        assert_eq!(outcome.text, "你图界");
+        assert_eq!(outcome.selection, 2..2);
+
+        let outcome = insert_at("ab", 5..9, "X");
+        assert_eq!(outcome.text, "abX");
+        assert_eq!(outcome.selection, 3..3);
+    }
+
+    #[test]
+    fn image_menu_text_exists_in_both_languages() {
+        let en = strings(Lang::En);
+        let zh = strings(Lang::Zh);
+        assert!(!en.item_image.trim().is_empty());
+        assert!(!zh.item_image.trim().is_empty());
+        assert_ne!(en.item_image, zh.item_image);
+        assert!(!en.image_filter.trim().is_empty());
+        assert!(!zh.image_filter.trim().is_empty());
+    }
+
+    fn key_event(key: egui::Key) -> egui::RawInput {
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn shell_with_tab(id: u64, text: &str) -> (Shell, egui::Id) {
+        let mut shell = Shell::blank(colamd_config::Preferences::default());
+        let mut tab = Tab::new(id);
+        tab.text = text.to_owned();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        (shell, editor::edit_id(id))
+    }
+
+    #[test]
+    fn enter_is_left_to_the_text_edit_when_no_marker_continues() {
+        let ctx = egui::Context::default();
+        let (mut shell, id) = shell_with_tab(1, "hello");
+        let mut still_queued = false;
+        let _ = ctx.run(key_event(egui::Key::Enter), |ctx| {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            shell.handle_enter(ctx);
+            still_queued = ctx.input(|input| input.key_pressed(egui::Key::Enter));
+        });
+        assert!(
+            still_queued,
+            "ordinary paragraphs must keep Enter for the TextEdit"
+        );
+        assert_eq!(shell.tabs[0].text, "hello");
+    }
+
+    #[test]
+    fn enter_continues_a_list_and_consumes_the_key() {
+        let ctx = egui::Context::default();
+        let (mut shell, id) = shell_with_tab(2, "- item");
+        let mut still_queued = true;
+        let _ = ctx.run(key_event(egui::Key::Enter), |ctx| {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            editor::select_chars(ctx, id, 6..6, false);
+            shell.handle_enter(ctx);
+            still_queued = ctx.input(|input| input.key_pressed(egui::Key::Enter));
+        });
+        assert!(
+            !still_queued,
+            "handled Enter must not also reach the TextEdit"
+        );
+        assert_eq!(shell.tabs[0].text, "- item\n- ");
+        assert!(shell.tabs[0].is_dirty());
+    }
+
+    #[test]
+    fn shortcuts_leave_keys_alone_under_a_dialog_or_in_source_mode() {
+        let ctx = egui::Context::default();
+        let (mut shell, id) = shell_with_tab(3, "- item");
+        shell.about = true;
+        let mut dialog_enter = true;
+        let _ = ctx.run(key_event(egui::Key::Enter), |ctx| {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            editor::select_chars(ctx, id, 6..6, false);
+            shell.handle_enter(ctx);
+            dialog_enter = ctx.input(|input| input.key_pressed(egui::Key::Enter));
+        });
+        assert!(dialog_enter, "a dialog keeps Enter for its own controls");
+        assert_eq!(shell.tabs[0].text, "- item");
+
+        shell.about = false;
+        shell.source = true;
+        let mut source_tab = true;
+        let _ = ctx.run(key_event(egui::Key::Tab), |ctx| {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+            shell.handle_tab(ctx);
+            source_tab = ctx.input(|input| input.key_pressed(egui::Key::Tab));
+        });
+        assert!(source_tab, "Tab in source mode belongs to the TextEdit");
+        assert_eq!(shell.tabs[0].text, "- item");
     }
 }

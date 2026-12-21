@@ -40,11 +40,19 @@ pub struct Strings {
 
     // ── File menu ─────────────────────────────────────────────────────
     pub item_new_file: &'static str,
+    pub item_new_tab: &'static str,
+    pub item_new_window: &'static str,
     pub item_open: &'static str,
     pub item_open_folder: &'static str,
     pub item_save: &'static str,
     pub item_save_as: &'static str,
+    pub item_save_all: &'static str,
+    pub item_reload: &'static str,
+    pub item_open_location: &'static str,
     pub item_export_html: &'static str,
+    pub item_export_pdf: &'static str,
+    pub item_print: &'static str,
+    pub print_failed: &'static str,
     pub item_close_tab: &'static str,
 
     // ── Edit menu ─────────────────────────────────────────────────────
@@ -53,6 +61,9 @@ pub struct Strings {
     pub item_cut: &'static str,
     pub item_copy: &'static str,
     pub item_select_all: &'static str,
+    pub item_delete_line: &'static str,
+    pub item_jump_top: &'static str,
+    pub item_jump_bottom: &'static str,
     pub item_find: &'static str,
     /// Placeholder of the find bar's query field.
     pub find_hint: &'static str,
@@ -71,10 +82,17 @@ pub struct Strings {
     pub menu_format: &'static str,
     pub item_heading: &'static str,
     pub item_paragraph: &'static str,
+    pub item_heading_up: &'static str,
+    pub item_heading_down: &'static str,
     pub item_bullet_list: &'static str,
     pub item_ordered_list: &'static str,
+    pub item_task_list: &'static str,
+    pub item_task_status: &'static str,
     pub item_block_quote: &'static str,
     pub item_code_block: &'static str,
+    pub item_math_block: &'static str,
+    pub item_horizontal_rule: &'static str,
+    pub item_toc: &'static str,
     pub item_table: &'static str,
     pub item_table_row: &'static str,
     pub item_table_column: &'static str,
@@ -87,10 +105,21 @@ pub struct Strings {
     pub item_outdent: &'static str,
     pub item_bold: &'static str,
     pub item_italic: &'static str,
+    pub item_underline: &'static str,
     pub item_strikethrough: &'static str,
     pub item_inline_code: &'static str,
+    pub item_inline_math: &'static str,
+    pub item_superscript: &'static str,
+    pub item_subscript: &'static str,
+    pub item_comment: &'static str,
+    pub item_move_line_up: &'static str,
+    pub item_move_line_down: &'static str,
     pub item_line_ending: &'static str,
     pub item_link: &'static str,
+    /// Format menu entry and palette label for inserting an image file.
+    pub item_image: &'static str,
+    /// File-dialog filter name for image files.
+    pub image_filter: &'static str,
 
     // ── View menu ─────────────────────────────────────────────────────
     pub item_toggle_sidebar: &'static str,
@@ -99,6 +128,8 @@ pub struct Strings {
     pub item_source_mode: &'static str,
     pub item_focus_mode: &'static str,
     pub item_typewriter_mode: &'static str,
+    pub item_readonly_mode: &'static str,
+    pub item_status_bar: &'static str,
     /// View menu entry and palette title of the command palette.
     pub command_palette: &'static str,
     /// Placeholder of the palette's query field.
@@ -200,6 +231,11 @@ pub struct Strings {
 }
 
 impl Strings {
+    /// Paragraph menu and command palette: `Heading 1` / `标题 1`.
+    pub fn heading(&self, level: u8) -> String {
+        format!("{} {level}", self.item_heading)
+    }
+
     /// View-menu entry for a theme: `Theme: Light` / `主题：Light`.
     pub fn theme_label(&self, name: &str) -> String {
         match self.lang {
@@ -284,11 +320,19 @@ pub static EN: Strings = Strings {
     menu_help: "Help",
 
     item_new_file: "New File",
+    item_new_tab: "New Tab",
+    item_new_window: "New Window",
     item_open: "Open...",
     item_open_folder: "Open Folder...",
     item_save: "Save",
     item_save_as: "Save As...",
+    item_save_all: "Save All",
+    item_reload: "Reload from Disk",
+    item_open_location: "Open File Location",
     item_export_html: "Export HTML...",
+    item_export_pdf: "Export PDF...",
+    item_print: "Print...",
+    print_failed: "The system could not send this PDF to a printer. Export the PDF and print it from a PDF reader.",
     item_close_tab: "Close Tab",
 
     item_undo: "Undo",
@@ -296,6 +340,9 @@ pub static EN: Strings = Strings {
     item_cut: "Cut",
     item_copy: "Copy",
     item_select_all: "Select All",
+    item_delete_line: "Delete Line",
+    item_jump_top: "Jump to Top",
+    item_jump_bottom: "Jump to Bottom",
     item_find: "Find",
     find_hint: "Find…",
     item_replace: "Replace",
@@ -308,10 +355,17 @@ pub static EN: Strings = Strings {
     menu_format: "Format",
     item_heading: "Heading",
     item_paragraph: "Paragraph",
+    item_heading_up: "Increase Heading Level",
+    item_heading_down: "Decrease Heading Level",
     item_bullet_list: "Bullet List",
     item_ordered_list: "Ordered List",
+    item_task_list: "Task List",
+    item_task_status: "Task Status",
     item_block_quote: "Block Quote",
     item_code_block: "Code Block",
+    item_math_block: "Math Block",
+    item_horizontal_rule: "Horizontal Rule",
+    item_toc: "Table of Contents",
     item_table: "Table",
     item_table_row: "Insert Row",
     item_table_column: "Insert Column",
@@ -324,16 +378,27 @@ pub static EN: Strings = Strings {
     item_outdent: "Outdent",
     item_bold: "Bold",
     item_italic: "Italic",
+    item_underline: "Underline",
     item_strikethrough: "Strikethrough",
     item_inline_code: "Inline Code",
+    item_inline_math: "Inline Math",
+    item_superscript: "Superscript",
+    item_subscript: "Subscript",
+    item_comment: "Comment",
+    item_move_line_up: "Move Line Up",
+    item_move_line_down: "Move Line Down",
     item_line_ending: "Line Endings",
     item_link: "Link",
+    item_image: "Image...",
+    image_filter: "Images",
 
     item_toggle_sidebar: "Toggle Sidebar",
     show_sidebar: "Show sidebar",
     item_source_mode: "Source Mode",
     item_focus_mode: "Focus Mode",
     item_typewriter_mode: "Typewriter Mode",
+    item_readonly_mode: "Read-only Mode",
+    item_status_bar: "Status Bar",
     command_palette: "Command Palette",
     palette_hint: "Type a command…",
     palette_empty: "No matching commands",
@@ -419,11 +484,19 @@ pub static ZH: Strings = Strings {
     menu_help: "帮助",
 
     item_new_file: "新建文件",
+    item_new_tab: "新建标签页",
+    item_new_window: "新建窗口",
     item_open: "打开…",
     item_open_folder: "打开文件夹…",
     item_save: "保存",
     item_save_as: "另存为…",
+    item_save_all: "保存全部",
+    item_reload: "从磁盘重新加载",
+    item_open_location: "打开文件位置",
     item_export_html: "导出 HTML…",
+    item_export_pdf: "导出 PDF…",
+    item_print: "打印…",
+    print_failed: "系统无法将 PDF 发送到打印机。请导出 PDF 后用 PDF 阅读器打印。",
     item_close_tab: "关闭标签页",
 
     item_undo: "撤销",
@@ -431,6 +504,9 @@ pub static ZH: Strings = Strings {
     item_cut: "剪切",
     item_copy: "复制",
     item_select_all: "全选",
+    item_delete_line: "删除当前行",
+    item_jump_top: "跳转到文首",
+    item_jump_bottom: "跳转到文末",
     item_find: "查找",
     find_hint: "查找…",
     item_replace: "替换",
@@ -443,10 +519,17 @@ pub static ZH: Strings = Strings {
     menu_format: "格式",
     item_heading: "标题",
     item_paragraph: "正文",
+    item_heading_up: "提升标题级别",
+    item_heading_down: "降低标题级别",
     item_bullet_list: "无序列表",
     item_ordered_list: "有序列表",
+    item_task_list: "任务列表",
+    item_task_status: "任务状态",
     item_block_quote: "引用",
     item_code_block: "代码块",
+    item_math_block: "公式块",
+    item_horizontal_rule: "水平分割线",
+    item_toc: "内容目录",
     item_table: "表格",
     item_table_row: "插入行",
     item_table_column: "插入列",
@@ -459,16 +542,27 @@ pub static ZH: Strings = Strings {
     item_outdent: "减少缩进",
     item_bold: "粗体",
     item_italic: "斜体",
+    item_underline: "下划线",
     item_strikethrough: "删除线",
     item_inline_code: "行内代码",
+    item_inline_math: "内联公式",
+    item_superscript: "上标",
+    item_subscript: "下标",
+    item_comment: "注释",
+    item_move_line_up: "上移该行",
+    item_move_line_down: "下移该行",
     item_line_ending: "换行符",
     item_link: "链接",
+    item_image: "图片…",
+    image_filter: "图片",
 
     item_toggle_sidebar: "切换侧边栏",
     show_sidebar: "显示侧边栏",
     item_source_mode: "源码模式",
     item_focus_mode: "专注模式",
     item_typewriter_mode: "打字机模式",
+    item_readonly_mode: "只读模式",
+    item_status_bar: "状态栏",
     command_palette: "命令面板",
     palette_hint: "输入命令…",
     palette_empty: "没有匹配的命令",
@@ -595,6 +689,9 @@ mod tests {
 
         assert_eq!(en.current_theme("Dark"), "Current: Dark");
         assert_eq!(zh.current_theme("Dark"), "当前：Dark");
+
+        assert_eq!(en.heading(2), "Heading 2");
+        assert_eq!(zh.heading(2), "标题 2");
     }
 
     #[test]

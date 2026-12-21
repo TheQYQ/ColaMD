@@ -10,18 +10,74 @@ and this project adheres to
 
 ### Changed
 
+- The sidebar's Files/Outline switch is a full-width tab bar: larger labels,
+  no gaps, and an underline spanning the active tab's half of the sidebar.
+- Dropdown menus draw compact full-width rows with a marker gutter,
+  right-aligned shortcuts and a scrolling body, so every entry lines up and
+  long menus stay reachable.
+- The default shell uses graphite-neutral surfaces, quieter tabs and controls,
+  and updated radii and spacing.
+- Markdown parsing and syntax highlighting are cached by document revision
+  instead of being rerun for every frame and layouter invocation.
+- The project's own license is MITNC-1.0 (`LicenseRef-MITNC-1.0`); earlier MIT
+  grants and third-party dependency/font licenses are unchanged.
 - The egui shell is now the product: the iced shell, the `colamd-editor` crate
   and the remaining `iced` dependency were removed, and the binary is
   `colamd` (`crates/app/src/bin/colamd/`).
 
 ### Added
 
+- Read-only mode: the page still allows selecting and copying text, but
+  refuses edits, formatting commands and find-and-replace.
+- New Tab (Ctrl+T) and New Window entries: a new tab in the current window, or
+  a second editor window with its own state.
+- Menus gained the remaining Typora-style entries: Save All, Reload from Disk,
+  Open File Location, Delete Line, Jump to Top/Bottom, Task Status, inline math,
+  superscript/subscript, and a Status Bar toggle in the View menu.
+- Paragraph, Format and Edit menus follow Typora's grouping: heading level
+  up/down, task lists, math blocks, horizontal rules, tables of contents,
+  underlines, comments, and moving the caret's lines with Alt+Up/Down.
+- The sidebar's view switch marks the active view with a rule under its label,
+  and the active document tab sits flush on the editor with an accent edge.
+- Math rendering in the editor: inline `$…$`, single-line `$$…$$` and standalone
+  multi-line display blocks are drawn over their hidden source with a TeX subset
+  (Greek letters and common symbols, superscripts and subscripts, fractions,
+  square roots, `\text`), and the caret's line shows the source again for editing.
+  Inline math also renders inside table cells.
+- Wrapped list, task and blockquote items keep a hanging indent aligned with the
+  item text. Enter continues those blocks (including nested and ordered markers)
+  and exits empty items, including ordered items after multi-line items or table
+  rows; malformed or non-table pipe lines (headings, fences, lists, HTML-starting
+  headers) are not mistaken for tables. Ctrl+Click opens links, including in table cells.
+- The Edit menu offers Undo/Redo across whole documents and table cells. The
+  command palette now lists 72 commands including heading levels 1–6 and
+  paragraph/format/edit commands, Ctrl+Shift+M inserts a math block, zoom is
+  remembered, and cutting can be undone.
+- The Format menu and command palette can insert an image from disk as Markdown
+  with a document-relative path.
+- The HTML exporter autolinks GFM literals (`www.`, URLs, emails) and applies
+  the tagfilter to inline HTML; GFM HTML conformance is 664/672 (98.81%).
+  Image/link scanning now also handles angle-bracket destinations and soft breaks.
+- Separate application and Markdown document icons, plus an optional per-user
+  `.md` / `.markdown` association in the Windows installer.
 - The markdown parser enables the GFM extensions (tables, strikethrough, task
   lists, GFM autolinks); tables are kept in the block model as canonical
   pipe-table markdown.
 
 ### Fixed
 
+- Segmented editing relayouts with fresh spans after text changes, avoiding a
+  crash when the stale spans no longer matched the edited text.
+- File watching reports external atomic replacements and deletions; atomic writes
+  use unique temporary names, clean up failed writes, and case-only renames are
+  allowed on case-insensitive filesystems.
+- The outline handles multi-line setext headings, tables, HTML blocks, footnotes
+  and quote/code boundaries correctly, and no longer mistakes ATX headings,
+  fenced code, HTML blocks or mismatched table headers for table rows;
+  preferences tolerate a UTF-8 BOM and empty environment directories; version
+  history cleans up failed index writes.
+- Test shells no longer load the real crash-recovery directory, keeping Enter/Tab
+  regression tests independent of leftover recovery files.
 - Inline end tags (emphasis, links, strikethrough) no longer end the block that
   contains them, which used to drop the rest of the paragraph.
 

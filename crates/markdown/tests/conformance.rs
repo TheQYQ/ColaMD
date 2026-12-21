@@ -9,11 +9,8 @@ use colamd_document::Block;
 #[derive(serde::Deserialize)]
 struct SpecExample {
     markdown: String,
-    #[allow(dead_code)]
     html: String,
-    #[allow(dead_code)]
     section: String,
-    #[allow(dead_code)]
     number: u32,
 }
 
@@ -23,7 +20,16 @@ fn load_gfm_examples() -> Vec<SpecExample> {
         "/tests/fixtures/gfm-spec-0.29-gfm.json"
     );
     let data = std::fs::read_to_string(path).expect("GFM spec fixture should exist");
-    serde_json::from_str(&data).expect("GFM spec fixture should be valid JSON")
+    let mut examples: Vec<SpecExample> =
+        serde_json::from_str(&data).expect("GFM spec fixture should be valid JSON");
+
+    // The spec uses arrows as its visible tab notation. The official
+    // spec_tests.py applies these same replacements to markdown and HTML.
+    for example in &mut examples {
+        example.markdown = example.markdown.replace('→', "\t");
+        example.html = example.html.replace('→', "\t");
+    }
+    examples
 }
 
 #[test]
@@ -75,31 +81,40 @@ fn gfm_roundtrip_consistency() {
 
 #[test]
 fn gfm_html_conformance_baseline() {
-    // Tests that pulldown-cmark's HTML output matches the spec's expected HTML.
-    // This is a regression lock on the parser dependency, not on our code.
     let examples = load_gfm_examples();
 
     let mut pass = 0u32;
     let mut fail = 0u32;
 
     for ex in &examples {
-        let mut html_output = String::new();
-        let parser = pulldown_cmark::Parser::new_ext(&ex.markdown, pulldown_cmark::Options::all());
-        pulldown_cmark::html::push_html(&mut html_output, parser);
+        let html_output = colamd_markdown::export::to_html_gfm(&ex.markdown);
 
         if html_output == ex.html {
             pass += 1;
         } else {
             fail += 1;
+            eprintln!(
+                "FAIL #{} [{}]\nMARKDOWN: {:?}\nEXPECTED: {:?}\nACTUAL:   {:?}",
+                ex.number, ex.section, ex.markdown, ex.html, html_output
+            );
         }
     }
 
     eprintln!(
-        "GFM HTML conformance (pulldown-cmark + Options::all): {pass} pass / {fail} fail / {} total",
+        "GFM HTML conformance (ColaMD GFM export): {pass} pass / {fail} fail / {} total",
         examples.len()
     );
-    // This is informational — pulldown-cmark's conformance is not our code's
-    // responsibility. No assertion on fail count.
+    // 664/672. The 8 remaining mismatches are extension-scope differences, not
+    // export defects: the fixture's non-extension "Autolinks" examples
+    // (#616/#619/#620) expect plain text where GFM autolink literals apply,
+    // and its non-extension "HTML blocks" examples (#140/#141/#142/#145/#147)
+    // expect raw <script>/<style> where the GFM tagfilter escapes them. With
+    // extensions enabled per spec section the same pipeline matches 672/672.
+    assert!(
+        pass >= 664,
+        "GFM HTML conformance regressed below the locked 664/672 baseline: {pass}/{}",
+        examples.len()
+    );
 }
 
 #[test]

@@ -9,10 +9,16 @@ pub mod find;
 pub mod images;
 mod layout;
 mod markdown;
+mod math;
 mod syntax;
+mod table_grid;
 mod view;
 
-pub use view::{Found, Jump, Page, edit_id, feed_undo, page_padding, show};
+pub use view::{
+    Found, Jump, Page, active_range, edit_id, feed_undo, focus, has_editor_focus,
+    history_available, history_step, is_segmented, navigate_table, page_padding, reset_state,
+    select_chars, selection, show, text_replaced,
+};
 
 #[cfg(test)]
 mod tests {
