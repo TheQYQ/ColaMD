@@ -50,7 +50,7 @@ pub fn outline(text: &str) -> Vec<Heading> {
             continue;
         }
         if in_table {
-            if is_table_row(line) {
+            if is_table_body_row(line) {
                 i += 1;
                 continue;
             }
@@ -90,13 +90,15 @@ pub fn outline(text: &str) -> Vec<Heading> {
             i += 1;
             continue;
         }
-        if is_table_row(line)
-            && lines
-                .get(i + 1)
-                .is_some_and(|next| is_table_delimiter(next))
+        if paragraph_start.is_none()
+            && is_table_row(line)
+            && lines.get(i + 1).is_some_and(|next| {
+                is_table_delimiter(next) && table_cells(next).len() == table_cells(line).len()
+            })
         {
-            // A GFM table starts at its header row; the delimiter row is part
-            // of the table, and the rows run until a line without a pipe.
+            // A GFM table starts at its header row, which cannot interrupt a
+            // paragraph and must have as many cells as the delimiter row. The
+            // rows run until a line without a pipe.
             paragraph_start = None;
             in_table = true;
             i += 2;
@@ -505,6 +507,16 @@ fn is_table_row(line: &str) -> bool {
     !rest.starts_with('>') && !is_list_item(rest) && has_unescaped_pipe(rest)
 }
 
+/// Whether `line` continues a table body. A line that opens another block
+/// (ATX heading, fenced code, HTML block) ends the table even when it has a
+/// pipe, just as GFM breaks a table at the next block-level structure.
+fn is_table_body_row(line: &str) -> bool {
+    is_table_row(line)
+        && atx_heading(line).is_none()
+        && opening_fence(line).is_none()
+        && opening_html_block(line).is_none()
+}
+
 fn has_unescaped_pipe(text: &str) -> bool {
     let mut escaped = false;
     for byte in text.bytes() {
@@ -517,6 +529,34 @@ fn has_unescaped_pipe(text: &str) -> bool {
     false
 }
 
+/// Splits a GFM table row into cells: an unescaped pipe separates cells and
+/// one optional leading or trailing pipe is dropped. Empty cells are kept so
+/// the header and delimiter rows can be compared by cell count.
+fn table_cells(line: &str) -> Vec<&str> {
+    let rest = line.trim();
+    let mut cells = Vec::new();
+    let mut start = 0;
+    let mut escaped = false;
+    for (index, byte) in rest.bytes().enumerate() {
+        match byte {
+            b'\\' if !escaped => escaped = true,
+            b'|' if !escaped => {
+                cells.push(&rest[start..index]);
+                start = index + 1;
+            }
+            _ => escaped = false,
+        }
+    }
+    cells.push(&rest[start..]);
+    if rest.starts_with('|') {
+        cells.remove(0);
+    }
+    if rest.ends_with('|') && cells.last().is_some_and(|cell| cell.is_empty()) {
+        cells.pop();
+    }
+    cells
+}
+
 /// Whether `line` is a GFM table delimiter row: one or more cells made of
 /// hyphens with optional alignment colons, separated by pipes.
 fn is_table_delimiter(line: &str) -> bool {
@@ -527,24 +567,18 @@ fn is_table_delimiter(line: &str) -> bool {
     if indent > 3 {
         return false;
     }
-    let rest = line[indent..].trim();
+    let rest = &line[indent..];
     if !rest.contains('|') {
         return false;
     }
-    let mut cells = 0;
-    for cell in rest.split('|') {
-        let cell = cell.trim();
-        if cell.is_empty() {
-            continue;
-        }
-        let body = cell.strip_prefix(':').unwrap_or(cell);
-        let body = body.strip_suffix(':').unwrap_or(body);
-        if body.is_empty() || !body.bytes().all(|b| b == b'-') {
-            return false;
-        }
-        cells += 1;
-    }
-    cells > 0
+    let cells = table_cells(rest);
+    !cells.is_empty()
+        && cells.iter().all(|cell| {
+            let cell = cell.trim();
+            let body = cell.strip_prefix(':').unwrap_or(cell);
+            let body = body.strip_suffix(':').unwrap_or(body);
+            !body.is_empty() && body.bytes().all(|b| b == b'-')
+        })
 }
 
 /// Whether `line` opens a block the scanner does not model but which still
@@ -1122,6 +1156,57 @@ mod tests {
         assert_eq!(
             outline("First line\n<span>\n===\n"),
             vec![heading(1, "First line <span>", 0)]
+        );
+    }
+
+    #[test]
+    fn atx_headings_with_pipes_end_a_table() {
+        assert_eq!(
+            outline("| a | b |\n| - | - |\n| 1 | 2 |\n# Title | pipe\n"),
+            vec![heading(1, "Title | pipe", 3)]
+        );
+        assert_eq!(
+            outline("| a | b |\n| - | - |\n| 1 | 2 |\n## H2 | x\n"),
+            vec![heading(2, "H2 | x", 3)]
+        );
+        assert_eq!(
+            outline("| a |\n| - |\n| b |\n# H | x\n"),
+            vec![heading(1, "H | x", 3)]
+        );
+    }
+
+    #[test]
+    fn fenced_code_and_html_blocks_with_pipes_end_a_table() {
+        let text = "| a | b |\n| - | - |\n| 1 | 2 |\n```rust | x\n# hidden\n```\n# real\n";
+        assert_eq!(outline(text), vec![heading(1, "real", 6)]);
+
+        let text =
+            "| a | b |\n| - | - |\n| 1 | 2 |\n<div class=\"a|b\">\n# hidden\n</div>\n\n# real\n";
+        assert_eq!(outline(text), vec![heading(1, "real", 7)]);
+    }
+
+    #[test]
+    fn a_table_header_must_match_the_delimiter_cell_count() {
+        assert_eq!(
+            outline("a | b | c\n--- | ---\nHeading\n===\n"),
+            vec![heading(1, "a | b | c --- | --- Heading", 0)]
+        );
+        assert_eq!(
+            outline("| a |\n| - | - |\nHeading\n===\n"),
+            vec![heading(1, "| a | | - | - | Heading", 0)]
+        );
+    }
+
+    #[test]
+    fn a_table_does_not_interrupt_a_paragraph() {
+        assert_eq!(
+            outline("First line\na | b\n--- | ---\nHeading\n===\n"),
+            vec![heading(1, "First line a | b --- | --- Heading", 0)]
+        );
+        // After a blank line the same lines do form a table.
+        assert_eq!(
+            outline("First line\n\na | b\n--- | ---\n| 1 | 2 |\nHeading\n===\n"),
+            vec![heading(1, "Heading", 5)]
         );
     }
 }
