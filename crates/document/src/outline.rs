@@ -24,6 +24,7 @@ pub fn outline(text: &str) -> Vec<Heading> {
     let mut headings = Vec::new();
     let mut fence: Option<Fence> = None;
     let mut html: Option<HtmlBlock> = None;
+    let mut in_table = false;
     let mut paragraph_start: Option<usize> = None;
     let mut i = front_matter_end(&lines);
 
@@ -39,7 +40,7 @@ pub fn outline(text: &str) -> Vec<Heading> {
         }
         if let Some(block) = html {
             let closed = match block {
-                HtmlBlock::Until(close) => line.to_ascii_lowercase().contains(close),
+                HtmlBlock::Until(close) => contains_ignore_ascii_case(line, close),
                 HtmlBlock::UntilBlankLine => line.trim().is_empty(),
             };
             if closed {
@@ -47,6 +48,13 @@ pub fn outline(text: &str) -> Vec<Heading> {
             }
             i += 1;
             continue;
+        }
+        if in_table {
+            if is_table_row(line) {
+                i += 1;
+                continue;
+            }
+            in_table = false;
         }
         if let Some(open) = opening_fence(line) {
             fence = Some(open);
@@ -57,7 +65,7 @@ pub fn outline(text: &str) -> Vec<Heading> {
         if let Some(block) = opening_html_block(line) {
             // The opening line can also hold the terminator (`<!-- x -->`).
             let closed = match block {
-                HtmlBlock::Until(close) => line.to_ascii_lowercase().contains(close),
+                HtmlBlock::Until(close) => contains_ignore_ascii_case(line, close),
                 HtmlBlock::UntilBlankLine => false,
             };
             if !closed {
@@ -78,6 +86,23 @@ pub fn outline(text: &str) -> Vec<Heading> {
                 title,
                 line: i,
             });
+            paragraph_start = None;
+            i += 1;
+            continue;
+        }
+        if is_table_row(line)
+            && lines
+                .get(i + 1)
+                .is_some_and(|next| is_table_delimiter(next))
+        {
+            // A GFM table starts at its header row; the delimiter row is part
+            // of the table, and the rows run until a line without a pipe.
+            paragraph_start = None;
+            in_table = true;
+            i += 2;
+            continue;
+        }
+        if ends_paragraph(line, paragraph_start.is_some()) {
             paragraph_start = None;
             i += 1;
             continue;
@@ -268,6 +293,9 @@ fn opening_html_block(line: &str) -> Option<HtmlBlock> {
     if rest.starts_with("<!") && rest.as_bytes().get(2).is_some_and(u8::is_ascii_alphabetic) {
         return Some(HtmlBlock::Until(">"));
     }
+    if !rest.starts_with('<') {
+        return None;
+    }
     let lower = rest.to_ascii_lowercase();
     for (open, close) in RAW_TAGS {
         if let Some(after) = lower
@@ -291,6 +319,15 @@ fn opening_html_block(line: &str) -> Option<HtmlBlock> {
         }
     }
     None
+}
+
+/// ASCII case-insensitive `contains` for the fixed HTML block terminators.
+fn contains_ignore_ascii_case(text: &str, needle: &str) -> bool {
+    text.len() >= needle.len()
+        && text
+            .as_bytes()
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
 }
 
 /// First line after a leading YAML front-matter block, or 0 when there is
@@ -448,6 +485,143 @@ fn is_thematic_break(rest: &str) -> bool {
         }
     }
     false
+}
+
+// ---------------------------------------------------------------------------
+// Blocks the scanner does not model
+// ---------------------------------------------------------------------------
+
+/// Whether `line` can be a GFM table row: after at most three spaces it has
+/// an unescaped pipe and is not a blockquote or list item.
+fn is_table_row(line: &str) -> bool {
+    if line.starts_with('\t') {
+        return false;
+    }
+    let indent = indent_width(line);
+    if indent > 3 {
+        return false;
+    }
+    let rest = &line[indent..];
+    !rest.starts_with('>') && !is_list_item(rest) && has_unescaped_pipe(rest)
+}
+
+fn has_unescaped_pipe(text: &str) -> bool {
+    let mut escaped = false;
+    for byte in text.bytes() {
+        match byte {
+            b'\\' if !escaped => escaped = true,
+            b'|' if !escaped => return true,
+            _ => escaped = false,
+        }
+    }
+    false
+}
+
+/// Whether `line` is a GFM table delimiter row: one or more cells made of
+/// hyphens with optional alignment colons, separated by pipes.
+fn is_table_delimiter(line: &str) -> bool {
+    if line.starts_with('\t') {
+        return false;
+    }
+    let indent = indent_width(line);
+    if indent > 3 {
+        return false;
+    }
+    let rest = line[indent..].trim();
+    if !rest.contains('|') {
+        return false;
+    }
+    let mut cells = 0;
+    for cell in rest.split('|') {
+        let cell = cell.trim();
+        if cell.is_empty() {
+            continue;
+        }
+        let body = cell.strip_prefix(':').unwrap_or(cell);
+        let body = body.strip_suffix(':').unwrap_or(body);
+        if body.is_empty() || !body.bytes().all(|b| b == b'-') {
+            return false;
+        }
+        cells += 1;
+    }
+    cells > 0
+}
+
+/// Whether `line` opens a block the scanner does not model but which still
+/// ends the current paragraph: a `$$` display-math delimiter, a link
+/// reference or GFM footnote definition, or a lone complete HTML tag
+/// (CommonMark type 7). Definitions and type-7 tags cannot interrupt a
+/// paragraph, so they only count when no paragraph is open.
+fn ends_paragraph(line: &str, paragraph_open: bool) -> bool {
+    if line.starts_with('\t') {
+        return false;
+    }
+    let indent = indent_width(line);
+    if indent > 3 {
+        return false;
+    }
+    let rest = &line[indent..];
+    if rest.starts_with("$$") {
+        return true;
+    }
+    if paragraph_open {
+        return false;
+    }
+    is_definition(rest) || is_type7_html_block(rest)
+}
+
+/// Whether `rest` starts a link reference definition (`[label]: destination`)
+/// or a GFM footnote definition (`[^label]: text`).
+fn is_definition(rest: &str) -> bool {
+    let Some(after) = rest.strip_prefix('[') else {
+        return false;
+    };
+    let Some(close) = after.find("]:") else {
+        return false;
+    };
+    let label = &after[..close];
+    if label.is_empty() || label.trim().is_empty() || label.contains(['[', ']']) {
+        return false;
+    }
+    // A footnote definition may have an empty body; a link reference
+    // definition needs a destination after the colon.
+    label.starts_with('^') || !after[close + 2..].trim().is_empty()
+}
+
+/// Whether `rest` is one complete HTML open or closing tag followed only by
+/// whitespace (CommonMark HTML block type 7, such as a lone `<span>`).
+fn is_type7_html_block(rest: &str) -> bool {
+    let trimmed = rest.trim_end();
+    let Some(inner) = trimmed
+        .strip_prefix('<')
+        .and_then(|text| text.strip_suffix('>'))
+    else {
+        return false;
+    };
+    let (inner, closing) = match inner.strip_prefix('/') {
+        Some(tag) => (tag, true),
+        None => (inner, false),
+    };
+    if !inner
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphabetic)
+    {
+        return false;
+    }
+    let name_len = inner
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        .count();
+    let after = &inner[name_len..];
+    if closing {
+        return after.trim().is_empty();
+    }
+    // Anything after the first `>` means the line holds more than one tag
+    // (e.g. `<a href="x">y</a>`), which is inline HTML, not a type-7 block.
+    after
+        .find('>')
+        .is_none_or(|end| after[end + 1..].trim().is_empty())
 }
 
 // ---------------------------------------------------------------------------
@@ -883,6 +1057,71 @@ mod tests {
         assert_eq!(
             titles("# `code` and [link](https://example.com)\n"),
             vec!["code and link".to_string()]
+        );
+    }
+
+    #[test]
+    fn table_rows_before_a_setext_heading_are_not_swallowed() {
+        let text = "| a | b |\n| - | - |\n| 1 | 2 |\nHeading\n---\n";
+        assert_eq!(outline(text), vec![heading(2, "Heading", 3)]);
+
+        let text = "a | b\n- | -\n1 | 2\nHeading\n---\n";
+        assert_eq!(outline(text), vec![heading(2, "Heading", 3)]);
+
+        // Without a delimiter row a pipe is ordinary paragraph text.
+        assert_eq!(
+            outline("First line\na | b\n===\n"),
+            vec![heading(1, "First line a | b", 0)]
+        );
+    }
+
+    #[test]
+    fn link_reference_definition_is_not_swallowed_by_a_setext_heading() {
+        assert_eq!(
+            outline("[foo]: /url\nHeading\n===\n"),
+            vec![heading(1, "Heading", 1)]
+        );
+        // A definition cannot interrupt a paragraph, so it stays heading text.
+        assert_eq!(
+            outline("First line\n[foo]: /url\n===\n"),
+            vec![heading(1, "First line [foo]: /url", 0)]
+        );
+    }
+
+    #[test]
+    fn display_math_block_is_not_swallowed_by_a_setext_heading() {
+        assert_eq!(
+            outline("$$\nx\n$$\nHeading\n===\n"),
+            vec![heading(1, "Heading", 3)]
+        );
+    }
+
+    #[test]
+    fn footnote_definition_is_not_swallowed_by_a_setext_heading() {
+        assert_eq!(
+            outline("[^1]: note\nHeading\n===\n"),
+            vec![heading(1, "Heading", 1)]
+        );
+    }
+
+    #[test]
+    fn standalone_html_tag_is_not_swallowed_by_a_setext_heading() {
+        assert_eq!(
+            outline("<span>\nHeading\n===\n"),
+            vec![heading(1, "Heading", 1)]
+        );
+        assert_eq!(
+            outline("<span class=\"note\">\nHeading\n===\n"),
+            vec![heading(1, "Heading", 1)]
+        );
+        assert_eq!(
+            outline("</span>\nHeading\n===\n"),
+            vec![heading(1, "Heading", 1)]
+        );
+        // Type 7 HTML cannot interrupt a paragraph.
+        assert_eq!(
+            outline("First line\n<span>\n===\n"),
+            vec![heading(1, "First line <span>", 0)]
         );
     }
 }
