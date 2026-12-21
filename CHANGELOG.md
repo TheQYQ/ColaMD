@@ -42,13 +42,21 @@ and this project adheres to
 - Math rendering in the editor: inline `$…$`, single-line `$$…$$` and standalone
   multi-line display blocks are drawn over their hidden source with a TeX subset
   (Greek letters and common symbols, superscripts and subscripts, fractions,
-  square roots, `\text`), and the caret's line shows the source again for editing.
-  Inline math also renders inside table cells.
+  square roots, `\text`, matrices, `cases`, `aligned`/`gathered`/`split`,
+  `\newcommand`/`\renewcommand`/`\def` macros, binomials, accents and font
+  commands), and the caret's line shows the source again for editing.
+  Inline and single-line display math also render inside table cells; display
+  blocks with row breaks still lay out as one centered formula.
 - Wrapped list, task and blockquote items keep a hanging indent aligned with the
   item text. Enter continues those blocks (including nested and ordered markers)
   and exits empty items, including ordered items after multi-line items or table
   rows; malformed or non-table pipe lines (headings, fences, lists, HTML-starting
   headers) are not mistaken for tables. Ctrl+Click opens links, including in table cells.
+- Hanging-indent continuation rows wrap within the width left beside their
+  indent, so narrow windows no longer clip their right edge.
+- IME composition keeps Enter, Tab, Escape and arrow keys for candidate
+  selection and commit before the editor, command palette or rename dialog
+  handles them.
 - The Edit menu offers Undo/Redo across whole documents and table cells. The
   command palette now lists 72 commands including heading levels 1–6 and
   paragraph/format/edit commands, Ctrl+Shift+M inserts a math block, zoom is
@@ -68,6 +76,9 @@ and this project adheres to
 
 - Segmented editing relayouts with fresh spans after text changes, avoiding a
   crash when the stale spans no longer matched the edited text.
+- Enter continuation and table detection distinguish inline HTML table headers
+  (`<b>a</b> | b`) from HTML blocks, comments, declarations and raw-text blocks,
+  and handle indented delimiters and tables inside list items.
 - File watching reports external atomic replacements and deletions; atomic writes
   use unique temporary names, clean up failed writes, and case-only renames are
   allowed on case-insensitive filesystems.
