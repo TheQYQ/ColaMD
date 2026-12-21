@@ -1291,8 +1291,37 @@ fn list_item_continuation(
     false
 }
 
+/// The cells of a row the way GFM counts them: a leading or trailing pipe is
+/// only a border, interior empty cells still count. This is what a table
+/// header and its delimiter row are compared by.
+fn table_cells(line: &str) -> Vec<&str> {
+    let line = line.trim();
+    let mut cells = Vec::new();
+    let mut start = 0;
+    let mut escaped = false;
+    for (index, byte) in line.bytes().enumerate() {
+        match byte {
+            b'\\' if !escaped => escaped = true,
+            b'|' if !escaped => {
+                cells.push(&line[start..index]);
+                start = index + 1;
+            }
+            _ => escaped = false,
+        }
+    }
+    cells.push(&line[start..]);
+    if line.starts_with('|') {
+        cells.remove(0);
+    }
+    if line.ends_with('|') && cells.last().is_some_and(|cell| cell.is_empty()) {
+        cells.pop();
+    }
+    cells
+}
+
 /// Whether the line at `line_index` is a row of a GFM table at blockquote
-/// depth `quotes`: a run of pipe rows with a delimiter row below its header.
+/// depth `quotes`: a run of pipe rows whose first line is a valid header (not
+/// another block, and as many cells as its delimiter row).
 fn table_row_at(text: &str, lines: &[(usize, usize)], line_index: usize, quotes: usize) -> bool {
     let row = |i: usize| -> Option<&str> {
         let line = text[lines[i].0..lines[i].1].trim_end_matches('\r');
@@ -1305,7 +1334,25 @@ fn table_row_at(text: &str, lines: &[(usize, usize)], line_index: usize, quotes:
     while first > 0 && row(first - 1).is_some() {
         first -= 1;
     }
-    first < line_index && row(first + 1).is_some_and(is_delimiter)
+    if first == line_index {
+        return false;
+    }
+    let Some(header) = row(first) else {
+        return false;
+    };
+    let Some(delimiter) = row(first + 1) else {
+        return false;
+    };
+    let header_text = header.trim_start_matches([' ', '\t']);
+    is_delimiter(delimiter)
+        && indent_columns(header) < 4
+        && !atx_heading(header_text)
+        && fence_open(header_text).is_none()
+        && list_item_content_indent(header).is_none()
+        // Inline HTML can start a valid header; rejecting every `<` keeps the
+        // guard cheap and only misses continuing lists after such a table.
+        && !header_text.starts_with('<')
+        && table_cells(header).len() == table_cells(delimiter).len()
 }
 
 /// Whether the line before `index` is paragraph text that a lazy line can
@@ -2130,5 +2177,38 @@ mod tests {
         // Pipe text that is not a table is still a paragraph.
         assert_eq!(enter_at_end("text | more\n2. item"), None);
         assert_eq!(enter_at_end("| not | a table |\n2. item"), None);
+    }
+
+    #[test]
+    fn enter_ignores_malformed_and_non_table_headers() {
+        assert_eq!(
+            enter_at_end("text | more\n| --- |\n| 1 | 2 |\n2. item"),
+            None
+        );
+        for text in [
+            "# Heading | x\n| - | - |\n| 1 | 2 |\n2. item",
+            "<!-- c | x -->\n| - | - |\n| 1 | 2 |\n2. item",
+            "<div>|x\n| - | - |\n| 1 | 2 |\n2. item",
+            "```|x\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "- a | b\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "1. a | b\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "    text | x\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "> # H | x\n> | - | - |\n> | 1 | 2 |\n> 2. item",
+        ] {
+            assert_eq!(enter_at_end(text), None, "{text:?}");
+        }
+        for text in [
+            "   text | x\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "a \\| b | c\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "| | |\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "|| a |\n| --- | --- |\n| 1 | 2 |\n2. item",
+            "a | b ||\n| --- | --- | --- |\n| 1 | 2 | 3 |\n2. item",
+        ] {
+            assert_eq!(
+                enter_at_end(text).map(|out| out.text),
+                Some(format!("{text}\n3. ")),
+                "{text:?}"
+            );
+        }
     }
 }
