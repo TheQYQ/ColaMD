@@ -263,6 +263,39 @@ pub fn move_lines(text: &str, selection: Range<usize>, up: bool) -> Option<Outco
     })
 }
 
+/// Deletes the touched lines, with the line break that follows them.
+pub fn delete_lines(text: &str, selection: Range<usize>) -> Outcome {
+    let selection = clamped(text, selection);
+    let (first, last) = touched(text, &selection);
+    let lines = lines(text);
+    let start = lines[first].0;
+    let end = lines.get(last + 1).map_or(lines[last].1, |&(next, _)| next);
+    let mut out = String::with_capacity(text.len() - (end - start));
+    out.push_str(&text[..start]);
+    out.push_str(&text[end..]);
+    let caret = char_of(&out, start);
+    Outcome {
+        text: out,
+        selection: caret..caret,
+    }
+}
+
+/// Flips a task list marker on the touched lines: `[ ]` becomes `[x]` and
+/// `[x]` (or `[X]`) becomes `[ ]`.
+pub fn toggle_task(text: &str, selection: Range<usize>) -> Outcome {
+    let selection = clamped(text, selection);
+    let (first, last) = touched(text, &selection);
+    edit_lines(text, first, last, |line| {
+        if let Some(at) = line.find("[ ]") {
+            format!("{}[x]{}", &line[..at], &line[at + 3..])
+        } else if let Some(at) = line.find("[x]").or_else(|| line.find("[X]")) {
+            format!("{}[ ]{}", &line[..at], &line[at + 3..])
+        } else {
+            line.to_string()
+        }
+    })
+}
+
 /// Removes up to `width` leading spaces, or one tab, from the touched lines.
 pub fn outdent(text: &str, selection: Range<usize>, width: usize) -> Outcome {
     let selection = clamped(text, selection);
@@ -1145,5 +1178,24 @@ mod tests {
         assert_eq!(out.text, "b\na");
         assert!(move_lines("a\nb", 0..1, true).is_none());
         assert!(move_lines("a\nb", 2..3, false).is_none());
+    }
+
+    #[test]
+    fn delete_lines_removes_the_break_too() {
+        let out = delete_lines("a\nb\nc", 2..3);
+        assert_eq!(out.text, "a\nc");
+        assert_eq!(out.selection, 2..2);
+        // The last line has no break of its own to remove.
+        let out = delete_lines("a\nb", 2..3);
+        assert_eq!(out.text, "a\n");
+        assert_eq!(out.selection, 2..2);
+    }
+
+    #[test]
+    fn toggle_task_flips_the_marker() {
+        assert_eq!(toggle_task("- [ ] buy milk", 6..6).text, "- [x] buy milk");
+        assert_eq!(toggle_task("- [x] done", 6..6).text, "- [ ] done");
+        // A line without a marker is left alone.
+        assert_eq!(toggle_task("plain", 0..0).text, "plain");
     }
 }

@@ -85,6 +85,10 @@ enum TextCommand {
     ShiftHeading(i8),
     /// Move the touched lines up (true) or down.
     MoveLines(bool),
+    /// Delete the touched lines.
+    DeleteLine,
+    /// Flip a task list marker.
+    TaskStatus,
 }
 
 fn main() -> eframe::Result<()> {
@@ -134,6 +138,8 @@ enum Pending {
     Quit,
     /// Delete this path once its unsaved tabs are settled.
     Delete(PathBuf),
+    /// Read this tab's file again once its unsaved changes are settled.
+    Reload(usize),
 }
 
 /// A tree change waiting for a name to be typed.
@@ -328,6 +334,8 @@ struct Shell {
     tree: Vec<TreeEntry>,
     sidebar_visible: bool,
     sidebar_tab: SidebarTab,
+    /// Whether the bottom status bar is drawn.
+    statusbar: bool,
     /// Width of the sidebar as last drawn.
     sidebar_width: f32,
     /// Editor font size; zoom changes it.
@@ -421,6 +429,7 @@ impl Shell {
             expanded: BTreeSet::new(),
             tree: Vec::new(),
             sidebar_tab: SidebarTab::Files,
+            statusbar: true,
             sidebar_width: tokens.layout.sidebar_width,
             font_size,
             line_height,
@@ -549,6 +558,8 @@ impl Shell {
                 Some(commands::shift_heading(&tab.text, selection, delta))
             }
             TextCommand::MoveLines(up) => commands::move_lines(&tab.text, selection, up),
+            TextCommand::DeleteLine => Some(commands::delete_lines(&tab.text, selection)),
+            TextCommand::TaskStatus => Some(commands::toggle_task(&tab.text, selection)),
         };
         let Some(outcome) = outcome else {
             return;
@@ -718,6 +729,55 @@ impl Shell {
         }
     }
 
+    /// Reads the active tab's file again, asking first when it has edits.
+    fn reload_active(&mut self, ctx: &egui::Context) {
+        let Some(index) = self.active else {
+            return;
+        };
+        if self.tabs[index].is_dirty() {
+            self.prompt = Some(Pending::Reload(index));
+        } else {
+            self.reload(index, ctx);
+        }
+    }
+
+    /// Saves every tab that has both a path and unsaved changes.
+    fn save_all(&mut self) {
+        let dirty: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| tab.is_dirty() && tab.path.is_some())
+            .map(|(index, _)| index)
+            .collect();
+        for index in dirty {
+            if let Some(path) = self.tabs[index].path.clone() {
+                self.save_to(index, path);
+            }
+        }
+    }
+
+    /// Shows the active tab's file in the system file manager.
+    fn reveal_active(&mut self) {
+        let Some(path) = self.active_tab().and_then(|tab| tab.path.clone()) else {
+            return;
+        };
+        if let Err(error) = colamd_fs::reveal_in_explorer(&path) {
+            self.error = Some((path, error.to_string()));
+        }
+    }
+
+    /// Puts the caret at the start or the end of the active document.
+    fn jump(&mut self, ctx: &egui::Context, end: bool) {
+        let Some(tab) = self.active_tab() else {
+            return;
+        };
+        let id = editor::edit_id(tab.id);
+        let caret = if end { tab.text.chars().count() } else { 0 };
+        editor::select_chars(ctx, id, caret..caret, true);
+        self.focus = true;
+    }
+
     fn activate(&mut self, index: usize) {
         self.active = Some(index);
         self.focus = true;
@@ -884,6 +944,11 @@ impl Shell {
             Pending::Delete(path) => self.tabs.iter().position(|tab| {
                 tab.is_dirty() && tab.path.as_ref().is_some_and(|open| open.starts_with(path))
             }),
+            Pending::Reload(index) => self
+                .tabs
+                .get(*index)
+                .filter(|tab| tab.is_dirty())
+                .map(|_| *index),
         }
     }
 
@@ -893,6 +958,7 @@ impl Shell {
             Some(Pending::Close(index)) => self.remove_tab(index),
             Some(Pending::Quit) => ctx.send_viewport_cmd(ViewportCommand::Close),
             Some(Pending::Delete(path)) => self.delete_tree_path(path),
+            Some(Pending::Reload(index)) => self.reload(index, ctx),
             None => {}
         }
     }
@@ -1621,6 +1687,15 @@ impl Shell {
     }
 
     fn file_menu(&mut self, ui: &mut Ui) {
+        // With many recent files the menu can outgrow a short window; let it
+        // scroll instead of having the popup pushed off the top edge.
+        let height = (ui.ctx().screen_rect().height() - 90.0).max(200.0);
+        egui::ScrollArea::vertical()
+            .max_height(height)
+            .show(ui, |ui| self.file_menu_items(ui));
+    }
+
+    fn file_menu_items(&mut self, ui: &mut Ui) {
         let s = strings(self.lang);
         let muted = style::color(self.tokens().colors.text_tertiary);
         let (active, tabs) = (self.active.is_some(), !self.tabs.is_empty());
@@ -1646,6 +1721,30 @@ impl Shell {
         {
             self.save_as_active();
         }
+        let unsaved = self
+            .tabs
+            .iter()
+            .any(|tab| tab.is_dirty() && tab.path.is_some());
+        if ui
+            .add_enabled(unsaved, menu_item(s.item_save_all, ""))
+            .clicked()
+        {
+            self.save_all();
+        }
+        ui.separator();
+        if ui
+            .add_enabled(active, menu_item(s.item_reload, ""))
+            .clicked()
+        {
+            self.reload_active(ui.ctx());
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_open_location, ""))
+            .clicked()
+        {
+            self.reveal_active();
+        }
+        ui.separator();
         if ui
             .add_enabled(active, menu_item(s.item_export_html, "Ctrl+Shift+E"))
             .clicked()
@@ -1749,6 +1848,10 @@ impl Shell {
         if check_item(ui, &tokens, typewriter, s.item_typewriter_mode, "") {
             self.typewriter = !typewriter;
         }
+        let statusbar = self.statusbar;
+        if check_item(ui, &tokens, statusbar, s.item_status_bar, "") {
+            self.statusbar = !statusbar;
+        }
         if ui
             .add(menu_item(s.command_palette, "Ctrl+Shift+P"))
             .clicked()
@@ -1790,6 +1893,25 @@ impl Shell {
             .clicked()
         {
             self.apply_command(ui.ctx(), TextCommand::MoveLines(false));
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_delete_line, ""))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::DeleteLine);
+        }
+        ui.separator();
+        if ui
+            .add_enabled(active, menu_item(s.item_jump_top, "Ctrl+Home"))
+            .clicked()
+        {
+            self.jump(ui.ctx(), false);
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_jump_bottom, "Ctrl+End"))
+            .clicked()
+        {
+            self.jump(ui.ctx(), true);
         }
         ui.separator();
         if ui
@@ -1854,6 +1976,12 @@ impl Shell {
             if ui.add_enabled(active, menu_item(label, "")).clicked() {
                 self.apply_command(ui.ctx(), TextCommand::LinePrefix(prefix));
             }
+        }
+        if ui
+            .add_enabled(active, menu_item(s.item_task_status, ""))
+            .clicked()
+        {
+            self.apply_command(ui.ctx(), TextCommand::TaskStatus);
         }
         if ui
             .add_enabled(active, menu_item(s.item_code_block, ""))
@@ -1927,6 +2055,9 @@ impl Shell {
             (s.item_underline, "", TextCommand::Wrap("<u>", "</u>")),
             (s.item_strikethrough, "", TextCommand::Wrap("~~", "~~")),
             (s.item_inline_code, "", TextCommand::Wrap("`", "`")),
+            (s.item_inline_math, "", TextCommand::Wrap("$", "$")),
+            (s.item_superscript, "", TextCommand::Wrap("<sup>", "</sup>")),
+            (s.item_subscript, "", TextCommand::Wrap("<sub>", "</sub>")),
             (s.item_link, "Ctrl+K", TextCommand::Link),
         ];
         for (label, shortcut, command) in items {
@@ -5076,12 +5207,14 @@ impl eframe::App for Shell {
                 }
             });
 
-        egui::TopBottomPanel::bottom("footer")
-            .exact_height(layout.statusbar_height)
-            .frame(egui::Frame::none().fill(style::color(colors.surface)))
-            .show(ctx, |ui| {
-                self.footer(ui, &tokens);
-            });
+        if self.statusbar {
+            egui::TopBottomPanel::bottom("footer")
+                .exact_height(layout.statusbar_height)
+                .frame(egui::Frame::none().fill(style::color(colors.surface)))
+                .show(ctx, |ui| {
+                    self.footer(ui, &tokens);
+                });
+        }
 
         if self.sidebar_visible {
             let panel = egui::SidePanel::left("sidebar")
