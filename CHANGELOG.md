@@ -22,6 +22,9 @@ and this project adheres to
 
 ### Added
 
+- Menus gained the remaining Typora-style entries: Save All, Reload from Disk,
+  Open File Location, Delete Line, Jump to Top/Bottom, Task Status, inline math,
+  superscript/subscript, and a Status Bar toggle in the View menu.
 - Paragraph, Format and Edit menus follow Typora's grouping: heading level
   up/down, task lists, math blocks, horizontal rules, tables of contents,
   underlines, comments, and moving the caret's lines with Alt+Up/Down.
