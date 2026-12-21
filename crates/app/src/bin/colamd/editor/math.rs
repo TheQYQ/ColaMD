@@ -201,9 +201,14 @@ impl Parser {
                 let denominator = self.group()?;
                 MathNode::Fraction(Box::new(numerator), Box::new(denominator))
             }
+            // An optional root index is not typeset yet; leave the source visible.
+            "sqrt" if self.peek() == Some('[') => return None,
             "sqrt" => MathNode::Sqrt(Box::new(self.group()?)),
             "text" | "mathrm" | "operatorname" => upright(self.group()?),
             "mathbf" | "boldsymbol" | "mathit" => self.group()?,
+            // Environments need multi-line/column layout, which this subset lacks.
+            "begin" | "end" => return None,
+            "left" | "right" => MathNode::Space(0.0),
             "," | ";" | ":" | " " => MathNode::Space(0.2),
             "quad" => MathNode::Space(1.0),
             "qquad" => MathNode::Space(2.0),
@@ -249,7 +254,7 @@ impl Parser {
             };
         }
         match c {
-            ' ' | '\t' | '\n' => MathNode::Space(0.2),
+            ' ' | '\t' | '\n' | '\r' => MathNode::Space(0.2),
             '~' => MathNode::Space(0.3),
             '+' | '-' | '=' | '<' | '>' => MathNode::Symbol {
                 text: c.to_string(),
@@ -714,5 +719,62 @@ mod tests {
         assert_eq!(parse(r"\frac{a}{b"), None);
         assert_eq!(parse("a}"), None);
         assert_eq!(parse("x^"), None);
+    }
+
+    #[test]
+    fn environments_do_not_parse() {
+        assert_eq!(parse(r"\begin{aligned}a&=b\end{aligned}"), None);
+        assert_eq!(parse(r"\begin{matrix}1&2\end{matrix}"), None);
+    }
+
+    #[test]
+    fn sqrt_with_index_does_not_parse_as_a_square_root() {
+        assert_eq!(parse(r"\sqrt[3]{x}"), None);
+    }
+
+    #[test]
+    fn carriage_returns_are_whitespace() {
+        let Some(MathNode::Row(nodes)) = parse("a\r\nb") else {
+            panic!("expected a row");
+        };
+        assert!(
+            nodes
+                .iter()
+                .any(|node| matches!(node, MathNode::Symbol { text, .. } if text == "a"))
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|node| matches!(node, MathNode::Symbol { text, .. } if text == "b"))
+        );
+        assert!(
+            nodes
+                .iter()
+                .all(|node| !matches!(node, MathNode::Symbol { text, .. } if text.contains('\r'))),
+            "{nodes:?}"
+        );
+    }
+
+    #[test]
+    fn left_and_right_commands_are_invisible() {
+        let Some(MathNode::Row(nodes)) = parse(r"\left( \frac{a}{b} \right)") else {
+            panic!("expected a row");
+        };
+        assert!(
+            nodes
+                .iter()
+                .any(|node| matches!(node, MathNode::Symbol { text, .. } if text == "("))
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|node| matches!(node, MathNode::Symbol { text, .. } if text == ")"))
+        );
+        assert!(
+            nodes.iter().all(
+                |node| !matches!(node, MathNode::Symbol { text, .. } if text == "left" || text == "right")
+            ),
+            "{nodes:?}"
+        );
     }
 }

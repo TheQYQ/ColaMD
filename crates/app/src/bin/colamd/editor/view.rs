@@ -1280,7 +1280,9 @@ struct Formulas {
 
 /// Finds the math spans of a document and measures their formulas. The line
 /// holding the caret, `reveal`, shows its source instead, so the formula can
-/// be edited; math spanning several lines keeps its source too.
+/// be edited. A display formula whose opening and closing `$$` each own a line
+/// is centered as one formula even when its TeX spans several lines; any other
+/// math spanning several lines keeps its source too.
 fn formulas(
     ui: &Ui,
     text: &str,
@@ -1296,20 +1298,57 @@ fn formulas(
         .iter()
         .filter(|span| span.style.math && !span.style.marker)
     {
-        let line = line_at(text, char_index(text, span.range.start));
-        if line.start <= reveal.end && reveal.start < line.end {
+        let Some(tex) = text.get(span.range.clone()) else {
+            continue;
+        };
+        let first = line_at(text, char_index(text, span.range.start));
+        // The end is the first byte of the closing `$$`, which may be on a
+        // later line than the last TeX byte.
+        let multiline = tex.contains('\n');
+        // A row break would flatten to a space in this one-line math layout;
+        // keep multi-line source visible until rows can be laid out.
+        if multiline && tex.contains("\\\\") {
+            continue;
+        }
+        // Multi-line math ends before the line break ahead of its closing `$$`.
+        let closing = if text[span.range.end..].starts_with("\r\n") {
+            span.range.end + 2
+        } else if text[span.range.end..].starts_with('\n') {
+            span.range.end + 1
+        } else {
+            span.range.end
+        };
+        let last = line_at(text, char_index(text, closing));
+        // Display math alone on its line is centered like an image; otherwise
+        // it sits where its source is. Multi-line display math is only
+        // rendered when its delimiters own the first and last line.
+        let centered = span.style.math_display
+            && if multiline {
+                text[first.clone()].trim() == "$$" && text[last.clone()].trim() == "$$"
+            } else {
+                let trimmed = text[first.clone()].trim();
+                trimmed.starts_with("$$") && trimmed.ends_with("$$")
+            };
+        if multiline && !centered {
+            continue;
+        }
+        // A centered display formula owns its whole block, so the caret on any
+        // line of it reveals all of its source; single-line math only reveals
+        // the line holding the TeX start.
+        let source = if multiline {
+            first.start..last.end
+        } else {
+            first.clone()
+        };
+        if source.start <= reveal.end && reveal.start < source.end {
             continue;
         }
         // A line of a code block is code, even when it looks like math.
         if spans.iter().any(|other| {
-            other.style.code_block && other.range.start < line.end && line.start < other.range.end
+            other.style.code_block
+                && other.range.start < source.end
+                && source.start < other.range.end
         }) {
-            continue;
-        }
-        let Some(tex) = text.get(span.range.clone()) else {
-            continue;
-        };
-        if tex.contains('\n') {
             continue;
         }
         // A formula in a heading grows with it, like the text around it.
@@ -1320,18 +1359,28 @@ fn formulas(
         let Some(layout) = math::layout(ui, tex, size, color) else {
             continue;
         };
-        // Display math alone on its line is centered like an image; otherwise
-        // it sits where its source is.
-        let trimmed = text[line.clone()].trim();
-        let centered =
-            span.style.math_display && trimmed.starts_with("$$") && trimmed.ends_with("$$");
         if centered {
+            let height = layout.size.y + 2.0 * margin;
             formulas.rows.push(layout::Reserve {
-                source: line.clone(),
-                size: Vec2::new(0.0, layout.size.y + 2.0 * margin),
+                source: first.clone(),
+                size: Vec2::new(0.0, height),
             });
+            if multiline {
+                // The first line reserves the whole formula; the other lines
+                // of the block collapse to zero height so the formula takes
+                // only one line's space.
+                let mut at = first.end + 1;
+                while at <= last.end {
+                    let line = line_at(text, char_index(text, at));
+                    formulas.rows.push(layout::Reserve {
+                        source: line.clone(),
+                        size: Vec2::ZERO,
+                    });
+                    at = line.end + 1;
+                }
+            }
             formulas.drawn.push(Formula {
-                source: line,
+                source,
                 layout,
                 centered,
             });
@@ -1434,6 +1483,98 @@ mod tests {
     use eframe::egui::Vec2;
     use eframe::egui::style::ScrollStyle;
     use std::path::{Path, PathBuf};
+
+    fn formulas_in(text: &str, reveal: &std::ops::Range<usize>) -> super::Formulas {
+        let spans = super::markdown::spans(text);
+        let tokens = Tokens::light();
+        let mut result = None;
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                result = Some(super::formulas(ui, text, &spans, &tokens, 16.0, reveal));
+            });
+        });
+        result.expect("formulas should run")
+    }
+
+    #[test]
+    fn multiline_display_math_is_one_centered_formula() {
+        let text = "before\n$$\na=b\n$$\nafter";
+        let formulas = formulas_in(text, &(text.len()..text.len()));
+        assert_eq!(formulas.rows.len(), 3, "one reserved row per source line");
+        assert_eq!(formulas.rows[0].source, 7..9);
+        assert_eq!(formulas.rows[1].source, 10..13);
+        assert_eq!(formulas.rows[2].source, 14..16);
+        assert!(formulas.rows[0].size.y > 0.0);
+        assert_eq!(formulas.rows[1].size, Vec2::ZERO);
+        assert_eq!(formulas.rows[2].size, Vec2::ZERO);
+        assert_eq!(formulas.drawn.len(), 1);
+        assert!(formulas.drawn[0].centered);
+        assert_eq!(formulas.drawn[0].source, 7..16);
+    }
+
+    #[test]
+    fn a_caret_on_any_line_of_multiline_display_math_shows_its_source() {
+        let text = "before\n$$\na=b\n$$\nafter";
+        for reveal in [7..9, 10..13, 14..16] {
+            let formulas = formulas_in(text, &reveal);
+            assert!(formulas.rows.is_empty(), "{reveal:?}");
+            assert!(formulas.drawn.is_empty(), "{reveal:?}");
+        }
+        // Lines around the block do not reveal it.
+        for reveal in [0..6, 17..22] {
+            let formulas = formulas_in(text, &reveal);
+            assert_eq!(formulas.drawn.len(), 1, "{reveal:?}");
+        }
+    }
+
+    #[test]
+    fn multiline_math_not_fenced_by_own_lines_keeps_its_source() {
+        let text = "before\n$$a\nb$$\nafter";
+        let formulas = formulas_in(text, &(text.len()..text.len()));
+        assert!(formulas.rows.is_empty());
+        assert!(formulas.drawn.is_empty());
+
+        let text = "before $a\nb$ after";
+        let formulas = formulas_in(text, &(text.len()..text.len()));
+        assert!(formulas.rows.is_empty());
+        assert!(formulas.drawn.is_empty());
+    }
+
+    #[test]
+    fn multiline_display_math_with_row_break_keeps_its_source() {
+        let text = "before\n$$\na=b \\\\ c=d\n$$\nafter";
+        let formulas = formulas_in(text, &(text.len()..text.len()));
+        assert!(formulas.rows.is_empty());
+        assert!(formulas.drawn.is_empty());
+    }
+
+    #[test]
+    fn single_line_display_math_still_centers_like_before() {
+        let text = "before\n$$a=b$$\nafter";
+        let formulas = formulas_in(text, &(text.len()..text.len()));
+        assert_eq!(formulas.rows.len(), 1);
+        assert_eq!(formulas.rows[0].source, 7..14);
+        assert!(formulas.rows[0].size.y > 0.0);
+        assert_eq!(formulas.drawn.len(), 1);
+        assert!(formulas.drawn[0].centered);
+        assert_eq!(formulas.drawn[0].source, 7..14);
+    }
+
+    #[test]
+    fn multiline_display_math_accepts_crlf_line_endings() {
+        let text = "before\r\n$$\r\na=b\r\n$$\r\nafter";
+        let formulas = formulas_in(text, &(text.len()..text.len()));
+        assert_eq!(formulas.rows.len(), 3);
+        assert_eq!(formulas.rows[0].source, 8..11);
+        assert_eq!(formulas.rows[1].source, 12..16);
+        assert_eq!(formulas.rows[2].source, 17..20);
+        assert_eq!(formulas.drawn.len(), 1);
+        assert!(formulas.drawn[0].centered);
+        assert_eq!(formulas.drawn[0].source, 8..20);
+    }
 
     #[test]
     fn page_padding_breathes_out_and_gives_narrow_sheets_the_room() {
