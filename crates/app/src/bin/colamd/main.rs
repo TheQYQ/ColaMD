@@ -2234,9 +2234,18 @@ impl Shell {
     /// The sidebar's own view switches, kept under the document strip.
     fn sidebar_tabs(&mut self, ui: &mut Ui, tokens: &Tokens) {
         let s = strings(self.lang);
-        let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), tokens.layout.tab_height),
-            Sense::hover(),
+        let height = tokens.layout.tab_height + tokens.control.space_sm;
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
+        // The strip's hairline runs the whole width; an active tab paints its
+        // own rule over its half.
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - tokens.control.border_width / 2.0,
+            Stroke::new(
+                tokens.control.border_width,
+                style::color(tokens.colors.divider),
+            ),
         );
         let mut tabs = ui.new_child(
             UiBuilder::new()
@@ -2244,12 +2253,14 @@ impl Shell {
                 .max_rect(rect)
                 .layout(Layout::left_to_right(Align::Center)),
         );
+        tabs.spacing_mut().item_spacing.x = 0.0;
         let mut switch = None;
+        let width = rect.width() / 2.0;
         for (tab, label) in [
             (SidebarTab::Files, s.menu_file),
             (SidebarTab::Outline, s.outline),
         ] {
-            if sidebar_tab(&mut tabs, label, self.sidebar_tab == tab, tokens).clicked() {
+            if sidebar_tab(&mut tabs, label, self.sidebar_tab == tab, tokens, width).clicked() {
                 switch = Some(tab);
             }
         }
@@ -4599,24 +4610,19 @@ fn hint(ui: &mut Ui, tokens: &Tokens, text: &str) {
 }
 
 /// A sidebar view switch on a subtle selected surface.
-fn sidebar_tab(ui: &mut Ui, label: &str, active: bool, tokens: &Tokens) -> Response {
+fn sidebar_tab(ui: &mut Ui, label: &str, active: bool, tokens: &Tokens, width: f32) -> Response {
     let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
     let family = if active {
         FontFamily::Name(fonts::BOLD.into())
     } else {
         FontFamily::Proportional
     };
-    let font = FontId::new(typography.ui, family);
+    let font = FontId::new(typography.title, family);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(
-            galley.size().x + 2.0 * control.space_md,
-            ui.available_height(),
-        ),
-        Sense::click(),
-    );
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, ui.available_height()), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if !ui.is_rect_visible(rect) {
         return response;
@@ -4632,12 +4638,12 @@ fn sidebar_tab(ui: &mut Ui, label: &str, active: bool, tokens: &Tokens) -> Respo
         rect.center().y - galley.size().y / 2.0,
     );
     painter.galley(text_pos, galley.clone(), color);
-    // Typora marks the active view with a rule under its label, not a chip.
+    // Typora marks the active view with a rule under it, not a chip; the rule
+    // covers the tab's whole half so the header reads like a tab bar.
     if active || response.hovered() {
-        let width = galley.size().x;
         painter.hline(
-            (rect.center().x - width / 2.0)..=(rect.center().x + width / 2.0),
-            text_pos.y + galley.size().y + control.space_xs,
+            rect.x_range(),
+            rect.bottom() - control.border_width / 2.0,
             Stroke::new(
                 2.0_f32,
                 style::color(if active { colors.text } else { colors.divider }),

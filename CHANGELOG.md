@@ -10,6 +10,8 @@ and this project adheres to
 
 ### Changed
 
+- The sidebar's Files/Outline switch is a full-width tab bar: larger labels,
+  no gaps, and an underline spanning the active tab's half of the sidebar.
 - Dropdown menus draw compact full-width rows with a marker gutter,
   right-aligned shortcuts and a scrolling body, so every entry lines up and
   long menus stay reachable.
