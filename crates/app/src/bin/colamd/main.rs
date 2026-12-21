@@ -4,6 +4,10 @@
 //! documents, a sidebar with its own tabs and a centered sheet floating over
 //! the desk, above a quiet footer.
 
+// A GUI application: without this Windows opens a console window behind the
+// editor. Redirected stderr still receives debug output.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod chrome;
 mod commands;
 mod editor;

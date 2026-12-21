@@ -54,6 +54,11 @@ Root: HKCU; Subkey: "Software\Classes\ColaMD.Markdown\DefaultIcon"; ValueType: s
 Root: HKCU; Subkey: "Software\Classes\ColaMD.Markdown\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ColaMD.exe"" ""%1"""; Tasks: markdownassociation
 Root: HKCU; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: string; ValueName: "ColaMD.Markdown"; ValueData: ""; Flags: uninsdeletevalue; Tasks: markdownassociation
 Root: HKCU; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: string; ValueName: "ColaMD.Markdown"; ValueData: ""; Flags: uninsdeletevalue; Tasks: markdownassociation
+; The icon of a .md file comes from its default handler, so the association
+; task also makes ColaMD that handler. Windows keeps a per-user "UserChoice"
+; that wins over this key; the user can still switch in Settings > Apps.
+Root: HKCU; Subkey: "Software\Classes\.md"; ValueType: string; ValueName: ""; ValueData: "ColaMD.Markdown"; Flags: uninsdeletevalue; Tasks: markdownassociation
+Root: HKCU; Subkey: "Software\Classes\.markdown"; ValueType: string; ValueName: ""; ValueData: "ColaMD.Markdown"; Flags: uninsdeletevalue; Tasks: markdownassociation
 
 [Icons]
 Name: "{group}\ColaMD"; Filename: "{app}\ColaMD.exe"
