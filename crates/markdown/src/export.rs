@@ -158,9 +158,6 @@ fn push_body_with_options(out: &mut String, markdown: &str, options: Options) {
                 };
                 events.push(raw_event(input));
             }
-            Event::Text(text) if !in_image_alt && text.contains('"') => {
-                events.push(raw_event(escape_gfm_text(&text)));
-            }
             Event::Code(code) if !in_image_alt && code.contains('"') => {
                 events.push(raw_event("<code>"));
                 events.push(raw_event(escape_gfm_text(&code)));
@@ -178,11 +175,260 @@ fn push_body_with_options(out: &mut String, markdown: &str, options: Options) {
         }
     }
 
-    html::push_html(out, events.into_iter());
+    html::push_html(out, finish_events(events).into_iter());
 }
 
 fn raw_event<'a>(html: impl Into<String>) -> Event<'a> {
     Event::InlineHtml(html.into().into())
+}
+
+/// Normalizes the event stream to what the GFM reference output expects:
+///
+/// - nested identical emphasis tags collapse into one (`****foo****`),
+/// - plain text gains GitHub's autolink literals,
+/// - raw HTML passes through the tagfilter (`<title>` is escaped).
+fn finish_events(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
+    // pulldown-cmark splits text at potential delimiters; the reference
+    // renderer sees one text node, and autolink boundaries depend on that.
+    let mut merged: Vec<Event<'_>> = Vec::with_capacity(events.len());
+    for event in events {
+        if let Event::Text(text) = &event
+            && let Some(Event::Text(previous)) = merged.last_mut()
+        {
+            let mut combined = previous.to_string();
+            combined.push_str(text);
+            *previous = combined.into();
+        } else {
+            merged.push(event);
+        }
+    }
+    let events = merged;
+    let mut out = Vec::with_capacity(events.len());
+    let mut link_depth = 0usize;
+    let mut code_depth = 0usize;
+    let mut in_image_alt = false;
+    // Autolink boundaries span text events, so keep the last emitted character.
+    let mut last: Option<char> = None;
+    for event in events {
+        if matches!(event, Event::Start(_) | Event::End(_)) {
+            last = None;
+        }
+        match event {
+            Event::Start(Tag::Link { .. }) => {
+                link_depth += 1;
+                out.push(event);
+            }
+            Event::End(TagEnd::Link) => {
+                link_depth = link_depth.saturating_sub(1);
+                out.push(event);
+            }
+            Event::Start(Tag::CodeBlock(_)) => {
+                code_depth += 1;
+                out.push(event);
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                code_depth = code_depth.saturating_sub(1);
+                out.push(event);
+            }
+            Event::Start(Tag::Image { .. }) => {
+                in_image_alt = true;
+                out.push(event);
+            }
+            Event::End(TagEnd::Image) => {
+                in_image_alt = false;
+                out.push(event);
+            }
+            Event::Text(text) if link_depth == 0 && code_depth == 0 && !in_image_alt => {
+                push_autolinks(&mut out, &text, last);
+                last = text.chars().next_back();
+            }
+            Event::Text(text) => {
+                last = text.chars().next_back();
+                if text.contains('"') {
+                    out.push(raw_event(escape_gfm_text(&text)));
+                } else {
+                    out.push(Event::Text(text));
+                }
+            }
+            Event::Html(html) => out.push(Event::Html(html)),
+            Event::InlineHtml(html) => {
+                let html = tagfilter(&html);
+                out.push(Event::InlineHtml(html.into()));
+            }
+            event => out.push(event),
+        }
+    }
+    out
+}
+
+/// Tags GitHub's tagfilter escapes wherever they appear as raw HTML.
+const FILTERED_TAGS: [&str; 9] = [
+    "title",
+    "textarea",
+    "style",
+    "xmp",
+    "iframe",
+    "noembed",
+    "noframes",
+    "script",
+    "plaintext",
+];
+
+/// Escapes the opening `<` of disallowed raw HTML tags, keeping the rest.
+fn tagfilter(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut rest = 0;
+    while let Some(open) = lower[rest..].find('<').map(|at| at + rest) {
+        out.push_str(&html[rest..open]);
+        let after = &lower[open + 1..];
+        let filtered = FILTERED_TAGS.iter().any(|tag| {
+            after.strip_prefix(tag).is_some_and(|tail| {
+                tail.chars()
+                    .next()
+                    .is_some_and(|next| next.is_whitespace() || matches!(next, '>' | '/'))
+            })
+        });
+        out.push_str(if filtered { "&lt;" } else { "<" });
+        rest = open + 1;
+    }
+    out.push_str(&html[rest..]);
+    out
+}
+
+/// Pushes text, escaping quotes the way the reference renderer does.
+fn push_text<'a>(out: &mut Vec<Event<'a>>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if text.contains('"') {
+        out.push(raw_event(escape_gfm_text(text)));
+    } else {
+        out.push(Event::Text(text.to_string().into()));
+    }
+}
+
+/// Splits one text event into plain text and GFM autolink literals.
+fn push_autolinks<'a>(out: &mut Vec<Event<'a>>, text: &str, mut prev: Option<char>) {
+    let mut rest = text;
+    while let Some(link) = next_autolink(rest, prev) {
+        push_text(out, &rest[..link.start]);
+        out.push(raw_event(format!(
+            "<a href=\"{}\">",
+            escape_gfm_text(&link.href)
+        )));
+        push_text(out, &rest[link.start..link.end]);
+        out.push(raw_event("</a>"));
+        prev = rest[..link.end].chars().next_back();
+        rest = &rest[link.end..];
+    }
+    push_text(out, rest);
+}
+
+struct AutoLink {
+    start: usize,
+    end: usize,
+    href: String,
+}
+
+/// Finds the next autolink literal: `www.`, `http(s)://`, `ftp://` or an email.
+fn next_autolink(text: &str, mut prev: Option<char>) -> Option<AutoLink> {
+    for (at, c) in text.char_indices() {
+        let boundary = prev.is_none_or(|p| p.is_whitespace() || matches!(p, '*' | '_' | '~' | '('));
+        prev = Some(c);
+        if !boundary {
+            continue;
+        }
+        let rest = &text[at..];
+        let Some(link) = match_url(rest, &["www."], true)
+            .or_else(|| match_url(rest, &["http://", "https://", "ftp://"], false))
+            .or_else(|| email_at(rest))
+        else {
+            continue;
+        };
+        return Some(AutoLink {
+            start: at + link.start,
+            end: at + link.end,
+            href: link.href,
+        });
+    }
+    None
+}
+
+/// A `www.`/scheme URL starting at the beginning of `text`, if any.
+fn match_url(text: &str, prefixes: &[&str], scheme_less: bool) -> Option<AutoLink> {
+    let prefix = prefixes.iter().find(|prefix| text.starts_with(**prefix))?;
+    let length = text
+        .find(|c: char| c.is_whitespace() || c == '<')
+        .unwrap_or(text.len());
+    let url = trim_url(&text[..length]);
+    if url.len() <= prefix.len() {
+        return None;
+    }
+    Some(AutoLink {
+        start: 0,
+        end: url.len(),
+        href: if scheme_less {
+            format!("http://{url}")
+        } else {
+            url.to_string()
+        },
+    })
+}
+
+/// An email address at the beginning of `text`, if any.
+fn email_at(text: &str) -> Option<AutoLink> {
+    let local = text
+        .find(|c: char| !matches!(c, '.' | '-' | '_' | '+') && !c.is_ascii_alphanumeric())
+        .unwrap_or(text.len());
+    let domain_start = text[local..].strip_prefix('@')?;
+    let domain = domain_start
+        .find(|c: char| !matches!(c, '.' | '-' | '_') && !c.is_ascii_alphanumeric())
+        .unwrap_or(domain_start.len());
+    if domain_start[..domain].ends_with(['-', '_']) {
+        return None;
+    }
+    let email = trim_url(&text[..local + 1 + domain]);
+    let domain = &email[local + 1..];
+    if local == 0 || !domain.contains('.') || domain.starts_with('.') {
+        return None;
+    }
+    Some(AutoLink {
+        start: 0,
+        end: email.len(),
+        href: format!("mailto:{email}"),
+    })
+}
+
+/// Trims trailing punctuation, unbalanced `)` and a trailing entity.
+fn trim_url(url: &str) -> &str {
+    let mut end = url.len();
+    loop {
+        let slice = &url[..end];
+        let Some(last) = slice.chars().next_back() else {
+            break;
+        };
+        if matches!(last, '?' | '!' | '.' | ',' | ':' | '*' | '_' | '~') {
+            end -= last.len_utf8();
+        } else if last == ')' && slice.matches(')').count() > slice.matches('(').count() {
+            end -= 1;
+        } else if last == ';'
+            && let Some(ampersand) = slice.rfind('&')
+            && {
+                let entity = &slice[ampersand + 1..slice.len() - 1];
+                !entity.is_empty()
+                    && entity
+                        .trim_start_matches('#')
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric())
+            }
+        {
+            end = ampersand;
+        } else {
+            break;
+        }
+    }
+    &url[..end]
 }
 
 fn escape_gfm_text(text: &str) -> String {
@@ -502,5 +748,54 @@ mod tests {
         assert!(html.contains("&lt;script&gt;"), "{html}");
         assert!(html.contains("&amp;"), "{html}");
         assert!(!html.contains("<script>"), "{html}");
+    }
+
+    #[test]
+    fn autolinks_gfm_literals() {
+        let html = to_html_gfm("Visit www.example.com or https://example.com/a?b=1&c=2.");
+        assert!(
+            html.contains("<a href=\"http://www.example.com\">www.example.com</a>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<a href=\"https://example.com/a?b=1&amp;c=2\">"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn autolinks_trim_trailing_punctuation_and_balance_parens() {
+        let html = to_html_gfm("See (www.example.com/a(b)), ok.");
+        assert!(
+            html.contains("<a href=\"http://www.example.com/a(b)\">www.example.com/a(b)</a>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn autolinks_emails() {
+        let html = to_html_gfm("Mail me@example.com now");
+        assert!(
+            html.contains("<a href=\"mailto:me@example.com\">me@example.com</a>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn autolinks_skip_code_and_link_text() {
+        let html = to_html_gfm("`www.example.com` [www.example.com](https://target.example)");
+        assert!(!html.contains("href=\"http://www.example.com\""), "{html}");
+        assert!(
+            html.contains("<a href=\"https://target.example\">www.example.com</a>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn tagfilters_inline_html() {
+        let html = to_html_gfm("a <title> b <script> c");
+        assert!(html.contains("&lt;title>"), "{html}");
+        assert!(html.contains("&lt;script>"), "{html}");
+        assert!(!html.contains("<title>"), "{html}");
     }
 }

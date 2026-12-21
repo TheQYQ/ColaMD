@@ -105,8 +105,8 @@ fn gfm_html_conformance_baseline() {
         examples.len()
     );
     assert!(
-        pass >= 651,
-        "GFM HTML conformance regressed below the locked 651/672 baseline: {pass}/{}",
+        pass >= 659,
+        "GFM HTML conformance regressed below the locked 659/672 baseline: {pass}/{}",
         examples.len()
     );
 }
