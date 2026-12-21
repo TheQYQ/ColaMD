@@ -50,10 +50,28 @@
 >   有序编号右对齐；纸页边距随宽高收放，并为浮动滚动条预留 gutter；引用竖线移入左侧沟槽，
 >   代码块按整块铺底并留左右内边距，语言标签内缩；表格按列几何排版，列线画在列与列的分界上，
 >   不再依赖字形盒之间的空隙。
->   已知限制：egui 0.29 的 TextEdit 在软换行后把续行重置到 x=0，列表悬挂缩进与表格续行暂未实现
->   （续行从 x=0 起，可能穿到列线后面）。
+>   已知限制：egui 0.29 的 TextEdit 在软换行后把续行重置到 x=0，列表悬挂缩进暂未实现
+>   （表格已改为独立 widget，续行由单元格自己排版）。
 > 未完成：数学公式渲染、撤销/重做菜单项（egui 的 undoer 不对外公开，编辑器内 Ctrl+Z 可用）。
 > 下文凡提到 iced 的内容只是旧外壳的历史记录。
+
+> **2026-12-21 更新：现代编辑器套件。** 设计规格在
+> `docs/superpowers/specs/2026-12-21-modern-editor-suite-design.md`，第一阶段计划在
+> `docs/superpowers/plans/2026-12-21-phase1-modern-shell.md`。已完成：
+> - 外观：石墨中性面 + 可乐红强调色（`Tokens`），标签与控件层级简化；亮暗两套都有对比度守卫。
+> - 性能：Markdown 语义分段按文档修订号缓存（`Tab::revision` 失效），命中时不再整篇比较文本。
+> - 表格：真正的表格 widget（`editor/table_grid.rs` + `commands/table_model.rs`）。每个单元格是独立
+>   TextEdit，Tab/Shift+Tab 跳格、末行 Tab 续行、失焦提交，只回写该单元格的源码范围；
+>   查找替换、撤销、版本恢复、外部修改和关闭都不会丢表格数据。分段视图里的普通段落仍绘制
+>   列表圆点、引用竖线、代码块底色等块级装饰。
+> - GFM HTML 导出：表格对齐与 thead/tbody、任务列表复选框、引用与 alert 的转义；
+>   一致性 651/672 = 96.875%（断言下限 651），块树往返仍 672/672。
+> - 导出/打印：`pdf_export.rs` 用 printpdf 0.14 生成 A4 PDF，内嵌 Inter / Noto Sans SC /
+>   JetBrains Mono / Noto Emoji；中英文可选中可搜索，表格、代码、图片、页码齐备，原子写盘；
+>   “打印”把临时 PDF 交给系统 PDF 处理器。
+> - 许可：项目改用 MITNC-1.0（禁止商用），`LICENSE` 与 Cargo 元数据同步。
+> - 图标：独立的 Markdown 文档图标；Windows 安装包可选注册文件关联。
+> 四道门禁全绿；表格编辑、亮暗主题和 PDF 文本层均已实机验证。
 
 ---
 
@@ -68,7 +86,7 @@
 | 编辑引擎 | muya（~30k 行 TS） | colamd-app 的 egui 编辑器（Rust） |
 | Markdown 解析 | forked marked | pulldown-cmark 0.13 |
 | 主题 | 65 个 CSS 文件 | 65 个 Rust 预设（build.rs 自动解析 CSS） |
-| 协议 | MIT | MIT（无 GPL 依赖） |
+| 协议 | MIT | MITNC-1.0（非商用；无 GPL 依赖） |
 
 ---
 
@@ -88,7 +106,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（262 个）
+**测试**：`cargo test --workspace` 全绿（286 个）
 
 **CI**：`.github/workflows/ci.yml`（fmt / clippy / test / build，ubuntu + windows 双腿）。
 
@@ -227,7 +245,9 @@ ColaMD/
 
 按优先级：
 
-1. **表格续行缩进**（软换行续行从 x=0 起，列线已在续行处断开；真正的缩进需要独立的表格 widget）
+1. **列表悬挂缩进**：软换行续行仍从 x=0 起（egui TextEdit 的限制；表格已由独立 widget 解决）。
+2. **数学公式渲染**与**撤销/重做菜单项**（egui 的 undoer 不对外公开，编辑器内 Ctrl+Z 可用）。
+3. 如需继续提高 GFM HTML 一致性，从 651/672 往上推（`cargo test -p colamd-markdown --test conformance` 会打印失败项）。
 
 打包/发布：`packaging/windows/ColaMD.iss`（Inno Setup 6，先 `cargo build --release -p colamd-app --bin colamd`），
 CI/CD 见 `.github/workflows/release.yml`（推 `v*` 标签发布，或手动触发只上传 artifact）。
