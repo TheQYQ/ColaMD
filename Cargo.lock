@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "colamd-app"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "colamd-config",
  "colamd-document",
@@ -858,7 +858,7 @@ dependencies = [
 
 [[package]]
 name = "colamd-config"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -866,7 +866,7 @@ dependencies = [
 
 [[package]]
 name = "colamd-document"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -874,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "colamd-fs"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -883,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "colamd-markdown"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "colamd-document",
  "pulldown-cmark",
@@ -893,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "colamd-theme"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "color_quant"

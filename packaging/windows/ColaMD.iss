@@ -4,6 +4,8 @@
 ;   ISCC.exe /DAppVersion=x.y.z packaging\windows\ColaMD.iss
 ; The release workflow (.github/workflows/release.yml) runs exactly this,
 ; taking the version from the release tag.
+; Chinese translations are vendored unmodified from jrsoftware/issrc
+; (Files/Languages, commit d65fe00f2fbe05acad95cf810c3b28b5402853a4).
 
 #define RepoRoot "..\.."
 
@@ -21,6 +23,8 @@ AppPublisherURL=https://github.com/TheQYQ/ColaMD
 AppSupportURL=https://github.com/TheQYQ/ColaMD/issues
 AppUpdatesURL=https://github.com/TheQYQ/ColaMD/releases
 DefaultDirName={autopf}\ColaMD
+; Always let the user confirm or change the destination, including upgrades.
+DisableDirPage=no
 DefaultGroupName=ColaMD
 DisableProgramGroupPage=yes
 LicenseFile={#RepoRoot}\LICENSE
@@ -35,13 +39,27 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 VersionInfoVersion={#AppVersion}
 VersionInfoProductName=ColaMD
+; Follow the current Windows display language, not a previous install's choice.
+LanguageDetectionMethod=uilanguage
+ShowLanguageDialog=auto
+UsePreviousLanguage=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
+Name: "chinesetraditional"; MessagesFile: "ChineseTraditional.isl"
+
+[CustomMessages]
+english.OpenMarkdown=Open Markdown files with ColaMD (.md, .markdown)
+english.FileAssociations=File associations:
+chinesesimplified.OpenMarkdown=使用 ColaMD 打开 Markdown 文件（.md、.markdown）
+chinesesimplified.FileAssociations=文件关联：
+chinesetraditional.OpenMarkdown=使用 ColaMD 開啟 Markdown 檔案（.md、.markdown）
+chinesetraditional.FileAssociations=檔案關聯：
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "markdownassociation"; Description: "Open Markdown files with ColaMD (.md, .markdown)"; GroupDescription: "File associations:"; Flags: unchecked
+Name: "markdownassociation"; Description: "{cm:OpenMarkdown}"; GroupDescription: "{cm:FileAssociations}"; Flags: unchecked
 
 [Files]
 Source: "{#RepoRoot}\target\release\colamd.exe"; DestDir: "{app}"; DestName: "ColaMD.exe"; Flags: ignoreversion

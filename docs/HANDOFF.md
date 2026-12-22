@@ -3,7 +3,7 @@
 > **日期**：2026-12-23
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.3.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（453 项测试）。
+> workspace 版本 0.3.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（453 项测试）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
@@ -107,9 +107,10 @@ cargo build --workspace        # 编译
 发布由 `.github/workflows/release.yml` 在完整 CI 通过后执行，tag 版本必须等于 workspace 版本且位于
 `origin/main` 历史，产物附带 `SHA256SUMS.txt`。
 
-**发布注意（截至 2026-12-22）**：workspace 版本已提升为 `0.3.0`，`CHANGELOG.md` 的 `[0.3.0]` 条目整理自
-原 `[Unreleased]`；此前 `v0.2.0` 标签中的 `LICENSE` 仍为 MIT。后续发布前仍须先提升 workspace 版本并整理
-CHANGELOG，否则 `release.yml` 的 tag 与 workspace 版本一致性检查（或已存在的 tag）会阻止发布。
+**发布注意（截至 2026-12-23）**：`v0.3.0` 已发布；workspace 版本现为 `0.3.1`，修复 Windows 安装包
+无法选择安装位置及未跟随系统显示语言的问题。此前 `v0.2.0` 标签中的 `LICENSE` 仍为 MIT。后续发布前
+仍须先提升 workspace 版本并整理 CHANGELOG，否则 `release.yml` 的 tag 与 workspace 版本一致性检查
+（或已存在的 tag）会阻止发布。
 
 ---
 
