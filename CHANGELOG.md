@@ -10,6 +10,9 @@ and this project adheres to
 
 ### Changed
 
+- Documentation refresh: the README is now bilingual with Chinese as the
+  default language, and the project, contributing, handoff, plan and font
+  documents were reviewed and updated; the current test baseline is 452.
 - The Markdown document icon is now a brand-red sheet with a folded corner,
   soft shadow and a bold white M↓ glyph that stays legible down to 16 px.
 - The sidebar's Files/Outline switch is a full-width tab bar: larger labels,

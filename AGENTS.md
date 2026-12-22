@@ -10,12 +10,12 @@ ColaMD 是一个 Typora 式所见即所得 Markdown 桌面编辑器，界面支�
 
 - 仓库根目录就是**当前产品**：单 Cargo workspace（`Cargo.toml` + `crates/*`），纯 Rust 重写，GUI 用 egui 0.29 + eframe，可构建、可运行。
 - 原版参考实现在 `D:\code\VibeCoding_Self\tmp\acrhive\`（Electron + Vue 3 + Pinia + CodeMirror 5 + 自研 muya 引擎），已归档到仓库外。只读：不要修改、不要删除；行为不确定时对照它。
-- 根 `README.md` 是仓库门面（构建、门禁、布局与文档索引）。
+- 根 `README.md` 是仓库门面（构建、门禁、布局与文档索引），单一文件双语：上半为完整简体中文（默认），`---` 分隔线后为完整 English，两版必须同步。
 
 **硬约束（不可协商）**
 
 - 不引入 Chromium / Electron：GUI 必须是纯 Rust（egui 0.29 + eframe，`crates/app/src/bin/colamd/`）。
-- 不引入 GPL 依赖：只用 MIT/Apache 等宽松许可。
+- 不引入 GPL 依赖：第三方依赖只用 `deny.toml` 允许的宽松许可（MIT、Apache-2.0、BSD、MPL-2.0、BSL-1.0 等）；项目自身采用 MITNC-1.0（非 OSI 开源许可，见 `LICENSE`）。
 - GFM 一致性只升不降：块树往返锁 672/672（100%），GFM HTML 导出断言下限 664/672（98.81%）。
 - 四道门禁（fmt / clippy / test / build）必须全绿才能交付。
 
@@ -35,7 +35,7 @@ serde/serde_json · chardetng/encoding_rs · notify · rfd。字体全部内嵌�
 **Review gate**：每一个新增，评审者都要判断"删掉或改动已有代码是否就能解决问题"——如果能，就是 blocking finding。
 缺失或单薄的 PR 描述本身不算 finding。
 
-**不新增基础依赖**：用标准库或已有依赖。确实需要时，先说明理由并确认许可（MIT/Apache）。
+**不新增基础依赖**：用标准库或已有依赖。确实需要时，先说明理由并确认许可在 `deny.toml` 允许列表内。
 
 ## 3. 技术架构
 
@@ -136,7 +136,7 @@ cargo test --workspace
 - **下拉不挤压正文**：菜单/对话框叠在正文之上；下拉项有自己的内边距，自动化点击要落在按钮中心而不是菜单边框上。
 - **丢数据路径**：关标签、关窗口、删除文件、重载被外部修改的标签都必须过未保存对话框（`Pending` 统一处理）；打开文件会新开或切到已有标签，不替换当前标签。
 - **配置目录**：Rust 版是 `%APPDATA%\colamd-rs`；`%APPDATA%\colamd` 属于原版 Electron 应用，绝不能覆盖。
-- **主题数量**：预设由 `build.rs` 从 `assets/themes/` 生成；移动/删除该目录会让预设归零（构建不报错，只是静默变少）。
+- **主题数量**：65 个预设由 `build.rs` 从 `assets/themes/` 生成（另有手写 Light/Dark）；移动/删除该目录会让生成的预设减少或归零，普通构建只发 `cargo:warning`，但 `cargo test` 会因 65 个预设的断言失败。
 - **GUI 自动化（本机）**：窗口坐标每次启动都变（先 `GetWindowRect`）；中文 IME 激活时 `SendKeys` 输入不可靠（用剪贴板粘贴）；截图用 Pillow `ImageGrab` 按窗口矩形；bash 单行命令里的 `$` 会被吞，PowerShell 脚本要写成 `.ps1` 文件执行。
 - **构建前关程序**：见第 4 节，Windows 会锁住 exe。
 
@@ -147,7 +147,7 @@ cargo test --workspace
 - 只提交**本次会话你改过的**文件；`git add <明确路径>`，禁止 `git add -A` / `git add .`。
 - 提交前 `git status` 核对暂存范围。
 - **禁止**：`git reset --hard`、`git checkout .`、`git clean -fd`、`git stash`、force push、`git commit --no-verify`。
-- 一个逻辑改动一个提交；信息格式 `{feat,fix,docs}(app): 简述`。
+- 一个逻辑改动一个提交；信息采用 `type(scope): 简述` 约定，例如 `feat(app): ...`、`fix(markdown): ...`、`docs: ...`、`chore(ci): ...`（详见 `CONTRIBUTING.md`）。
 - 不提交构建产物（`target/`、`node_modules/`、`dist/`、`out/`）。
 - rebase 冲突只解决你改过的文件；冲突在别人改的文件里就中止并询问。
 
@@ -167,10 +167,12 @@ cargo test --workspace
 
 ## 11. 文档
 
+- `docs/README.md`：文档索引入口（状态、交接、计划与样例）。
 - `docs/HANDOFF.md`：状态文档，功能完成/问题变化时更新；`docs/HANDOFF_PROMPT.md` 是交接提示词。
+- `docs/plans/`：设计与实现计划存档（如 CI/CD 流水线）；历史记录不改写，现状以当前配置与 `docs/HANDOFF.md` 为准。
 - `docs/samples/`：手工测试样例（如冲突对话框用的 Markdown）。
 - `CONTRIBUTING.md` / `SECURITY.md` / `CODE_OF_CONDUCT.md`：对外协作规范。
-- `README.md`：门面，只在产品定位变化时改。
+- `README.md`：门面，单一文件双语——上半为完整简体中文（默认），`---` 分隔线后为完整 English；改版时同步中英两版（功能、构建、门禁、工作区、布局、文档索引任一变化都要同步），并保持语言切换锚点可用。
 - 文档里的 `路径:行号` 没有任何工具在守，改结构后要自己复核引用。
 
 ## 12. 用户优先

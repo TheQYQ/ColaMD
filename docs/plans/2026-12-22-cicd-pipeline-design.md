@@ -1,7 +1,8 @@
 # ColaMD CI/CD 强化设计
 
 - 日期：2026-12-22
-- 状态：设计已获用户确认；实现计划见 `docs/plans/2026-12-22-cicd-pipeline.md`
+- 状态：已实现并合并（PR #227，2026-12-22，merge commit `1f40be0`）；`main` 分支保护已要求严格 up-to-date 的必需检查 `CI gate`（已用 `gh api` 核实）；实现计划见 `docs/plans/2026-12-22-cicd-pipeline.md`
+- 存档说明：本文保留为设计阶段的历史记录；流水线现状以仓库当前配置与 `docs/HANDOFF.md` 为准。
 - 工作分支：`ci/stronger-pipeline`（基于 `develop` `6ec2a70`）
 - 相关约束：`AGENTS.md` 的四道本地门禁（fmt / clippy / test / build）继续有效，本设计只增强自动化，不放宽任何现有门禁。
 
