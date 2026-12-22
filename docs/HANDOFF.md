@@ -1,14 +1,14 @@
 # ColaMD Rust 重写 — 交接文档
 
-> **日期**：2026-12-22
+> **日期**：2026-12-23
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.3.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（452 项测试）。
+> workspace 版本 0.3.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（453 项测试）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
-## 近期变更（2026-12-20 → 2026-12-22）
+## 近期变更（2026-12-20 → 2026-12-23）
 
 - **2026-12-20：egui 外壳成为产品。** 外壳在 `crates/app/src/bin/colamd/`（`cargo run --bin colamd [文件夹] [文件…]`），
   iced 旧外壳已删除。设计 token 在 `crates/theme/src/lib.rs` 的 `Tokens`（亮暗两套，带对比度测试），字体全部内嵌在
@@ -60,6 +60,10 @@
   （app 305、config 12、document 44、fs 33、markdown 42、conformance 3、theme 13）；架构树移除已删除的 CSS 解析器，
   补上 `docs/plans/` 与 `assets/fonts/README.md`；安装包说明逐项对照 `packaging/windows/ColaMD.iss` 校正；
   交接提示词改用仓库根相对路径并补充分支/提交规范与 README 双语（中文默认）规则；`docs/README.md` 补全全部文档索引。
+- **2026-12-23：全局界面缩放。** `Ctrl+滚轮`沿用 egui 的平滑缩放增量，与 `Ctrl+=`/`Ctrl+-`/`Ctrl+0`、视图菜单及命令面板
+  共同缩放整个界面（50%–200%），不再改动编辑器字号。`preferences.json` 新增 `zoom_factor`，窗口逻辑尺寸随缩放同步记录，
+  重启时保持窗口物理大小并恢复缩放比例。四道门禁全绿，测试 453 项（app 306、config 12、document 44、fs 33、
+  markdown 42、conformance 3、theme 13）。
 
 ---
 
@@ -103,9 +107,10 @@ cargo build --workspace        # 编译
 发布由 `.github/workflows/release.yml` 在完整 CI 通过后执行，tag 版本必须等于 workspace 版本且位于
 `origin/main` 历史，产物附带 `SHA256SUMS.txt`。
 
-**发布注意（截至 2026-12-22）**：workspace 版本已提升为 `0.3.0`，`CHANGELOG.md` 的 `[0.3.0]` 条目整理自
-原 `[Unreleased]`；此前 `v0.2.0` 标签中的 `LICENSE` 仍为 MIT。后续发布前仍须先提升 workspace 版本并整理
-CHANGELOG，否则 `release.yml` 的 tag 与 workspace 版本一致性检查（或已存在的 tag）会阻止发布。
+**发布注意（截至 2026-12-23）**：`v0.3.0` 已发布；workspace 版本现为 `0.3.1`，修复 Windows 安装包
+无法选择安装位置及未跟随系统显示语言的问题。此前 `v0.2.0` 标签中的 `LICENSE` 仍为 MIT。后续发布前
+仍须先提升 workspace 版本并整理 CHANGELOG，否则 `release.yml` 的 tag 与 workspace 版本一致性检查
+（或已存在的 tag）会阻止发布。
 
 ---
 
@@ -171,6 +176,7 @@ ColaMD/
 - ✅ 侧栏文件树与大纲（整行可点；打开文件夹、点击打开文件、Open File 按钮）
 - ✅ 命令面板（Ctrl+Shift+P，72 条命令）、查找替换（Ctrl+F / Ctrl+H）、跨文件搜索（Ctrl+Shift+F）、快捷键速查表
 - ✅ 设置面板（Ctrl+,：语言/主题、字号、行高、页面宽度、侧边栏、自动保存；持久化到 `%APPDATA%\colamd-rs\preferences.json`）
+- ✅ 全局界面缩放（Ctrl+滚轮 / Ctrl+= / Ctrl+- / Ctrl+0，50%–200%，重启保持）
 - ✅ 主题系统（build.rs 解析 `assets/themes/**/*.theme.css` 生成 65 个预设，主题菜单可切换并记忆；手写 Light/Dark 兜底）
 - ✅ 无边框窗口：自绘窗口按钮、拖动与缩放、Win11 原生圆角（DWM 属性；阴影由系统绘制）；窗口大小与会话恢复
 - ✅ 窗口图标 + Windows 可执行文件图标嵌入（winresource）；独立 Markdown 文档图标与安装包可选文件关联

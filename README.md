@@ -23,7 +23,8 @@ ColaMD 是一款 Typora 风格的桌面所见即所得 Markdown 编辑器，完�
 - **可靠的本地编辑**：BOM / chardetng / UTF-8 编码探测与编码保真写回、LF/CRLF 切换、
   原子写、文件监听与外部修改检测、未保存更改提示、可选自动保存与崩溃恢复。
 - **外观与语言**：65 个自动生成的 CSS 配色预设，另有 Light / Dark 基础外观；
-  界面支持中文/英文切换并记住选择。全部字体随应用内嵌（OFL）。
+  支持 Ctrl+滚轮或快捷键缩放整个界面（50%–200%），界面支持中文/英文切换并记住选择。
+  全部字体随应用内嵌（OFL）。
 - **Windows 安装包**：使用 Inno Setup 打包，可创建桌面快捷方式，并可选注册
   `.md` / `.markdown` 文件关联。
 
@@ -160,8 +161,9 @@ no GPL dependencies.
   with external-change detection, unsaved-changes prompts, optional autosave,
   and crash recovery.
 - **Themes and language**: 65 generated CSS color presets plus Light and Dark
-  base appearances; an English/Chinese UI switch that remembers the choice.
-  Every font is embedded with the app (OFL).
+  base appearances; zoom the whole interface to 50%–200% with Ctrl+wheel or
+  keyboard shortcuts, and switch the UI between English and Chinese with the
+  choice remembered. Every font is embedded with the app (OFL).
 - **Windows installer**: packaged with Inno Setup, with an optional desktop
   shortcut and optional `.md` / `.markdown` file associations.
 

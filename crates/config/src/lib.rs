@@ -36,6 +36,8 @@ pub struct Preferences {
     pub theme: String,
     /// Editor font size in points.
     pub font_size: f32,
+    /// Interface zoom factor, where `1.0` is 100%.
+    pub zoom_factor: f32,
     /// Line height as a multiple of the font size.
     pub line_height: f32,
     /// Width of the document column in points.
@@ -64,6 +66,7 @@ impl Default for Preferences {
             // The design tokens' body size and line height, so a fresh
             // install opens exactly like the unconfigured shell.
             font_size: 16.0,
+            zoom_factor: 1.0,
             line_height: 1.75,
             content_width: 820.0,
             autosave: false,
@@ -229,6 +232,7 @@ mod tests {
         Preferences {
             theme: "Dark".to_owned(),
             font_size: 18.5,
+            zoom_factor: 1.25,
             line_height: 1.2,
             content_width: 960.0,
             autosave: true,
@@ -245,6 +249,7 @@ mod tests {
         let prefs = Preferences::default();
         assert_eq!(prefs.theme, "Light");
         assert_eq!(prefs.font_size, 16.0);
+        assert_eq!(prefs.zoom_factor, 1.0);
         assert_eq!(prefs.line_height, 1.75);
         assert_eq!(prefs.content_width, 820.0);
         assert!(!prefs.autosave);
@@ -328,6 +333,7 @@ mod tests {
         let prefs = load_from(&path);
         assert_eq!(prefs.theme, "Dark");
         assert_eq!(prefs.font_size, 16.0);
+        assert_eq!(prefs.zoom_factor, 1.0);
         assert_eq!(prefs.line_height, 1.4);
         assert_eq!(prefs.lang, "fr");
         assert!(!prefs.sidebar_visible);
