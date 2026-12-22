@@ -56,7 +56,7 @@
 - 顶层 `permissions: contents: read`，各 job 只申请必要权限。
 - `concurrency`：`ci-${{ github.workflow }}-${{ github.ref }}`，`cancel-in-progress: true`，避免旧提交占用 runner。
 - 全局 `env`：`CARGO_TERM_COLOR: always`、`RUST_BACKTRACE: 1`、`CARGO_INCREMENTAL: 0`。
-- 每个 job 设置合理的 `timeout-minutes`（30–60 分钟），避免挂死。
+- 每个 job 设置合理的 `timeout-minutes`（5–60 分钟），避免挂死。
 - 所有解析依赖的 Cargo 命令加 `--locked`，保证 lockfile 一致、CI 结果可复现（`fmt`、`machete` 不涉及解析依赖）。
 
 ### 4.2 Job 清单
