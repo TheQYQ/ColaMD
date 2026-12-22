@@ -31,13 +31,6 @@ pub struct Images {
 }
 
 impl Images {
-    /// An empty cache.
-    // The app builds one with `Default`; the pair is kept for callers and tests.
-    #[allow(dead_code)]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// The size of the image at `path`, loading and uploading it on first
     /// use. `None` when the file is missing or cannot be decoded.
     pub fn size(&mut self, ctx: &egui::Context, path: &Path) -> Option<egui::Vec2> {
@@ -127,7 +120,7 @@ mod tests {
     fn loads_an_image_once() {
         let path = png("once", 4, 2);
         let ctx = egui::Context::default();
-        let mut images = Images::new();
+        let mut images = Images::default();
         assert_eq!(images.size(&ctx, &path), Some(egui::vec2(4.0, 2.0)));
         assert!(images.texture(&path).is_some());
         // The second answer comes from the cache: it is the same even after
@@ -141,7 +134,7 @@ mod tests {
         let path = png("missing", 2, 2);
         std::fs::remove_file(&path).expect("the temp PNG is removable");
         let ctx = egui::Context::default();
-        let mut images = Images::new();
+        let mut images = Images::default();
         assert_eq!(images.size(&ctx, &path), None);
         // A retry would now succeed, so a second None proves the failure was
         // cached instead.
@@ -157,7 +150,7 @@ mod tests {
     fn a_directory_is_not_an_image() {
         let dir = std::env::temp_dir();
         let ctx = egui::Context::default();
-        let mut images = Images::new();
+        let mut images = Images::default();
         assert_eq!(images.size(&ctx, &dir), None);
         assert!(images.texture(&dir).is_none());
     }

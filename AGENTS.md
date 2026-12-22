@@ -1,7 +1,7 @@
 # AGENTS.md
 
 面向人类贡献者与 AI 编码代理的动手须知：只记录"不知道就会做错"的事实、规矩和路径。
-本文件覆盖整个 ColaMD 仓库；项目状态（已完成功能、已知问题、技术备忘）见 `docs/HANDOFF.md`，
+本文件覆盖整个 ColaMD 仓库；项目状态（已完成功能、已知限制、技术备忘）见 `docs/HANDOFF.md`，
 交接提示词见 `docs/HANDOFF_PROMPT.md`。
 
 ## 1. 项目是什么
@@ -16,7 +16,7 @@ ColaMD 是一个 Typora 式所见即所得 Markdown 桌面编辑器，界面支�
 
 - 不引入 Chromium / Electron：GUI 必须是纯 Rust（egui 0.29 + eframe，`crates/app/src/bin/colamd/`）。
 - 不引入 GPL 依赖：只用 MIT/Apache 等宽松许可。
-- GFM 一致性 ≥ 85%，只升不降。
+- GFM 一致性只升不降：块树往返锁 672/672（100%），GFM HTML 导出断言下限 664/672（98.81%）。
 - 四道门禁（fmt / clippy / test / build）必须全绿才能交付。
 
 技术栈：Rust 2024 edition · egui/eframe 0.29 · pulldown-cmark 0.13 · syntect 5 ·
@@ -47,7 +47,7 @@ serde/serde_json · chardetng/encoding_rs · notify · rfd。字体全部内嵌�
 | `document` | 文档模型：块树、undo/redo、大纲（heading 提取）、版本历史 |
 | `markdown` | pulldown-cmark 解析/序列化、HTML 导出、GFM 一致性语料 |
 | `fs` | 编码检测、原子写、文件监听（notify）、目录树操作 |
-| `theme` | 设计 token `Tokens`（亮暗两套，新界面唯一的颜色/字号/间距来源）；旧主题模型 + build.rs 从 `assets/themes/*.theme.css` 生成 65 个预设 |
+| `theme` | 设计 token `Tokens`（亮暗两套基础外观，界面所有颜色/字号/间距的来源）；`Theme` 是各预设的编辑器调色板，由 build.rs 从 `assets/themes/*.theme.css` 生成 65 个，并经 `Theme::tokens()` 派生对应的 `Tokens` |
 | `config` | 设置持久化（`%APPDATA%\colamd-rs\preferences.json`） |
 
 - 依赖方向保持单向：`app` → 其余全部；`markdown` → `document`；`fs`/`config` 尽量只依赖 std 与 serde。不要制造环。
@@ -55,7 +55,7 @@ serde/serde_json · chardetng/encoding_rs · notify · rfd。字体全部内嵌�
 - 所有 UI 状态集中在 `Shell` 结构体，`update()` 是唯一的帧入口；面板按职责拆在 `crates/app/src/bin/colamd/` 的模块里。
 - 浮层（下拉菜单、对话框、命令面板）叠在正文之上，**不挤压**正文布局。
 - 零 `unsafe`（整个 workspace），唯一例外是 `crates/app/src/bin/colamd/chrome.rs` 里的 Win32 调用
-  （用户授权的平台边界，用于无边框窗口的原生圆角）。
+  （用户授权的平台边界，用于无边框窗口的原生圆角与系统 PDF 打印）。
 
 ## 4. 环境与命令
 
@@ -133,8 +133,7 @@ cargo test --workspace
 ## 8. 常见坑（Pitfalls）
 
 - **下拉不挤压正文**：菜单/对话框叠在正文之上；下拉项有自己的内边距，自动化点击要落在按钮中心而不是菜单边框上。
-- **菜单被定时器关掉**：周期性的外部改动检查会触发"任何消息关闭菜单"的规则，关闭逻辑要显式排除定时器消息。
-- **丢数据路径**：关标签、关窗口、打开其它文件、删除文件都必须过未保存对话框（`PendingAction` 统一处理）。
+- **丢数据路径**：关标签、关窗口、删除文件、重载被外部修改的标签都必须过未保存对话框（`Pending` 统一处理）；打开文件会新开或切到已有标签，不替换当前标签。
 - **配置目录**：Rust 版是 `%APPDATA%\colamd-rs`；`%APPDATA%\colamd` 属于原版 Electron 应用，绝不能覆盖。
 - **主题数量**：预设由 `build.rs` 从 `assets/themes/` 生成；移动/删除该目录会让预设归零（构建不报错，只是静默变少）。
 - **GUI 自动化（本机）**：窗口坐标每次启动都变（先 `GetWindowRect`）；中文 IME 激活时 `SendKeys` 输入不可靠（用剪贴板粘贴）；截图用 Pillow `ImageGrab` 按窗口矩形；bash 单行命令里的 `$` 会被吞，PowerShell 脚本要写成 `.ps1` 文件执行。
