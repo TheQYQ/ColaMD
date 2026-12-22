@@ -5,7 +5,9 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
+rust-version = "1.98"
 license-file = "LICENSE"
+publish = false
 
 [workspace.dependencies]
 # `default_fonts` is off: egui's bundled set includes Ubuntu Light (UFL, not
