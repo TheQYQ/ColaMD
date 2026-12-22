@@ -2823,26 +2823,17 @@ impl Shell {
         let sheet_width = (area.width() - 2.0 * control.space_lg)
             .max(1.0)
             .min(layout.content_max_width);
-        let sheet = Rect::from_min_size(
-            egui::pos2(area.center().x - sheet_width / 2.0, area.top() + margin_y),
-            egui::vec2(sheet_width, (area.height() - 2.0 * margin_y).max(1.0)),
-        );
-        let frame = egui::Frame::none()
-            .fill(style::color(colors.bg))
-            .stroke(Stroke::new(
-                control.border_width,
-                style::color(colors.border),
-            ))
-            .rounding(Rounding::same(control.radius_large))
-            .shadow(style::shadow(tokens));
-        ui.painter().add(frame.paint(sheet));
-        let mut sheet_ui = ui.new_child(
-            UiBuilder::new()
-                .id_salt("page sheet")
-                .max_rect(sheet)
-                .layout(Layout::top_down(Align::Min)),
-        );
-        sheet_ui.set_clip_rect(sheet);
+        let sheet_min_height = (area.height() - 2.0 * margin_y).max(1.0);
+        let sheet_frame = || {
+            egui::Frame::none()
+                .fill(style::color(colors.bg))
+                .stroke(Stroke::new(
+                    control.border_width,
+                    style::color(colors.border),
+                ))
+                .rounding(Rounding::same(control.radius_large))
+                .shadow(style::shadow(tokens))
+        };
 
         let (jump, font_size) = (self.jump.take(), self.font_size);
         let found = if self.find.open {
@@ -2859,7 +2850,7 @@ impl Shell {
         if let Some(tab) = tab {
             // Find matches jump while the query field keeps the keyboard.
             if jump.is_some() && !self.find.open {
-                editor::focus(sheet_ui.ctx(), editor::edit_id(tab.id));
+                editor::focus(ui.ctx(), editor::edit_id(tab.id));
             }
             let page = editor::Page {
                 jump,
@@ -2869,17 +2860,47 @@ impl Shell {
                 typewriter: self.typewriter,
                 readonly: self.readonly,
             };
-            editor::show(
-                &mut sheet_ui,
-                tab,
-                tokens,
-                font_size,
-                &page,
-                &mut self.images,
-            );
-            self.find_bar(&mut sheet_ui, tokens);
+            let images = &mut self.images;
+            // The whole sheet, margins and all, moves through one viewport so
+            // its top can leave the window like a document page.
+            egui::ScrollArea::vertical()
+                .id_salt(("editor scroll", tab.id))
+                .auto_shrink([false; 2])
+                .show(ui, |ui| {
+                    let side = ((ui.available_width() - sheet_width) * 0.5).max(0.0);
+                    sheet_frame()
+                        .outer_margin(egui::Margin {
+                            left: side,
+                            right: side,
+                            top: margin_y,
+                            bottom: margin_y,
+                        })
+                        .show(ui, |ui| {
+                            ui.set_width(sheet_width);
+                            editor::show(ui, tab, tokens, font_size, &page, images);
+                            let sheet = ui.min_rect();
+                            let bottom = (sheet.top() + sheet_min_height).max(sheet.bottom());
+                            ui.expand_to_include_rect(Rect::from_min_max(
+                                sheet.left_top(),
+                                egui::pos2(sheet.right(), bottom),
+                            ));
+                        });
+                });
+            self.find_bar(ui, tokens);
             return;
         }
+        let sheet = Rect::from_min_size(
+            egui::pos2(area.center().x - sheet_width / 2.0, area.top() + margin_y),
+            egui::vec2(sheet_width, sheet_min_height),
+        );
+        ui.painter().add(sheet_frame().paint(sheet));
+        let mut sheet_ui = ui.new_child(
+            UiBuilder::new()
+                .id_salt("page sheet")
+                .max_rect(sheet)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        sheet_ui.set_clip_rect(sheet);
         self.empty_state(&mut sheet_ui, tokens);
     }
 
@@ -2925,7 +2946,7 @@ impl Shell {
             - 8.0 * control.space_xs
             - control.border_width)
             .max(control.hit_min * 4.0);
-        // Inside the paper's top-right corner.
+        // Fixed to the editor's top-right corner, above the scrolled sheet.
         let top = page.top() - ui.ctx().screen_rect().top() + control.space_sm;
         let right = ui.ctx().screen_rect().right() - page.right() + control.space_md;
         egui::Area::new(egui::Id::new("find bar"))
