@@ -318,3 +318,6 @@ CI/CD 见 `.github/workflows/release.yml`（推 `v*` 标签发布，或手动触
 
 - **`winresource` 的路径**要用 `canonicalize()` 且从 `CARGO_MANIFEST_DIR` 上跳两级到仓库根
 - **build.rs 的 `env!("CARGO_MANIFEST_DIR")`** 在 `crates/theme/` 下，指向仓库根要 `../../../`
+- **`encoding_rs` 锁在 `=0.8.35`**：0.8.40+ 的构建脚本依赖 `rustversion`，其
+  `build_script_build.exe` 在 Windows 上会被卡巴斯基误报为 `HEUR:Trojan.Win32.Sdum.gen` 并阻止执行；
+  升级前先用 `cargo tree -i rustversion` 确认 Windows 构建图里已没有它
