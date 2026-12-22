@@ -51,7 +51,7 @@
   四道门禁全绿，测试 451 项（app 304、config 12、document 44、fs 33、markdown 42、conformance 3、theme 13）。
 - **2026-12-22：CI/CD 强化。** 主 CI 扩为 fmt / clippy / test / test-release / build / docs /
   MSRV 1.91 / unused-deps / workflow-lint / coverage / security / installer dry run / 聚合 `gate`
-  共 13 个检查，全部 Cargo 命令加 `--locked`；新增每日 `audit.yml`、Dependabot、`deny.toml` 与
+  共 13 个检查，所有解析依赖的 Cargo 命令加 `--locked`；新增每日 `audit.yml`、Dependabot、`deny.toml` 与
   `.cargo/audit.toml`。发布 tag 必须等于 workspace 版本且位于 `origin/main` 历史，先复用完整 CI，
   再产出附带 `SHA256SUMS.txt` 的安装包；`main` 的必需检查为 `CI gate`。覆盖率基线：行 75.13%
   （22532 行，覆盖 16929 行），CI 阈值 75%。MSRV 声明改为 1.91。四道门禁全绿，测试 451 项。

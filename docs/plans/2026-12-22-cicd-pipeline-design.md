@@ -11,7 +11,7 @@
 
 成功标准：
 
-1. 每个 PR 以及 push 到 `main` / `develop` 都运行完整 CI；聚合的 `gate` 是 `main` 分支保护的必需状态检查，红灯不能合并。
+1. 每个 PR 以及 push 到 `main` / `develop` 都运行完整 CI；聚合的 `gate` job（check-run 名称 `CI gate`）是 `main` 分支保护的必需状态检查，红灯不能合并。
 2. 发布 tag 必须先通过完整 CI，且 tag 版本与 workspace 版本一致；安装包附带 SHA-256 校验文件。
 3. 每日自动审计依赖；新增漏洞、yanked、许可证或来源违规会失败；现有基线例外必须在配置中写明原因。
 4. 文档中的 MSRV 与实际 lockfile 一致（1.91），并由 CI 的 MSRV 任务持续验证。
@@ -21,8 +21,8 @@
 
 - 现有 `.github/workflows/ci.yml` 只有 fmt、clippy、test、build 四个 job，没有 `--locked`，没有文档、MSRV、未使用依赖、工作流 lint、覆盖率、安全审计，也没有安装包干跑。
 - 现有 `.github/workflows/release.yml` 的版本默认值写死 `0.2.0`；直接 `cargo build --release`，没有先跑完整 CI，也没有校验 tag 与 workspace 版本一致，没有校验 tag 是否来自 `main` 历史，没有校验和。
-- 仓库是公开仓库，默认分支 `main`。当前 `main` 保护只要求 PR，没有必需状态检查；`develop` 无保护。本次会把聚合 `gate` 设为 `main` 的必需检查并启用严格 up-to-date。
-- 本地 Rust 1.100.1；`cargo metadata` 显示 516 个包、6 个 workspace 成员；最高依赖 `rust-version` 为 1.91（`notify-types 2.3.1`），但 README/CONTRIBUTING 仍写 1.85，需同步改为 1.91。
+- 仓库是公开仓库，默认分支 `main`。当前 `main` 保护只要求 PR，没有必需状态检查；`develop` 无保护。本次会把聚合 `gate` job（check-run 名称 `CI gate`）设为 `main` 的必需检查并启用严格 up-to-date。
+- 本地 Rust 1.100.1；`cargo metadata` 显示 516 个包、6 个 workspace 成员；最高依赖 `rust-version` 为 1.91（`notify-types 2.3.1`），README/CONTRIBUTING 当时写 1.85，已同步改为 1.91。
 - 基线检查结果：
   - `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`：通过。
   - `cargo machete`：通过，无未使用依赖。
@@ -35,7 +35,7 @@
 
 | 文件 | 动作 | 用途 |
 |---|---|---|
-| `.github/workflows/ci.yml` | 重写 | 主 CI、可复用 `workflow_call`、安装包干跑、聚合 `gate` |
+| `.github/workflows/ci.yml` | 重写 | 主 CI、可复用 `workflow_call`、安装包干跑、聚合 `gate` job（check-run 名称 `CI gate`） |
 | `.github/workflows/audit.yml` | 新增 | 每日依赖安全审计 |
 | `.github/workflows/release.yml` | 重写 | 发布前完整验证、版本/tag 校验、安装包与校验和发布 |
 | `.github/dependabot.yml` | 新增 | Cargo 与 GitHub Actions 自动升级 PR |
@@ -57,7 +57,7 @@
 - `concurrency`：`ci-${{ github.workflow }}-${{ github.ref }}`，`cancel-in-progress: true`，避免旧提交占用 runner。
 - 全局 `env`：`CARGO_TERM_COLOR: always`、`RUST_BACKTRACE: 1`、`CARGO_INCREMENTAL: 0`。
 - 每个 job 设置合理的 `timeout-minutes`（30–60 分钟），避免挂死。
-- 所有 Cargo 命令加 `--locked`，保证 lockfile 一致、CI 结果可复现。
+- 所有解析依赖的 Cargo 命令加 `--locked`，保证 lockfile 一致、CI 结果可复现（`fmt`、`machete` 不涉及解析依赖）。
 
 ### 4.2 Job 清单
 
@@ -72,10 +72,10 @@
 | `msrv` | ubuntu-latest | 工具链 1.91.0，`cargo test --workspace --locked --all-targets --no-fail-fast`（验证声明的 MSRV 真能编译并测试） |
 | `unused-deps` | ubuntu-latest | `cargo machete` |
 | `workflow-lint` | ubuntu-latest | `actionlint` 校验所有 workflow |
-| `coverage` | ubuntu-latest | `cargo llvm-cov --workspace --locked --all-targets --fail-under-lines <基线> --lcov --output-path coverage/lcov.info`；始终上传 `coverage-lcov` artifact |
+| `coverage` | ubuntu-latest | `cargo llvm-cov --workspace --locked --all-targets --fail-under-lines 75 --lcov --output-path coverage/lcov.info`；始终上传 `coverage-lcov` artifact |
 | `security` | ubuntu-latest | `cargo audit`（读取 `.cargo/audit.toml` 的基线忽略项）+ `cargo deny check`（`deny.toml`） |
 | `installer` | windows-latest | 干跑 Windows 安装包：`cargo build --release --locked -p colamd-app --bin colamd`，安装 Inno Setup，按 workspace 版本运行 `packaging\windows\ColaMD.iss`，生成 `dist/SHA256SUMS.txt`，上传 `ColaMD-windows-installer-dry-run` artifact（发布 workflow 的 artifact 仍为 `ColaMD-windows-installer`，避免同一次 workflow run 中重名）；不发布 |
-| `gate` | ubuntu-latest | `needs` 上面全部 job，`if: always()`；用 `gh api` 或等价方式检查所有 `needs` 结果为 `success`，否则失败。它是分支保护的必需检查 |
+| `gate` | ubuntu-latest | `needs` 上面全部 job，`if: always()`；用 `gh api` 或等价方式检查所有 `needs` 结果为 `success`，否则失败。check-run 名称 `CI gate`，它是分支保护的必需检查 |
 
 Ubuntu GUI 构建依赖沿用现有 `lint` job 的列表：`libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev pkg-config`。
 
@@ -87,7 +87,7 @@ Ubuntu GUI 构建依赖沿用现有 `lint` job 的列表：`libxkbcommon-dev lib
 
 ### 4.4 聚合门禁
 
-`gate` 是所有 job 的汇总点，使用 `needs.*.result` 判断；任一 job 失败、取消或被跳过（预期之外）都视为失败。分支保护只要求 `gate` 这一个状态检查，后续新增 job 只需更新 `gate` 的 `needs`，不需要改分支保护。
+`gate` job 是所有 job 的汇总点，使用 `needs.*.result` 判断；任一 job 失败、取消或被跳过（预期之外）都视为失败。分支保护只要求 `CI gate` 这一个状态检查，后续新增 job 只需更新 `gate` job 的 `needs`，不需要改分支保护。
 
 ## 5. 每日审计：`.github/workflows/audit.yml`
 
@@ -99,9 +99,9 @@ Ubuntu GUI 构建依赖沿用现有 `lint` job 的列表：`libxkbcommon-dev lib
 
 ### 6.1 `deny.toml`
 
-- `[advisories]`：使用默认 RustSec 数据库；`yanked = "deny"`；`unmaintained = "all"`、`unsound = "all"`（cargo-deny 默认只把直接依赖的 unmaintained 当错误，这里显式设为 `all` 以覆盖传递依赖）；`ignore` 与 `.cargo/audit.toml` 保持同一基线——2 个 quick-xml 漏洞 ID（`RUSTSEC-2026-0194`、`RUSTSEC-2026-0195`）加 7 个 unmaintained ID，共 9 项（每个写注释说明来源与原因：quick-xml 经 `zbus_xml` 仅在 Linux 传递依赖；unmaintained ID 来自 egui 0.29 / syntect / printpdf / accesskit / rfd 的传递依赖，无可用升级，后续随依赖升级移除）。`unused-ignored-advisory = "warn"`，依赖升级后若忽略项失效会提示清理。
+- `[advisories]`：使用默认 RustSec 数据库；`yanked = "deny"`；`unmaintained = "all"`、`unsound = "all"`（cargo-deny 默认只把直接依赖的 unmaintained 当错误，这里显式设为 `all` 以覆盖传递依赖）；`ignore` 共享 `.cargo/audit.toml` 的 2 个 quick-xml 漏洞 ID（`RUSTSEC-2026-0194`、`RUSTSEC-2026-0195`），再加 7 个 unmaintained ID，共 9 项（每个写注释说明来源与原因：quick-xml 经 `zbus_xml` 仅在 Linux 传递依赖；unmaintained ID 来自 egui 0.29 / syntect / accesskit / rfd 的传递依赖，无可用升级，后续随依赖升级移除）。`unused-ignored-advisory = "warn"`，依赖升级后若忽略项失效会提示清理。
 - `[licenses]`：`allow` 列出：`MIT`、`Apache-2.0`、`Apache-2.0 WITH LLVM-exception`、`BSD-2-Clause`、`BSD-3-Clause`、`ISC`、`Zlib`、`0BSD`、`BSL-1.0`、`CC0-1.0`、`Unicode-3.0`、`Unlicense`、`MPL-2.0`。`[licenses.private] ignore = true`，配合 workspace crate 的 `publish = false` 排除私有包。
-- `[bans]`：`multiple-versions = "warn"`（基线已有 44 个同名多版本，先告警不阻塞；新增重复项在日志可见），`wildcards = "allow"`（workspace 内 path 依赖使用通配符），不启用 workspace 依赖重复检查。
+- `[bans]`：`multiple-versions = "warn"`（基线已有 36 个同名多版本告警，先告警不阻塞；新增重复项在日志可见），`wildcards = "allow"`（workspace 内 path 依赖使用通配符），不启用 workspace 依赖重复检查。
 - `[sources]`：只允许 `crates.io`；`unknown-registry = "deny"`、`unknown-git = "deny"`。
 - 目标：`cargo deny check` 在当前 lockfile 上通过，且能拦住新的漏洞、yanked、许可证/来源违规。
 
@@ -141,7 +141,7 @@ Dependabot 开 PR 后由 CI 全量门禁验证；如果升级 egui/accesskit 或
 
 ## 9. 分支保护
 
-- 流水线首次在 PR 上跑绿后，把 `main` 的 `required_status_checks` 设为聚合检查名（`gate` job 的实际 check-run 名称，需以 `gh pr checks` 为准），`strict = true`（分支必须基于最新 `main`）。
+- 流水线首次在 PR 上跑绿后，把 `main` 的 `required_status_checks` 设为聚合检查名 `CI gate`（`gate` job 的 check-run 名称，以 `gh pr checks` 为准），`strict = true`（分支必须基于最新 `main`）。
 - 保留 `enforce_admins`、`required_pull_request_reviews` 等现有设置；只补状态检查。
 - `develop` 暂不加保护，合并流程仍遵循 `AGENTS.md`：分支 → `develop` → 验证 → `main`。
 
@@ -159,9 +159,9 @@ Dependabot 开 PR 后由 CI 全量门禁验证；如果升级 egui/accesskit 或
 
 1. 本地：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked --all-targets --no-fail-fast`、`cargo test --workspace --locked --doc --no-fail-fast`、`cargo build --workspace --locked`、`cargo test --workspace --release --locked --all-targets --no-fail-fast`、`cargo doc`（`-D warnings`）、`cargo machete`、`cargo audit`、`cargo deny check`、`cargo llvm-cov` 阈值、`actionlint`（本地不可用时由 CI 验证）。
 2. 推送分支 `ci/stronger-pipeline`，创建 PR；等待 `fmt` / `lint` / `test` / `test-release` / `build` / `docs` / `msrv` / `unused-deps` / `workflow-lint` / `coverage` / `security` / `installer` / `gate` 全绿。
-3. 验证 `gate` 的 check-run 名称，设置 `main` 必需状态检查，确认未通过的 PR 无法合并。
+3. 验证 `gate` job 的 check-run 名称 `CI gate`，设置 `main` 必需状态检查，确认未通过的 PR 无法合并。
 4. 按 `AGENTS.md` 合并到 `develop`，在 `develop` 上确认门禁；再经 PR 合并 `main`，在 `main` 上确认 CI 全绿。
-5. 首个 Dependabot / 依赖升级 PR 会自然验证自动升级与审计配置；确认 `cargo deny` 的忽略项与 `cargo audit` 的忽略项一致。
+5. 首个 Dependabot / 依赖升级 PR 会自然验证自动升级与审计配置；确认 `cargo deny` 与 `cargo audit` 的漏洞忽略项一致，unmaintained 忽略项只在 `deny.toml`。
 
 ## 12. 范围外与风险
 

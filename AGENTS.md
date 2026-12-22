@@ -89,7 +89,7 @@ cargo test --workspace
 - 报告门禁时必须给退出码，也要明说哪一门没跑。
 - 构建前先关掉正在运行的 `colamd.exe`，否则 Windows 文件锁会报 `拒绝访问 (os error 5)`。
 - CI（`.github/workflows/ci.yml`）在 ubuntu 与 windows 上跑四道门禁，并额外运行 `--locked` 的 release 测试、rustdoc（`-D warnings`）、MSRV 1.91、未使用依赖、actionlint、行覆盖率（≥75%）、依赖审计/许可证检查与 Windows 安装包干跑；`main` 的必需检查是聚合的 `CI gate`。CI 红与本地门禁红同等对待。
-- 依赖审计基线在 `deny.toml` 与 `.cargo/audit.toml`；新增忽略项必须写明原因并同步两处。
+- 依赖审计基线在 `deny.toml` 与 `.cargo/audit.toml`；新增漏洞忽略项必须写明原因并同步两处，unmaintained 忽略项只记入 `deny.toml`。
 
 ## 5. 开发流程
 

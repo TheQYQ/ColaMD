@@ -12,7 +12,8 @@ yanked = "deny"
 unmaintained = "all"
 unsound = "all"
 unused-ignored-advisory = "warn"
-# Baseline exceptions. Keep this list in sync with .cargo/audit.toml.
+# Baseline exceptions. Keep the vulnerability entries in sync with .cargo/audit.toml;
+# unmaintained entries live only here.
 # Remove an entry as soon as its dependency chain can move to a fixed release.
 ignore = [
   # quick-xml 0.30.0 is reached only on Linux via zbus_xml 4.0.0, which pins
