@@ -10,6 +10,8 @@ and this project adheres to
 
 ### Changed
 
+- The Markdown document icon is now a brand-red sheet with a folded corner,
+  soft shadow and a bold white M↓ glyph that stays legible down to 16 px.
 - The sidebar's Files/Outline switch is a full-width tab bar: larger labels,
   no gaps, and an underline spanning the active tab's half of the sidebar.
 - Dropdown menus draw compact full-width rows with a marker gutter,
