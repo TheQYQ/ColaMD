@@ -1,0 +1,7 @@
+# cargo-audit configuration. Keep the vulnerability ignores in sync with
+# deny.toml; remove them when the dependency chain is upgraded.
+[advisories]
+ignore = [
+  "RUSTSEC-2026-0194",
+  "RUSTSEC-2026-0195",
+]

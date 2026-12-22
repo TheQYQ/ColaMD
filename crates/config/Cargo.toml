@@ -3,6 +3,8 @@ name = "colamd-config"
 version.workspace = true
 edition.workspace = true
 license-file.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 
 [dependencies]
 serde.workspace = true

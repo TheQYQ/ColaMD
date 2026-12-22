@@ -1,64 +1,121 @@
 name: Release
 
-# Builds the Windows installer. A `v*` tag also publishes it as a GitHub
-# Release; a manual run just uploads it as a workflow artifact.
+# A `v*` tag publishes a GitHub Release after the full CI passes. A manual run
+# validates the same pipeline and uploads the installer as an artifact without
+# creating a release.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       version:
-        description: Version to package, without the leading v
-        required: true
-        default: "0.2.0"
+        description: Version to package (x.y.z); defaults to the workspace version
+        required: false
+        default: ""
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
 
 jobs:
-  windows-installer:
-    name: Windows installer
-    runs-on: windows-latest
+  preflight:
+    name: Release preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
+      - name: Resolve and validate the release version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          workspace_version=$(cargo metadata --locked --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "colamd-app") | .version')
+          if [[ ! "$workspace_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Workspace version '$workspace_version' is not a plain x.y.z number"
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF#refs/tags/v}"
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Tag '$GITHUB_REF' is not of the form vX.Y.Z"
+              exit 1
+            fi
+            if [[ "$version" != "$workspace_version" ]]; then
+              echo "::error::Tag version v$version does not match workspace version $workspace_version"
+              exit 1
+            fi
+            git fetch --no-tags origin main
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::Release commit $GITHUB_SHA is not on origin/main"
+              exit 1
+            fi
+          else
+            version="${INPUT_VERSION:-$workspace_version}"
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Input version '$version' is not a plain x.y.z number"
+              exit 1
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Release version: $version (workspace: $workspace_version)"
 
+  verify:
+    name: Verify
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+
+  windows-installer:
+    name: Windows installer
+    needs: [preflight, verify]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-
       - name: Build the egui shell (release)
-        run: cargo build --release -p colamd-app --bin colamd
-
+        run: cargo build --release --locked -p colamd-app --bin colamd
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
-
       - name: Package the installer
         shell: pwsh
         env:
-          INPUT_VERSION: ${{ github.event.inputs.version }}
-          REF_NAME: ${{ github.ref_name }}
+          APP_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
-          $version = if ($env:INPUT_VERSION) { $env:INPUT_VERSION } else { $env:REF_NAME -replace '^v', '' }
-          if ($version -notmatch '^\d+\.\d+\.\d+$') {
-            throw "Version '$version' is not a plain x.y.z number"
-          }
           $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
-          & $iscc "/DAppVersion=$version" "packaging\windows\ColaMD.iss"
+          & $iscc "/DAppVersion=$env:APP_VERSION" "packaging\windows\ColaMD.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-ChildItem dist
-
+          $exe = Get-ChildItem dist -Filter 'ColaMD-*-setup.exe' | Select-Object -First 1
+          if (-not $exe) { throw "Installer was not produced in dist" }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe.FullName).Hash.ToLowerInvariant()
+          "$hash  $($exe.Name)" | Set-Content -LiteralPath 'dist\SHA256SUMS.txt' -Encoding ascii
+          Get-Content dist\SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: ColaMD-windows-installer
-          path: dist/*.exe
+          path: |
+            dist/*.exe
+            dist/SHA256SUMS.txt
           if-no-files-found: error
-
       - name: Publish the release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.exe
+          files: |
+            dist/*.exe
+            dist/SHA256SUMS.txt
           generate_release_notes: true
