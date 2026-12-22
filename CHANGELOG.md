@@ -8,6 +8,16 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-23
+
+### Fixed
+
+- The Windows installer now always shows the destination page, including on
+  upgrades, so the installation folder can be chosen.
+- The Windows installer follows the current Windows display language with
+  English, Simplified Chinese and Traditional Chinese wizard text; the
+  Markdown file-association task is localized as well.
+
 ## [0.3.0] - 2026-12-22
 
 ### Changed
