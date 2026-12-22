@@ -527,20 +527,17 @@ fn segmented_view(
     mut grid: GridState,
 ) {
     let id = edit_id(tab.id);
-    let targets = page.jump.as_ref().map(|jump| match jump {
-        Jump::Line(line) => {
-            let start = line_start(&tab.text, *line);
-            start..start
-        }
-        Jump::Range(range) => byte_at(&tab.text, range.start)..byte_at(&tab.text, range.end),
-    });
-    let pending = targets.map(|range| {
-        let start = char_index(&tab.text, range.start);
-        let end = char_index(&tab.text, range.end);
-        table_grid::PendingSelection {
-            range: start..end,
-            focus: true,
-        }
+    let pending = page.jump.as_ref().map(|jump| {
+        let range = match jump {
+            Jump::Line(line) => {
+                let start = line_start(&tab.text, *line);
+                start..start
+            }
+            Jump::Range(range) => {
+                char_index(&tab.text, range.start)..char_index(&tab.text, range.end)
+            }
+        };
+        table_grid::PendingSelection { range, focus: true }
     });
     if let Some(pending) = &pending {
         grid.pending = Some(pending.clone());
@@ -2247,6 +2244,106 @@ mod tests {
         assert_eq!(tab.text.matches('x').count(), 1, "{}", tab.text);
         assert!(tab.text.starts_with("x第一段**中文**文字"), "{}", tab.text);
         assert!(tab.text.contains("| 列 | 值 |"), "{}", tab.text);
+    }
+
+    #[test]
+    fn outline_and_range_jumps_scroll_the_target_segment_into_view() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let heading = "### 阶段 1：检测盘点（不改代码）";
+        let filler = "填充中文段落，把下面的标题推到首屏之外，确保跳转会滚动正文。\n\n";
+        let tail = "目标行之后的正文。\n\n".repeat(8);
+        let text = format!(
+            "开头中文。\n\n| 列 | 值 |\n| --- | --- |\n| 甲 | 乙 |\n\n{}{heading}\n\n{tail}",
+            filler.repeat(20)
+        );
+        let line = text.lines().position(|line| line == heading).unwrap();
+        let heading_byte = text.find(heading).unwrap();
+        let phrase = "检测盘点";
+        let phrase_at = heading_byte + heading.find(phrase).unwrap();
+        let phrase_bytes = phrase_at..phrase_at + phrase.len();
+        let phrase_chars =
+            char_index(&text, phrase_bytes.start)..char_index(&text, phrase_bytes.end);
+        let expected_char = char_index(&text, heading_byte);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let run = |jump: Option<Jump>, tab: &mut crate::tabs::Tab, at: f64, images: &mut Images| {
+            let page = Page {
+                jump,
+                ..Page::default()
+            };
+            let input = egui::RawInput {
+                time: Some(at),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    super::show(ui, tab, &tokens, 16.0, &page, images);
+                });
+            });
+            fn heading_pos(shape: &egui::Shape, heading: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::Shape::Text(t) => {
+                        let at = t.galley.text().find(heading)?;
+                        let chars = t.galley.text()[..at].chars().count();
+                        Some(
+                            t.galley
+                                .pos_from_ccursor(CCursor::new(chars))
+                                .translate(t.pos.to_vec2())
+                                .left_top(),
+                        )
+                    }
+                    egui::Shape::Vec(shapes) => {
+                        shapes.iter().find_map(|shape| heading_pos(shape, heading))
+                    }
+                    _ => None,
+                }
+            }
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| heading_pos(&clipped.shape, heading))
+        };
+
+        let mut tab = crate::tabs::Tab::new(79);
+        tab.text = text.clone();
+        let before = run(None, &mut tab, 0.0, &mut images).expect("the target segment is painted");
+        assert!(
+            before.y > 800.0,
+            "target starts below the viewport: {before:?}"
+        );
+        let _ = run(Some(Jump::Line(line)), &mut tab, 0.02, &mut images);
+        assert_eq!(
+            super::selection(&ctx, edit_id(tab.id)),
+            expected_char..expected_char
+        );
+        let mut at = 0.04;
+        let mut seen = Some(before);
+        for _ in 0..40 {
+            at += 0.02;
+            if let Some(pos) = run(None, &mut tab, at, &mut images) {
+                seen = Some(pos);
+            }
+        }
+        let pos = seen.expect("the heading scrolls into view");
+        assert!(
+            (350.0..450.0).contains(&pos.y),
+            "the target is centered in the viewport: {pos:?}"
+        );
+
+        let mut range_tab = crate::tabs::Tab::new(81);
+        range_tab.text = text;
+        let _ = run(
+            Some(Jump::Range(phrase_bytes)),
+            &mut range_tab,
+            1.0,
+            &mut images,
+        );
+        assert_eq!(super::selection(&ctx, edit_id(range_tab.id)), phrase_chars);
     }
 
     /// Paints `text` on a `width` wide page and returns the galleys the page
