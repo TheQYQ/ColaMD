@@ -99,8 +99,8 @@ fn is_theme_css(path: &Path) -> bool {
 }
 
 /// Historical order: top level first, then `export/`, then every other
-/// subdirectory. Preset indices are user-visible (`Message::SetTheme(i)`), so
-/// existing entries keep their position and new ones are only appended.
+/// subdirectory. Existing entries keep their position and new ones are only
+/// appended after them.
 fn order_key(root: &Path, path: &Path) -> (u8, String, String) {
     let rel = path.strip_prefix(root).unwrap_or(path);
     let dir = rel

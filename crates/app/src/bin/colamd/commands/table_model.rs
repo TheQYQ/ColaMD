@@ -415,11 +415,6 @@ fn fence_close_has_only_space(line: &str, length: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{CellLocation, ColumnAlign, escape_cell_input, locate_cell, replace_cell, tables};
-    use crate::commands::{
-        CellReplacement as RootCellReplacement, TableBlock as RootTableBlock,
-        TableCell as RootTableCell, TableRow as RootTableRow,
-    };
-
     fn cell_values<'a>(text: &'a str, row: &super::TableRow) -> Vec<&'a str> {
         row.cells
             .iter()
@@ -607,18 +602,6 @@ mod tests {
         }
         assert!(tables("| a | b |\n| ::--- | --- |\n").is_empty());
         assert!(tables("| a | b |\n| ---:: | --- |\n").is_empty());
-    }
-
-    #[test]
-    fn model_types_are_reexported_from_commands() {
-        fn assert_types(
-            _: Option<RootTableBlock>,
-            _: Option<RootTableRow>,
-            _: Option<RootTableCell>,
-            _: Option<RootCellReplacement>,
-        ) {
-        }
-        assert_types(None, None, None, None);
     }
 
     #[test]

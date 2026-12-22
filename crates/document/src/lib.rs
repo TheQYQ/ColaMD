@@ -51,16 +51,4 @@ impl Block {
             _ => "",
         }
     }
-
-    /// Returns `true` if this is a leaf block (no children).
-    pub fn is_leaf(&self) -> bool {
-        matches!(
-            self,
-            Block::Paragraph { .. }
-                | Block::Heading { .. }
-                | Block::CodeBlock { .. }
-                | Block::Raw { .. }
-                | Block::ThematicBreak
-        )
-    }
 }
