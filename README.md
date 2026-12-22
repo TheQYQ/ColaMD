@@ -86,7 +86,7 @@ Dependencies flow one way: `app` → everything; `markdown` → `document`;
 
 ## Documentation
 
-- [docs/HANDOFF.md](docs/HANDOFF.md) - project status, known issues, technical notes
+- [docs/HANDOFF.md](docs/HANDOFF.md) - project status, known limitations, technical notes
 - [docs/HANDOFF_PROMPT.md](docs/HANDOFF_PROMPT.md) - prompt for handing the project to a new agent
 - [AGENTS.md](AGENTS.md) - repository conventions every contributor should follow
 - [CONTRIBUTING.md](CONTRIBUTING.md) - development setup and pull-request process

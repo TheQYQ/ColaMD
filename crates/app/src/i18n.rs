@@ -165,10 +165,8 @@ pub struct Strings {
     // ── Sidebar ──────────────────────────────────────────────────────
     pub outline: &'static str,
     /// Shown in the sidebar's Files tab while no folder is open.
-    #[allow(dead_code)]
     pub no_folder_open: &'static str,
     /// Shown in the sidebar's Outline tab for a document without headings.
-    #[allow(dead_code)]
     pub outline_empty: &'static str,
     pub open_file: &'static str,
     pub new_file: &'static str,
@@ -188,14 +186,12 @@ pub struct Strings {
     pub light: &'static str,
     pub dark: &'static str,
     pub language: &'static str,
-    pub current: &'static str,
 
     // ── About dialog / general ────────────────────────────────────────
     pub about_title: &'static str,
     pub about_subtitle: &'static str,
     pub about_tagline: &'static str,
-    /// Title of the dialog for a failed file operation (egui shell only, see above).
-    #[allow(dead_code)]
+    /// Title of the dialog for a failed file operation.
     pub error_title: &'static str,
     /// Title of the window that offers unsaved buffers found after a crash.
     pub recovery_title: &'static str,
@@ -234,30 +230,6 @@ impl Strings {
     /// Paragraph menu and command palette: `Heading 1` / `标题 1`.
     pub fn heading(&self, level: u8) -> String {
         format!("{} {level}", self.item_heading)
-    }
-
-    /// View-menu entry for a theme: `Theme: Light` / `主题：Light`.
-    pub fn theme_label(&self, name: &str) -> String {
-        match self.lang {
-            Lang::En => format!("{}: {name}", self.theme),
-            Lang::Zh => format!("{}：{name}", self.theme),
-        }
-    }
-
-    /// Settings row: `Font size: 14px` / `字号：14px`.
-    pub fn font_size(&self, size: f32) -> String {
-        match self.lang {
-            Lang::En => format!("{}: {size:.0}px", self.font_size),
-            Lang::Zh => format!("{}：{size:.0}px", self.font_size),
-        }
-    }
-
-    /// Settings row: `Line height: 1.6` / `行高：1.6`.
-    pub fn line_height(&self, height: f32) -> String {
-        match self.lang {
-            Lang::En => format!("{}: {height:.1}", self.line_height),
-            Lang::Zh => format!("{}：{height:.1}", self.line_height),
-        }
     }
 
     /// Status-bar line count: `1 line`, `12 lines` / `12 行`.
@@ -299,14 +271,6 @@ impl Strings {
     /// Status bar details: `12 without spaces` / `12 不含空格`.
     pub fn characters_no_spaces(&self, n: usize) -> String {
         format!("{n} {}", self.no_space_count_suffix)
-    }
-
-    /// Settings row: `Current: Dark` / `当前：Dark`.
-    pub fn current_theme(&self, name: &str) -> String {
-        match self.lang {
-            Lang::En => format!("{}: {name}", self.current),
-            Lang::Zh => format!("{}：{name}", self.current),
-        }
     }
 }
 
@@ -443,7 +407,6 @@ pub static EN: Strings = Strings {
     light: "Light",
     dark: "Dark",
     language: "Language",
-    current: "Current",
 
     about_title: "ColaMD",
     about_subtitle: "Pure Rust, no Electron",
@@ -607,7 +570,6 @@ pub static ZH: Strings = Strings {
     light: "浅色",
     dark: "深色",
     language: "语言",
-    current: "当前",
 
     about_title: "ColaMD",
     about_subtitle: "纯 Rust，不含 Electron",
@@ -674,21 +636,9 @@ mod tests {
     }
 
     #[test]
-    fn interpolated_labels_use_each_languages_punctuation() {
+    fn heading_labels_use_each_languages_punctuation() {
         let en = strings(Lang::En);
         let zh = strings(Lang::Zh);
-
-        assert_eq!(en.font_size(14.0), "Font size: 14px");
-        assert_eq!(zh.font_size(14.0), "字号：14px");
-
-        assert_eq!(en.line_height(1.6), "Line height: 1.6");
-        assert_eq!(zh.line_height(1.6), "行高：1.6");
-
-        assert_eq!(en.theme_label("Light"), "Theme: Light");
-        assert_eq!(zh.theme_label("Light"), "主题：Light");
-
-        assert_eq!(en.current_theme("Dark"), "Current: Dark");
-        assert_eq!(zh.current_theme("Dark"), "当前：Dark");
 
         assert_eq!(en.heading(2), "Heading 2");
         assert_eq!(zh.heading(2), "标题 2");

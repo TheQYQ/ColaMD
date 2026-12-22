@@ -13,7 +13,6 @@ mod commands;
 mod editor;
 mod fonts;
 #[path = "../../i18n.rs"]
-#[allow(dead_code)]
 mod i18n;
 #[path = "pdf_export.rs"]
 mod pdf_export;
