@@ -21,7 +21,7 @@ The GUI is built with [egui](https://github.com/emilk/egui) 0.29 + eframe
 
 ## Requirements
 
-- Rust stable (2024 edition, requires Rust 1.91 or newer)
+- Rust stable (2024 edition, requires Rust 1.98 or newer)
 - A desktop session for running the GUI; Windows is the primary development
   platform and CI also builds and tests on Linux
 
@@ -56,7 +56,7 @@ Every change must pass the same four gates locally and in CI
 | Build | `cargo build --workspace` |
 
 CI (`.github/workflows/ci.yml`) additionally runs `--locked` checks,
-release-mode tests, rustdoc with warnings denied, MSRV 1.91, unused-dependency
+release-mode tests, rustdoc with warnings denied, MSRV 1.98, unused-dependency
 and workflow linting, line coverage (≥ 75%), dependency audit / `cargo deny`,
 and a Windows installer dry run. The aggregate `CI gate` check is required on
 `main`; releases only publish after the same CI passes. Dependabot proposes

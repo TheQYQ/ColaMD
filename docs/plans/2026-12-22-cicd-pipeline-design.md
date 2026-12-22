@@ -14,7 +14,7 @@
 1. 每个 PR 以及 push 到 `main` / `develop` 都运行完整 CI；聚合的 `gate` job（check-run 名称 `CI gate`）是 `main` 分支保护的必需状态检查，红灯不能合并。
 2. 发布 tag 必须先通过完整 CI，且 tag 版本与 workspace 版本一致；安装包附带 SHA-256 校验文件。
 3. 每日自动审计依赖；新增漏洞、yanked、许可证或来源违规会失败；现有基线例外必须在配置中写明原因。
-4. 文档中的 MSRV 与实际 lockfile 一致（1.91），并由 CI 的 MSRV 任务持续验证。
+4. 文档中的 MSRV 与实际 lockfile 一致（1.98），并由 CI 的 MSRV 任务持续验证。
 5. 新流水线在本地和 GitHub 上都通过，且不改变产品行为、不新增产品依赖。
 
 ## 2. 现状与基线
@@ -22,7 +22,7 @@
 - 现有 `.github/workflows/ci.yml` 只有 fmt、clippy、test、build 四个 job，没有 `--locked`，没有文档、MSRV、未使用依赖、工作流 lint、覆盖率、安全审计，也没有安装包干跑。
 - 现有 `.github/workflows/release.yml` 的版本默认值写死 `0.2.0`；直接 `cargo build --release`，没有先跑完整 CI，也没有校验 tag 与 workspace 版本一致，没有校验 tag 是否来自 `main` 历史，没有校验和。
 - 仓库是公开仓库，默认分支 `main`。当前 `main` 保护只要求 PR，没有必需状态检查；`develop` 无保护。本次会把聚合 `gate` job（check-run 名称 `CI gate`）设为 `main` 的必需检查并启用严格 up-to-date。
-- 本地 Rust 1.100.1；`cargo metadata` 显示 516 个包、6 个 workspace 成员；最高依赖 `rust-version` 为 1.91（`notify-types 2.3.1`），README/CONTRIBUTING 当时写 1.85，已同步改为 1.91。
+- 本地 Rust 1.100.1；`cargo metadata` 显示 516 个包、6 个 workspace 成员；最高依赖 `rust-version` 声明为 1.91（`notify-types 2.3.1`），README/CONTRIBUTING 当时写 1.85。实现阶段 MSRV job 实测 1.91 失败：`azul-css 0.0.24` 未声明 `rust-version`，却使用了 1.98 才稳定的 `Option::map_or_default`；因此最终 MSRV 定为 1.98 并同步全部文档。
 - 基线检查结果：
   - `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`：通过。
   - `cargo machete`：通过，无未使用依赖。
@@ -43,7 +43,7 @@
 | `.cargo/audit.toml` | 新增 | cargo-audit 的基线漏洞忽略项 |
 | `docs/plans/2026-12-22-cicd-pipeline-design.md` | 新增 | 本设计 |
 | `docs/plans/2026-12-22-cicd-pipeline.md` | 新增 | 实现计划（下一步） |
-| `Cargo.toml`、`crates/*/Cargo.toml` | 修改 | 声明 `rust-version = "1.91"`、workspace crate `publish = false` |
+| `Cargo.toml`、`crates/*/Cargo.toml` | 修改 | 声明 `rust-version = "1.98"`、workspace crate `publish = false` |
 | `README.md`、`CONTRIBUTING.md`、`AGENTS.md`、`docs/HANDOFF.md`、`CHANGELOG.md` | 修改 | 同步 MSRV、门禁与流水线说明 |
 
 不恢复已删除的 `docs/superpowers/`。
@@ -69,7 +69,7 @@
 | `test-release` | ubuntu-latest + windows-latest | `cargo test --workspace --release --locked --all-targets --no-fail-fast`；`cargo build --workspace --release --locked` |
 | `build` | ubuntu-latest + windows-latest | `cargo build --workspace --locked` |
 | `docs` | ubuntu-latest | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` |
-| `msrv` | ubuntu-latest | 工具链 1.91.0，`cargo test --workspace --locked --all-targets --no-fail-fast`（验证声明的 MSRV 真能编译并测试） |
+| `msrv` | ubuntu-latest | 工具链 1.98.0，`cargo test --workspace --locked --all-targets --no-fail-fast`（验证声明的 MSRV 真能编译并测试） |
 | `unused-deps` | ubuntu-latest | `cargo machete` |
 | `workflow-lint` | ubuntu-latest | `actionlint` 校验所有 workflow |
 | `coverage` | ubuntu-latest | `cargo llvm-cov --workspace --locked --all-targets --fail-under-lines 75 --lcov --output-path coverage/lcov.info`；始终上传 `coverage-lcov` artifact |
@@ -83,7 +83,7 @@ Ubuntu GUI 构建依赖沿用现有 `lint` job 的列表：`libxkbcommon-dev lib
 
 - Rust 缓存使用 `Swatinem/rust-cache@v2`，key 包含 runner OS 与 Rust 版本（默认行为即可）。
 - 工具安装优先使用 `taiki-e/install-action@v2`（预编译，速度快）安装 `cargo-audit`、`cargo-deny`、`cargo-llvm-cov`、`cargo-machete`；如果某工具不被支持，再退回 `cargo install --locked` 或官方 release 二进制。`actionlint` 不被 `taiki-e/install-action` 支持，改为下载官方 `v1.7.9` Linux 二进制。工具版本在 workflow 中显式固定。
-- `rust-toolchain` 继续使用 `dtolnay/rust-toolchain@stable`；MSRV job 使用 `dtolnay/rust-toolchain@1.91.0`。
+- `rust-toolchain` 继续使用 `dtolnay/rust-toolchain@stable`；MSRV job 使用 `dtolnay/rust-toolchain@1.98.0`。
 
 ### 4.4 聚合门禁
 
@@ -147,9 +147,9 @@ Dependabot 开 PR 后由 CI 全量门禁验证；如果升级 egui/accesskit 或
 
 ## 10. MSRV 与文档
 
-- 根 `Cargo.toml` 的 `[workspace.package]` 增加 `rust-version = "1.91"`；各 crate 已继承 workspace 字段，检查并继承 `rust-version.workspace = true`。
+- 根 `Cargo.toml` 的 `[workspace.package]` 增加 `rust-version = "1.98"`；各 crate 已继承 workspace 字段，检查并继承 `rust-version.workspace = true`。
 - 各 workspace crate 增加 `publish = false`（可在 `[workspace.package]` 统一设置并在 crate 继承，或在各 crate 显式声明，以 Cargo 支持为准）。
-- `README.md`、`CONTRIBUTING.md`：Rust 1.85 → 1.91；README 的 CI 说明补充新门禁。
+- `README.md`、`CONTRIBUTING.md`：Rust 1.85 → 1.98；README 的 CI 说明补充新门禁。
 - `AGENTS.md`：§4 CI 说明更新（新增的流水线任务与发布前置验证）；保留四道本地门禁为交付必需。
 - `docs/HANDOFF.md`：更新 CI 描述与当前测试数/覆盖率基线；新增 2026-12-22 变更记录。
 - `docs/HANDOFF_PROMPT.md`：如有旧 MSRV/CI 描述一并同步。

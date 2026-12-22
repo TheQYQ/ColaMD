@@ -50,11 +50,12 @@
   `.zcode` / `.screenshots` 临时目录与 19 个已合并本地分支；修正 HANDOFF、AGENTS、README、字体说明等过期文档。
   四道门禁全绿，测试 451 项（app 304、config 12、document 44、fs 33、markdown 42、conformance 3、theme 13）。
 - **2026-12-22：CI/CD 强化。** 主 CI 扩为 fmt / clippy / test / test-release / build / docs /
-  MSRV 1.91 / unused-deps / workflow-lint / coverage / security / installer dry run / 聚合 `gate`
+  MSRV 1.98 / unused-deps / workflow-lint / coverage / security / installer dry run / 聚合 `gate`
   共 13 个检查，所有解析依赖的 Cargo 命令加 `--locked`；新增每日 `audit.yml`、Dependabot、`deny.toml` 与
   `.cargo/audit.toml`。发布 tag 必须等于 workspace 版本且位于 `origin/main` 历史，先复用完整 CI，
   再产出附带 `SHA256SUMS.txt` 的安装包；`main` 的必需检查为 `CI gate`。覆盖率基线：行 75.13%
-  （22532 行，覆盖 16929 行），CI 阈值 75%。MSRV 声明改为 1.91。四道门禁全绿，测试 451 项。
+  （22532 行，覆盖 16929 行），CI 阈值 75%。MSRV 声明改为 1.98：CI 实测 1.91 在 `azul-css 0.0.24` 的
+  `Option::map_or_default` 上失败（该 API 1.98 才稳定，而 crate 未声明 `rust-version`）。四道门禁全绿，测试 451 项。
 
 ---
 
@@ -92,7 +93,7 @@ cargo build --workspace        # 编译
 **测试**：`cargo test --workspace` 全绿（451 个）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
-另有 docs、MSRV 1.91、unused-deps、actionlint、coverage（`--fail-under-lines 75`）、security
+另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 75`）、security
 （cargo audit + cargo deny）、Windows 安装包干跑，以及聚合检查 `CI gate`——`main` 的必需状态检查）。
 `.github/workflows/audit.yml` 每日跑依赖审计；`.github/dependabot.yml` 每周提 Cargo / Actions 升级 PR。
 发布由 `.github/workflows/release.yml` 在完整 CI 通过后执行，tag 版本必须等于 workspace 版本且位于

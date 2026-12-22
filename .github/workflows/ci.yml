@@ -147,7 +147,7 @@ jobs:
         run: cargo doc --workspace --no-deps --locked
 
   msrv:
-    name: MSRV 1.91.0
+    name: MSRV 1.98.0
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -158,7 +158,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
             libxrandr-dev libxi-dev libgl1-mesa-dev pkg-config
-      - uses: dtolnay/rust-toolchain@1.91.0
+      - uses: dtolnay/rust-toolchain@1.98.0
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked --all-targets --no-fail-fast
 
@@ -208,7 +208,9 @@ jobs:
         with:
           tool: cargo-llvm-cov@0.9.4
       - name: Measure line coverage
-        run: cargo llvm-cov --workspace --locked --all-targets --fail-under-lines 75 --lcov --output-path coverage/lcov.info
+        run: |
+          mkdir -p coverage
+          cargo llvm-cov --workspace --locked --all-targets --fail-under-lines 75 --lcov --output-path coverage/lcov.info
       - uses: actions/upload-artifact@v4
         if: always()
         with:

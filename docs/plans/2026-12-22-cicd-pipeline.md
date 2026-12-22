@@ -29,7 +29,7 @@
 
 | 文件 | 动作 | 职责 |
 |---|---|---|
-| `Cargo.toml`、`crates/{app,config,document,fs,markdown,theme}/Cargo.toml` | 修改 | 声明 `rust-version = "1.91"` 与私有包 `publish = false` |
+| `Cargo.toml`、`crates/{app,config,document,fs,markdown,theme}/Cargo.toml` | 修改 | 声明 `rust-version = "1.98"` 与私有包 `publish = false` |
 | `deny.toml` | 新增 | cargo-deny：advisories / bans / licenses / sources 策略与基线例外 |
 | `.cargo/audit.toml` | 新增 | cargo-audit 的两个 quick-xml 漏洞忽略项 |
 | `.github/workflows/ci.yml` | 重写 | 主 CI、`workflow_call`、安装包干跑、聚合 `gate` |
@@ -41,7 +41,7 @@
 
 ---
 
-### Task 1: 声明 MSRV 1.91 与私有 workspace crate
+### Task 1: 声明 MSRV 1.98 与私有 workspace crate
 
 **Files:**
 - Modify: `Cargo.toml:5-8`
@@ -54,7 +54,7 @@
 
 **Interfaces:**
 - Consumes: 当前 `[workspace.package]` 与六个 crate 的 `*.workspace = true` 继承写法。
-- Produces: 所有 workspace crate 的 `rust_version = "1.91"`、`publish = []`（`cargo metadata` 可见）；后续 `deny.toml` 的 `[licenses.private] ignore = true` 依赖它把 6 个 crate 视为私有包。
+- Produces: 所有 workspace crate 的 `rust_version = "1.98"`、`publish = []`（`cargo metadata` 可见）；后续 `deny.toml` 的 `[licenses.private] ignore = true` 依赖它把 6 个 crate 视为私有包。
 
 - [ ] **Step 1: 修改根 `Cargo.toml`**
 
@@ -64,7 +64,7 @@
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.98"
 license-file = "LICENSE"
 publish = false
 ```
@@ -96,13 +96,13 @@ cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json |
 git diff --exit-code -- Cargo.lock
 ```
 
-Expected: 6 个包都显示 `rust_version : 1.91`、`publish : {}`（空数组）；`git diff --exit-code -- Cargo.lock` 退出码 0（无输出）。
+Expected: 6 个包都显示 `rust_version : 1.98`、`publish : {}`（空数组）；`git diff --exit-code -- Cargo.lock` 退出码 0（无输出）。
 
 - [ ] **Step 4: 提交**
 
 ```powershell
 git add Cargo.toml crates/app/Cargo.toml crates/config/Cargo.toml crates/document/Cargo.toml crates/fs/Cargo.toml crates/markdown/Cargo.toml crates/theme/Cargo.toml
-git commit -m "chore(ci): declare MSRV 1.91 and mark workspace crates private"
+git commit -m "chore(ci): declare MSRV 1.98 and mark workspace crates private"
 ```
 
 ---
@@ -390,7 +390,7 @@ jobs:
         run: cargo doc --workspace --no-deps --locked
 
   msrv:
-    name: MSRV 1.91.0
+    name: MSRV 1.98.0
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -401,7 +401,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
             libxrandr-dev libxi-dev libgl1-mesa-dev pkg-config
-      - uses: dtolnay/rust-toolchain@1.91.0
+      - uses: dtolnay/rust-toolchain@1.98.0
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked --all-targets --no-fail-fast
 
@@ -851,21 +851,21 @@ git commit -m "ci: gate releases on full CI and verify artifacts"
 
 **Interfaces:**
 - Consumes: Task 1–5 的实际实现（命令、版本、artifact 名、忽略 ID 必须逐字一致）。
-- Produces: 文档中的 MSRV=1.91、CI job 列表、覆盖率阈值 75%、`CI gate`、发布前置校验与实现一致。
+- Produces: 文档中的 MSRV=1.98、CI job 列表、覆盖率阈值 75%、`CI gate`、发布前置校验与实现一致。
 
 - [ ] **Step 1: 更新 `README.md`**
 
 把 Requirements 第 1 条改为：
 
 ```markdown
-- Rust stable (2024 edition, requires Rust 1.91 or newer)
+- Rust stable (2024 edition, requires Rust 1.98 or newer)
 ```
 
 在 Quality gates 表格后增加：
 
 ```markdown
 CI (`.github/workflows/ci.yml`) additionally runs `--locked` checks,
-release-mode tests, rustdoc with warnings denied, MSRV 1.91, unused-dependency
+release-mode tests, rustdoc with warnings denied, MSRV 1.98, unused-dependency
 and workflow linting, line coverage (≥ 75%), dependency audit / `cargo deny`,
 and a Windows installer dry run. The aggregate `CI gate` check is required on
 `main`; releases only publish after the same CI passes. Dependabot proposes
@@ -884,13 +884,13 @@ The release also publishes `SHA256SUMS.txt` next to the installer.
 把 Development setup 第 1 条改为：
 
 ```markdown
-- Rust stable (2024 edition, 1.91 or newer)
+- Rust stable (2024 edition, 1.98 or newer)
 ```
 
 在四道门禁代码块后增加：
 
 ```markdown
-CI also runs release-mode tests, rustdoc, MSRV 1.91, coverage, dependency
+CI also runs release-mode tests, rustdoc, MSRV 1.98, coverage, dependency
 audit, actionlint and a Windows installer dry run; see README.md for details.
 ```
 
@@ -899,7 +899,7 @@ audit, actionlint and a Windows installer dry run; see README.md for details.
 把现有 CI 说明行替换为：
 
 ```markdown
-- CI（`.github/workflows/ci.yml`）在 ubuntu 与 windows 上跑四道门禁，并额外运行 `--locked` 的 release 测试、rustdoc（`-D warnings`）、MSRV 1.91、未使用依赖、actionlint、行覆盖率（≥75%）、依赖审计/许可证检查与 Windows 安装包干跑；`main` 的必需检查是聚合的 `CI gate`。CI 红与本地门禁红同等对待。
+- CI（`.github/workflows/ci.yml`）在 ubuntu 与 windows 上跑四道门禁，并额外运行 `--locked` 的 release 测试、rustdoc（`-D warnings`）、MSRV 1.98、未使用依赖、actionlint、行覆盖率（≥75%）、依赖审计/许可证检查与 Windows 安装包干跑；`main` 的必需检查是聚合的 `CI gate`。CI 红与本地门禁红同等对待。
 - 依赖审计基线在 `deny.toml` 与 `.cargo/audit.toml`；新增忽略项必须写明原因并同步两处。
 ```
 
@@ -909,18 +909,18 @@ audit, actionlint and a Windows installer dry run; see README.md for details.
 
 ```markdown
 - **2026-12-22：CI/CD 强化。** 主 CI 扩为 fmt / clippy / test / test-release / build / docs /
-  MSRV 1.91 / unused-deps / workflow-lint / coverage / security / installer dry run / 聚合 `gate`
+  MSRV 1.98 / unused-deps / workflow-lint / coverage / security / installer dry run / 聚合 `gate`
   共 13 个检查，全部 Cargo 命令加 `--locked`；新增每日 `audit.yml`、Dependabot、`deny.toml` 与
   `.cargo/audit.toml`。发布 tag 必须等于 workspace 版本且位于 `origin/main` 历史，先复用完整 CI，
   再产出附带 `SHA256SUMS.txt` 的安装包；`main` 的必需检查为 `CI gate`。覆盖率基线：行 75.13%
-  （22532 行，覆盖 16929 行），CI 阈值 75%。MSRV 声明改为 1.91。四道门禁全绿，测试 451 项。
+  （22532 行，覆盖 16929 行），CI 阈值 75%。MSRV 声明改为 1.98。四道门禁全绿，测试 451 项。
 ```
 
 把 §二 的 CI 说明替换为：
 
 ```markdown
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
-另有 docs、MSRV 1.91、unused-deps、actionlint、coverage（`--fail-under-lines 75`）、security
+另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 75`）、security
 （cargo audit + cargo deny）、Windows 安装包干跑，以及聚合检查 `CI gate`——`main` 的必需状态检查）。
 `.github/workflows/audit.yml` 每日跑依赖审计；`.github/dependabot.yml` 每周提 Cargo / Actions 升级 PR。
 发布由 `.github/workflows/release.yml` 在完整 CI 通过后执行，tag 版本必须等于 workspace 版本且位于
@@ -941,7 +941,7 @@ audit, actionlint and a Windows installer dry run; see README.md for details.
 
 ```markdown
 - Stronger CI/CD: `--locked` CI with release-mode tests, rustdoc warnings,
-  MSRV 1.91, unused-dependency and workflow linting, line coverage threshold
+  MSRV 1.98, unused-dependency and workflow linting, line coverage threshold
   (75%), daily RustSec / cargo-deny audits, Dependabot, and a gated release
   workflow that verifies tags and publishes `SHA256SUMS.txt`.
 ```
@@ -1021,7 +1021,7 @@ Expected: exit 0，行覆盖率约 75.13%（不低于 75）。若 Linux CI 实�
 ```powershell
 git status --short --branch
 git push -u origin ci/stronger-pipeline
-gh pr create --base develop --head ci/stronger-pipeline --title "ci: strengthen CI/CD pipeline" --body "Implements docs/plans/2026-12-22-cicd-pipeline-design.md: reusable main CI with aggregate gate, release tests/docs/MSRV/coverage/security/actionlint/installer dry run, daily audit, Dependabot, gated release with checksums, and MSRV 1.91 docs."
+gh pr create --base develop --head ci/stronger-pipeline --title "ci: strengthen CI/CD pipeline" --body "Implements docs/plans/2026-12-22-cicd-pipeline-design.md: reusable main CI with aggregate gate, release tests/docs/MSRV/coverage/security/actionlint/installer dry run, daily audit, Dependabot, gated release with checksums, and MSRV 1.98 docs."
 ```
 
 Expected: PR 创建成功；等待 `gh pr checks --watch` 所有 check（含 matrix 子项）通过。若 `coverage` 因 Ubuntu 实测低于 75 失败，读取其 summary，按实测向下取整调整 `--fail-under-lines` 与文档后推送新提交并等待全绿；其他失败按日志修复，不跳过检查。
@@ -1059,7 +1059,7 @@ Expected: API 返回 `strict: true`、`checks: [{"context":"CI gate",...}]`；`e
 - [ ] **Step 5: 合并到 `main` 并同步本地**
 
 ```powershell
-gh pr create --base main --head develop --title "ci: strengthen CI/CD pipeline" --body "Promotes the verified develop pipeline to main. Adds aggregate CI gate, release gating, audit workflow, Dependabot and MSRV 1.91."
+gh pr create --base main --head develop --title "ci: strengthen CI/CD pipeline" --body "Promotes the verified develop pipeline to main. Adds aggregate CI gate, release gating, audit workflow, Dependabot and MSRV 1.98."
 gh pr checks <PR-number> --watch
 gh pr merge <PR-number> --merge --delete-branch=false
 git fetch origin
