@@ -8,6 +8,8 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
 ### Changed
 
 - Documentation refresh: the README is now bilingual with Chinese as the
