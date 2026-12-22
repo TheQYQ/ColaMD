@@ -2282,7 +2282,13 @@ mod tests {
             };
             let output = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    super::show(ui, tab, &tokens, 16.0, &page, images);
+                    let scroll_id = ("editor scroll", tab.id);
+                    egui::ScrollArea::vertical()
+                        .id_salt(scroll_id)
+                        .auto_shrink([false; 2])
+                        .show(ui, |ui| {
+                            super::show(ui, tab, &tokens, 16.0, &page, images);
+                        });
                 });
             });
             fn heading_pos(shape: &egui::Shape, heading: &str) -> Option<egui::Pos2> {
