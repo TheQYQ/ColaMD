@@ -50,11 +50,23 @@ const SEARCH_HITS: usize = 200;
 /// Spaces one indent step adds; two matches a Markdown list's `- ` marker.
 const INDENT: usize = 2;
 
-/// Font-size bounds shared by the settings stepper and the zoom shortcuts.
+/// Font-size bounds for the settings stepper.
 const FONT_SIZE_RANGE: RangeInclusive<f32> = 8.0..=32.0;
 
 fn clamp_font_size(size: f32) -> f32 {
     size.clamp(*FONT_SIZE_RANGE.start(), *FONT_SIZE_RANGE.end())
+}
+
+/// Interface zoom bounds, as a multiple of the default scale.
+const ZOOM_RANGE: RangeInclusive<f32> = 0.5..=2.0;
+
+/// One keyboard zoom step, matching egui's own zoom increment.
+const ZOOM_STEP: f32 = 0.1;
+
+/// Rounding keeps repeated steps and wheel deltas from accumulating float noise.
+fn clamp_zoom_factor(factor: f32) -> f32 {
+    let clamped = factor.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
+    (clamped * 1000.0).round() / 1000.0
 }
 
 /// The name field of the tree's new-file/new-folder/rename dialog.
@@ -100,11 +112,16 @@ enum TextCommand {
 }
 
 fn main() -> eframe::Result<()> {
-    let prefs = colamd_config::load();
+    let mut prefs = colamd_config::load();
+    prefs.zoom_factor = clamp_zoom_factor(prefs.zoom_factor);
     let (width, height) = prefs.window_size.unwrap_or((1040.0, 807.0));
+    let zoom = prefs.zoom_factor;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([width, height])
+            // eframe builds the window before the app exists. Scaling the
+            // requested size here and applying `zoom` in the creator keeps the
+            // restored window at the same physical size on screen.
+            .with_inner_size([width * zoom, height * zoom])
             .with_min_inner_size([640.0, 400.0])
             // The system title bar is a light band that clashes with the
             // warm chrome, so the window draws its own controls instead.
@@ -118,6 +135,11 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             fonts::install(&cc.egui_ctx);
             style::install(&cc.egui_ctx);
+            // The zoom shortcuts are handled by the shell so they persist and
+            // share the same bounds and steps as the menus and command palette.
+            cc.egui_ctx
+                .options_mut(|options| options.zoom_with_keyboard = false);
+            cc.egui_ctx.set_zoom_factor(zoom);
             Ok(Box::new(Shell::new(prefs)) as Box<dyn eframe::App>)
         }),
     )
@@ -465,7 +487,7 @@ struct Shell {
     statusbar: bool,
     /// Width of the sidebar as last drawn.
     sidebar_width: f32,
-    /// Editor font size; zoom changes it.
+    /// Editor font size, independent of interface zoom.
     font_size: f32,
     /// Line height as a multiple of the font size.
     line_height: f32,
@@ -549,7 +571,8 @@ impl Shell {
     }
 
     /// A fresh shell with no documents; [`Shell::new`] restores the session.
-    fn blank(prefs: colamd_config::Preferences) -> Self {
+    fn blank(mut prefs: colamd_config::Preferences) -> Self {
+        prefs.zoom_factor = clamp_zoom_factor(prefs.zoom_factor);
         let tokens = Tokens::preset(&prefs.theme).unwrap_or_else(Tokens::light);
         let window_size = prefs
             .window_size
@@ -1370,15 +1393,40 @@ impl Shell {
         self.persist();
     }
 
-    fn zoom(&mut self, step: f32) {
-        self.set_font_size(self.font_size + step);
+    /// Rescales the whole interface and remembers the factor for next launch.
+    ///
+    /// The native window keeps its physical size, so its logical size changes
+    /// in the opposite direction; tracking that here keeps both the window
+    /// size saved during zoom (including while maximized) and startup intact.
+    fn set_zoom(&mut self, ctx: &egui::Context, factor: f32) {
+        let factor = clamp_zoom_factor(factor);
+        let previous = self.prefs.zoom_factor;
+        if factor == previous {
+            return;
+        }
+        self.window_size *= previous / factor;
+        self.prefs.window_size = Some((self.window_size.x, self.window_size.y));
+        self.prefs.zoom_factor = factor;
+        ctx.set_zoom_factor(factor);
+        self.persist();
     }
 
-    /// Back to 100%, the editor's default size. Zoom and the font-size
-    /// preference are the same persisted value, so the saved preference
-    /// cannot serve as the baseline here.
-    fn reset_zoom(&mut self) {
-        self.set_font_size(colamd_config::Preferences::default().font_size);
+    /// Applies one keyboard zoom step.
+    fn zoom(&mut self, ctx: &egui::Context, step: f32) {
+        self.set_zoom(ctx, self.prefs.zoom_factor + step);
+    }
+
+    /// Back to 100%.
+    fn reset_zoom(&mut self, ctx: &egui::Context) {
+        self.set_zoom(ctx, 1.0);
+    }
+
+    /// Applies ctrl+wheel and pinch factors accumulated by egui this frame.
+    fn wheel_zoom(&mut self, ctx: &egui::Context) {
+        let delta = ctx.input(|input| input.zoom_delta());
+        if delta != 1.0 {
+            self.set_zoom(ctx, self.prefs.zoom_factor * delta);
+        }
     }
 
     // ── Input ─────────────────────────────────────────────────────────
@@ -1549,13 +1597,13 @@ impl Shell {
             toggle_fullscreen(ctx);
         }
         if zoom_in {
-            self.zoom(1.0);
+            self.zoom(ctx, ZOOM_STEP);
         }
         if zoom_out {
-            self.zoom(-1.0);
+            self.zoom(ctx, -ZOOM_STEP);
         }
         if zoom_reset {
-            self.reset_zoom();
+            self.reset_zoom(ctx);
         }
         if find {
             self.open_find();
@@ -2168,13 +2216,13 @@ impl Shell {
         }
         menu_separator(ui);
         if ui.add(menu_item(s.item_zoom_in, "Ctrl+=")).clicked() {
-            self.zoom(1.0);
+            self.zoom(ui.ctx(), ZOOM_STEP);
         }
         if ui.add(menu_item(s.item_zoom_out, "Ctrl+-")).clicked() {
-            self.zoom(-1.0);
+            self.zoom(ui.ctx(), -ZOOM_STEP);
         }
         if ui.add(menu_item(s.item_zoom_reset, "Ctrl+0")).clicked() {
-            self.reset_zoom();
+            self.reset_zoom(ui.ctx());
         }
         if ui.add(menu_item(s.item_fullscreen, "F11")).clicked() {
             toggle_fullscreen(ui.ctx());
@@ -4115,9 +4163,9 @@ impl Shell {
             Command::ToggleSidebar => self.set_sidebar(!self.sidebar_visible),
             Command::Settings => self.settings = true,
             Command::About => self.about = true,
-            Command::ZoomIn => self.zoom(1.0),
-            Command::ZoomOut => self.zoom(-1.0),
-            Command::ZoomReset => self.reset_zoom(),
+            Command::ZoomIn => self.zoom(ctx, ZOOM_STEP),
+            Command::ZoomOut => self.zoom(ctx, -ZOOM_STEP),
+            Command::ZoomReset => self.reset_zoom(ctx),
             Command::Fullscreen => toggle_fullscreen(ctx),
             Command::LightTheme => self.set_dark(false),
             Command::DarkTheme => self.set_dark(true),
@@ -5864,6 +5912,7 @@ impl eframe::App for Shell {
                 self.window_size = rect.size();
             }
         }
+        self.wheel_zoom(ctx);
         // Unsaved buffers are written to the recovery folder now and then, so
         // a crash does not lose them; a clean run clears it again.
         if self.backup_at.elapsed() > std::time::Duration::from_secs(5) {
@@ -6035,6 +6084,39 @@ mod tests {
         assert_eq!(clamp_font_size(4.0), 8.0);
         assert_eq!(clamp_font_size(16.0), 16.0);
         assert_eq!(clamp_font_size(40.0), 32.0);
+    }
+
+    #[test]
+    fn zoom_factor_is_clamped_and_rounded() {
+        assert_eq!(clamp_zoom_factor(0.25), 0.5);
+        assert_eq!(clamp_zoom_factor(1.23456), 1.235);
+        assert_eq!(clamp_zoom_factor(3.0), 2.0);
+    }
+
+    #[test]
+    fn ctrl_wheel_reports_directional_zoom_deltas() {
+        fn zoom_delta(modifiers: egui::Modifiers, scroll_y: f32) -> f32 {
+            let input = egui::RawInput {
+                modifiers,
+                events: vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, scroll_y),
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let ctx = egui::Context::default();
+            let mut zoom_delta = 1.0;
+            let _ = ctx.run(input, |ctx| {
+                zoom_delta = ctx.input(|input| input.zoom_delta());
+            });
+            zoom_delta
+        }
+
+        let ctrl = egui::Modifiers::CTRL;
+        assert!(zoom_delta(ctrl, 1.0) > 1.0);
+        assert!(zoom_delta(ctrl, -1.0) < 1.0);
+        assert_eq!(zoom_delta(egui::Modifiers::NONE, 1.0), 1.0);
     }
 
     #[test]
