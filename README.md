@@ -21,7 +21,7 @@ The GUI is built with [egui](https://github.com/emilk/egui) 0.29 + eframe
 
 ## Requirements
 
-- Rust stable (2024 edition, requires Rust 1.85 or newer)
+- Rust stable (2024 edition, requires Rust 1.91 or newer)
 - A desktop session for running the GUI; Windows is the primary development
   platform and CI also builds and tests on Linux
 
@@ -41,6 +41,7 @@ The app is packaged with Inno Setup (`packaging/windows/ColaMD.iss`).
 `target/release/colamd.exe` and wraps it into `ColaMD-<version>-setup.exe`:
 push a `v*` tag to publish it as a GitHub Release, or run the workflow
 manually to download it as a build artifact.
+The release also publishes `SHA256SUMS.txt` next to the installer.
 
 ## Quality gates
 
@@ -53,6 +54,14 @@ Every change must pass the same four gates locally and in CI
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Test | `cargo test --workspace` |
 | Build | `cargo build --workspace` |
+
+CI (`.github/workflows/ci.yml`) additionally runs `--locked` checks,
+release-mode tests, rustdoc with warnings denied, MSRV 1.91, unused-dependency
+and workflow linting, line coverage (≥ 75%), dependency audit / `cargo deny`,
+and a Windows installer dry run. The aggregate `CI gate` check is required on
+`main`; releases only publish after the same CI passes. Dependabot proposes
+weekly dependency updates, and `.github/workflows/audit.yml` audits RustSec
+advisories daily.
 
 ## Workspace
 

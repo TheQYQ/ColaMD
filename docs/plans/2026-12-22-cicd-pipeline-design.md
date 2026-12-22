@@ -1,7 +1,7 @@
 # ColaMD CI/CD 强化设计
 
 - 日期：2026-12-22
-- 状态：设计已获用户确认；待书面规格复核
+- 状态：设计已获用户确认；实现计划见 `docs/plans/2026-12-22-cicd-pipeline.md`
 - 工作分支：`ci/stronger-pipeline`（基于 `develop` `6ec2a70`）
 - 相关约束：`AGENTS.md` 的四道本地门禁（fmt / clippy / test / build）继续有效，本设计只增强自动化，不放宽任何现有门禁。
 
@@ -74,7 +74,7 @@
 | `workflow-lint` | ubuntu-latest | `actionlint` 校验所有 workflow |
 | `coverage` | ubuntu-latest | `cargo llvm-cov --workspace --locked --all-targets --fail-under-lines <基线> --lcov --output-path coverage/lcov.info`；始终上传 `coverage-lcov` artifact |
 | `security` | ubuntu-latest | `cargo audit`（读取 `.cargo/audit.toml` 的基线忽略项）+ `cargo deny check`（`deny.toml`） |
-| `installer` | windows-latest | 干跑 Windows 安装包：`cargo build --release --locked -p colamd-app --bin colamd`，安装 Inno Setup，按 workspace 版本运行 `packaging\windows\ColaMD.iss`，生成 `dist/SHA256SUMS.txt`，上传 `ColaMD-windows-installer` artifact；不发布 |
+| `installer` | windows-latest | 干跑 Windows 安装包：`cargo build --release --locked -p colamd-app --bin colamd`，安装 Inno Setup，按 workspace 版本运行 `packaging\windows\ColaMD.iss`，生成 `dist/SHA256SUMS.txt`，上传 `ColaMD-windows-installer-dry-run` artifact（发布 workflow 的 artifact 仍为 `ColaMD-windows-installer`，避免同一次 workflow run 中重名）；不发布 |
 | `gate` | ubuntu-latest | `needs` 上面全部 job，`if: always()`；用 `gh api` 或等价方式检查所有 `needs` 结果为 `success`，否则失败。它是分支保护的必需检查 |
 
 Ubuntu GUI 构建依赖沿用现有 `lint` job 的列表：`libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev pkg-config`。
@@ -82,7 +82,7 @@ Ubuntu GUI 构建依赖沿用现有 `lint` job 的列表：`libxkbcommon-dev lib
 ### 4.3 缓存与工具安装
 
 - Rust 缓存使用 `Swatinem/rust-cache@v2`，key 包含 runner OS 与 Rust 版本（默认行为即可）。
-- 工具安装优先使用 `taiki-e/install-action@v2`（预编译，速度快）安装 `cargo-audit`、`cargo-deny`、`cargo-llvm-cov`、`cargo-machete`、`actionlint`；如果某工具不被支持，再退回 `cargo install --locked` 或官方 release 二进制。工具版本在 workflow 中显式固定。
+- 工具安装优先使用 `taiki-e/install-action@v2`（预编译，速度快）安装 `cargo-audit`、`cargo-deny`、`cargo-llvm-cov`、`cargo-machete`；如果某工具不被支持，再退回 `cargo install --locked` 或官方 release 二进制。`actionlint` 不被 `taiki-e/install-action` 支持，改为下载官方 `v1.7.9` Linux 二进制。工具版本在 workflow 中显式固定。
 - `rust-toolchain` 继续使用 `dtolnay/rust-toolchain@stable`；MSRV job 使用 `dtolnay/rust-toolchain@1.91.0`。
 
 ### 4.4 聚合门禁
@@ -99,7 +99,7 @@ Ubuntu GUI 构建依赖沿用现有 `lint` job 的列表：`libxkbcommon-dev lib
 
 ### 6.1 `deny.toml`
 
-- `[advisories]`：使用默认 RustSec 数据库；`yanked = "deny"`；`unmaintained = "all"`、`unsound = "all"`（cargo-deny 默认只把直接依赖的 unmaintained 当错误，这里显式设为 `all` 以覆盖传递依赖）；`ignore` 仅列出 7 个已知 unmaintained ID（每个写注释说明来自 egui 0.29 / printpdf / syntect 的传递依赖，无可用升级，后续随依赖升级移除）。`unused-ignored-advisory = "warn"`，依赖升级后若忽略项失效会提示清理。
+- `[advisories]`：使用默认 RustSec 数据库；`yanked = "deny"`；`unmaintained = "all"`、`unsound = "all"`（cargo-deny 默认只把直接依赖的 unmaintained 当错误，这里显式设为 `all` 以覆盖传递依赖）；`ignore` 与 `.cargo/audit.toml` 保持同一基线——2 个 quick-xml 漏洞 ID（`RUSTSEC-2026-0194`、`RUSTSEC-2026-0195`）加 7 个 unmaintained ID，共 9 项（每个写注释说明来源与原因：quick-xml 经 `zbus_xml` 仅在 Linux 传递依赖；unmaintained ID 来自 egui 0.29 / syntect / printpdf / accesskit / rfd 的传递依赖，无可用升级，后续随依赖升级移除）。`unused-ignored-advisory = "warn"`，依赖升级后若忽略项失效会提示清理。
 - `[licenses]`：`allow` 列出：`MIT`、`Apache-2.0`、`Apache-2.0 WITH LLVM-exception`、`BSD-2-Clause`、`BSD-3-Clause`、`ISC`、`Zlib`、`0BSD`、`BSL-1.0`、`CC0-1.0`、`Unicode-3.0`、`Unlicense`、`MPL-2.0`。`[licenses.private] ignore = true`，配合 workspace crate 的 `publish = false` 排除私有包。
 - `[bans]`：`multiple-versions = "warn"`（基线已有 44 个同名多版本，先告警不阻塞；新增重复项在日志可见），`wildcards = "allow"`（workspace 内 path 依赖使用通配符），不启用 workspace 依赖重复检查。
 - `[sources]`：只允许 `crates.io`；`unknown-registry = "deny"`、`unknown-git = "deny"`。
@@ -112,7 +112,7 @@ Ubuntu GUI 构建依赖沿用现有 `lint` job 的列表：`libxkbcommon-dev lib
 
 ### 6.3 后续升级
 
-Dependabot 开 PR 后由 CI 全量门禁验证；如果升级 egui/accesskit 或 `zbus_xml` 后 quick-xml 可升级，必须同时删除对应忽略项，不能保留过期例外。
+Dependabot 开 PR 后由 CI 全量门禁验证；如果升级 egui/accesskit 或 `zbus_xml` 后 quick-xml 可升级，必须同时删除 `.cargo/audit.toml` 与 `deny.toml` 中对应的忽略项，不能保留过期例外。
 
 ## 7. 自动升级：`.github/dependabot.yml`
 

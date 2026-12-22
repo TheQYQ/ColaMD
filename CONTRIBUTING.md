@@ -6,7 +6,7 @@ applies to humans and AI agents alike.
 
 ## Development setup
 
-- Rust stable (2024 edition, 1.85 or newer)
+- Rust stable (2024 edition, 1.91 or newer)
 - A desktop session (Windows or Linux) for running the GUI
 
 ```sh
@@ -35,6 +35,9 @@ cargo run --bin colamd
    cargo test --workspace
    cargo build --workspace
    ```
+
+   CI also runs release-mode tests, rustdoc, MSRV 1.91, coverage, dependency
+   audit, actionlint and a Windows installer dry run; see README.md for details.
 
 5. Add a `CHANGELOG.md` entry under `[Unreleased]` when behavior changes.
 6. Use a conventional commit message: `feat(app): ...`, `fix(markdown): ...`,

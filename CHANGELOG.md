@@ -27,6 +27,10 @@ and this project adheres to
 
 ### Added
 
+- Stronger CI/CD: `--locked` CI with release-mode tests, rustdoc warnings,
+  MSRV 1.91, unused-dependency and workflow linting, line coverage threshold
+  (75%), daily RustSec / cargo-deny audits, Dependabot, and a gated release
+  workflow that verifies tags and publishes `SHA256SUMS.txt`.
 - Read-only mode: the page still allows selecting and copying text, but
   refuses edits, formatting commands and find-and-replace.
 - New Tab (Ctrl+T) and New Window entries: a new tab in the current window, or
