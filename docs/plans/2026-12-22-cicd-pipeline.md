@@ -1,5 +1,7 @@
 # ColaMD CI/CD 强化实现计划
 
+> **状态：** 已完成并合并（PR #227，2026-12-22，merge commit `1f40be0`）；以下为实施存档。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 把 ColaMD 的 GitHub Actions 从四道基础门禁升级为覆盖 release 测试、文档、MSRV、未使用依赖、workflow 自检、覆盖率、依赖安全/许可证和 Windows 安装包干跑的完整流水线，并让发布、分支保护和自动升级都建立在这套门禁上。
@@ -56,7 +58,7 @@
 - Consumes: 当前 `[workspace.package]` 与六个 crate 的 `*.workspace = true` 继承写法。
 - Produces: 所有 workspace crate 的 `rust_version = "1.98"`、`publish = []`（`cargo metadata` 可见）；后续 `deny.toml` 的 `[licenses.private] ignore = true` 依赖它把 6 个 crate 视为私有包。
 
-- [ ] **Step 1: 修改根 `Cargo.toml`**
+- [x] **Step 1: 修改根 `Cargo.toml`**
 
 把 `[workspace.package]` 改为：
 
@@ -69,7 +71,7 @@ license-file = "LICENSE"
 publish = false
 ```
 
-- [ ] **Step 2: 修改六个 crate 的 `[package]`**
+- [x] **Step 2: 修改六个 crate 的 `[package]`**
 
 每个 crate 在 `license-file.workspace = true` 后加两行，例如 `crates/app/Cargo.toml` 变为：
 
@@ -85,7 +87,7 @@ publish.workspace = true
 
 其余五个 crate 同样只加这两行（`name` 保持各自原名）。
 
-- [ ] **Step 3: 验证元数据与 lockfile 不变**
+- [x] **Step 3: 验证元数据与 lockfile 不变**
 
 Run:
 
@@ -98,7 +100,7 @@ git diff --exit-code -- Cargo.lock
 
 Expected: 6 个包都显示 `rust_version : 1.98`、`publish : {}`（空数组）；`git diff --exit-code -- Cargo.lock` 退出码 0（无输出）。
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```powershell
 git add Cargo.toml crates/app/Cargo.toml crates/config/Cargo.toml crates/document/Cargo.toml crates/fs/Cargo.toml crates/markdown/Cargo.toml crates/theme/Cargo.toml
@@ -117,7 +119,7 @@ git commit -m "chore(ci): declare MSRV 1.98 and mark workspace crates private"
 - Consumes: Task 1 的 `publish = false`（让 `[licenses.private] ignore = true` 生效）。
 - Produces: `cargo audit` 读取 `.cargo/audit.toml` 后通过；`cargo deny check` 读取 `deny.toml` 后四个检查全部 ok（bans 有 44 个同名多版本 warning，退出码 0）。
 
-- [ ] **Step 1: 写入 `deny.toml`**
+- [x] **Step 1: 写入 `deny.toml`**
 
 ```toml
 # cargo-deny configuration: run with `cargo deny check`.
@@ -183,7 +185,7 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = []
 ```
 
-- [ ] **Step 2: 写入 `.cargo/audit.toml`**
+- [x] **Step 2: 写入 `.cargo/audit.toml`**
 
 ```toml
 # cargo-audit configuration. Keep the vulnerability ignores in sync with
@@ -195,7 +197,7 @@ ignore = [
 ]
 ```
 
-- [ ] **Step 3: 本地验证 cargo-audit**
+- [x] **Step 3: 本地验证 cargo-audit**
 
 Run:
 
@@ -205,7 +207,7 @@ cargo audit --no-fetch --db "$env:TEMP\rustsec-advisory-db"
 
 Expected: exit 0；输出 `2 vulnerabilities` 被忽略、10 条 unmaintained 警告作为 allowed warnings 显示，不因警告失败。
 
-- [ ] **Step 4: 本地验证 cargo-deny（临时配置指向本地数据库）**
+- [x] **Step 4: 本地验证 cargo-deny（临时配置指向本地数据库）**
 
 Run:
 
@@ -220,7 +222,7 @@ cargo deny --config $local check
 
 Expected: exit 0；末尾包含 `advisories ok, bans ok, licenses ok, sources ok`；bans 打印 44 个同名多版本 warning，但仅 warning 不失败。若出现未列入基线的 error，按输出补原因或修正策略，不能直接忽略未知 ID。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```powershell
 git add deny.toml .cargo/audit.toml
@@ -238,7 +240,7 @@ git commit -m "ci(repo): add dependency audit and license policy"
 - Consumes: 无（独立 workflow）。
 - Produces: 可复用 workflow `./.github/workflows/ci.yml`（无 inputs/secrets）；check-run 名称 `CI gate` 供分支保护使用；安装包干跑 artifact 名 `ColaMD-windows-installer-dry-run`。
 
-- [ ] **Step 1: 写入 `.github/workflows/ci.yml`**
+- [x] **Step 1: 写入 `.github/workflows/ci.yml`**
 
 ```yaml
 name: CI
@@ -547,7 +549,7 @@ jobs:
           fi
 ```
 
-- [ ] **Step 2: 本地下载 actionlint 并校验 workflow**
+- [x] **Step 2: 本地下载 actionlint 并校验 workflow**
 
 Run:
 
@@ -561,7 +563,7 @@ Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
 
 Expected: 退出码 0，无输出或只列文件。若 actionlint 报告 `needs`、表达式或 YAML 语法错误，修正后再继续。
 
-- [ ] **Step 3: 提交**
+- [x] **Step 3: 提交**
 
 ```powershell
 git add .github/workflows/ci.yml
@@ -580,7 +582,7 @@ git commit -m "ci: expand quality pipeline and aggregate gate"
 - Consumes: Task 2 的 `deny.toml` 与 `.cargo/audit.toml`；Task 3 的工具版本约定。
 - Produces: 每日 UTC 03:23 的 `Security audit` workflow；每周一的 Cargo / GitHub Actions 升级 PR。
 
-- [ ] **Step 1: 写入 `.github/workflows/audit.yml`**
+- [x] **Step 1: 写入 `.github/workflows/audit.yml`**
 
 ```yaml
 name: Security audit
@@ -622,7 +624,7 @@ jobs:
         run: cargo deny check
 ```
 
-- [ ] **Step 2: 写入 `.github/dependabot.yml`**
+- [x] **Step 2: 写入 `.github/dependabot.yml`**
 
 ```yaml
 version: 2
@@ -655,7 +657,7 @@ updates:
     labels: ["dependencies"]
 ```
 
-- [ ] **Step 3: 用 actionlint 校验**
+- [x] **Step 3: 用 actionlint 校验**
 
 Run:
 
@@ -665,7 +667,7 @@ Run:
 
 Expected: 退出码 0。Dependabot 不是 Actions workflow，不在 actionlint 范围；其 YAML 用 `python -c "import yaml; yaml.safe_load(open('.github/dependabot.yml', encoding='utf-8'))"` 或编辑器解析检查无语法错误。
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```powershell
 git add .github/workflows/audit.yml .github/dependabot.yml
@@ -683,7 +685,7 @@ git commit -m "ci: add scheduled dependency audit and Dependabot"
 - Consumes: Task 3 的可复用 `./.github/workflows/ci.yml`；Task 1 的 workspace 版本与 `publish` 元数据。
 - Produces: tag `vX.Y.Z` 在完整 CI 通过后发布 `ColaMD-X.Y.Z-setup.exe` + `SHA256SUMS.txt`；手动触发只上传 `ColaMD-windows-installer` artifact，不创建 release。
 
-- [ ] **Step 1: 写入 `.github/workflows/release.yml`**
+- [x] **Step 1: 写入 `.github/workflows/release.yml`**
 
 ```yaml
 name: Release
@@ -809,7 +811,7 @@ jobs:
           generate_release_notes: true
 ```
 
-- [ ] **Step 2: 用 actionlint 校验**
+- [x] **Step 2: 用 actionlint 校验**
 
 Run:
 
@@ -819,7 +821,7 @@ Run:
 
 Expected: 退出码 0；actionlint 能解析本地复用 workflow `./.github/workflows/ci.yml`。
 
-- [ ] **Step 3: 本地验证版本解析脚本**
+- [x] **Step 3: 本地验证版本解析脚本**
 
 Run:
 
@@ -830,7 +832,7 @@ $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-J
 
 Expected: `0.2.0`。再人工核对：`$GITHUB_REF` 为 tag 时 `${GITHUB_REF#refs/tags/v}` 得到不带 `v` 的版本；非 tag 时 `INPUT_VERSION` 为空则回退 workspace 版本。
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```powershell
 git add .github/workflows/release.yml
@@ -853,7 +855,7 @@ git commit -m "ci: gate releases on full CI and verify artifacts"
 - Consumes: Task 1–5 的实际实现（命令、版本、artifact 名、忽略 ID 必须逐字一致）。
 - Produces: 文档中的 MSRV=1.98、CI job 列表、覆盖率阈值 75%、`CI gate`、发布前置校验与实现一致。
 
-- [ ] **Step 1: 更新 `README.md`**
+- [x] **Step 1: 更新 `README.md`**
 
 把 Requirements 第 1 条改为：
 
@@ -879,7 +881,7 @@ advisories daily.
 The release also publishes `SHA256SUMS.txt` next to the installer.
 ```
 
-- [ ] **Step 2: 更新 `CONTRIBUTING.md`**
+- [x] **Step 2: 更新 `CONTRIBUTING.md`**
 
 把 Development setup 第 1 条改为：
 
@@ -894,7 +896,7 @@ CI also runs release-mode tests, rustdoc, MSRV 1.98, coverage, dependency
 audit, actionlint and a Windows installer dry run; see README.md for details.
 ```
 
-- [ ] **Step 3: 更新 `AGENTS.md` §4**
+- [x] **Step 3: 更新 `AGENTS.md` §4**
 
 把现有 CI 说明行替换为：
 
@@ -903,7 +905,7 @@ audit, actionlint and a Windows installer dry run; see README.md for details.
 - 依赖审计基线在 `deny.toml` 与 `.cargo/audit.toml`；新增忽略项必须写明原因并同步两处。
 ```
 
-- [ ] **Step 4: 更新 `docs/HANDOFF.md`**
+- [x] **Step 4: 更新 `docs/HANDOFF.md`**
 
 在“近期变更”第一条（2026-12-22 清理废弃内容）之后追加：
 
@@ -935,7 +937,7 @@ audit, actionlint and a Windows installer dry run; see README.md for details.
   `colamd.exe` 并用 Inno Setup 打包，生成 `dist/SHA256SUMS.txt` 与安装包一起发布
 ```
 
-- [ ] **Step 5: 更新 `CHANGELOG.md`**
+- [x] **Step 5: 更新 `CHANGELOG.md`**
 
 在 `## [Unreleased]` 的 `### Added` 列表开头加：
 
@@ -946,7 +948,7 @@ audit, actionlint and a Windows installer dry run; see README.md for details.
   workflow that verifies tags and publishes `SHA256SUMS.txt`.
 ```
 
-- [ ] **Step 6: 修正设计规格中的三处实现差异**
+- [x] **Step 6: 修正设计规格中的三处实现差异**
 
 在 `docs/plans/2026-12-22-cicd-pipeline-design.md` 中：
 
@@ -960,7 +962,7 @@ audit, actionlint and a Windows installer dry run; see README.md for details.
 
 3. §6.1 `[advisories]` 的 `ignore` 说明改为：与 `.cargo/audit.toml` 保持同一基线——2 个 quick-xml 漏洞 ID（`RUSTSEC-2026-0194`、`RUSTSEC-2026-0195`）加 7 个 unmaintained ID，共 9 项；§6.3 改为 quick-xml 可升级时必须同时删除 `.cargo/audit.toml` 与 `deny.toml` 中对应的忽略项。
 
-- [ ] **Step 7: 文档一致性检查**
+- [x] **Step 7: 文档一致性检查**
 
 Run:
 
@@ -972,7 +974,7 @@ git diff --check
 
 Expected: `1.85` 无命中；artifact 名在 ci.yml 为 `ColaMD-windows-installer-dry-run`、release.yml 为 `ColaMD-windows-installer`；`git diff --check` 退出码 0。
 
-- [ ] **Step 8: 提交**
+- [x] **Step 8: 提交**
 
 ```powershell
 git add README.md CONTRIBUTING.md AGENTS.md docs/HANDOFF.md CHANGELOG.md docs/plans/2026-12-22-cicd-pipeline-design.md
@@ -990,7 +992,7 @@ git commit -m "docs: document the strengthened CI/CD pipeline"
 - Consumes: Task 1–6 的提交。
 - Produces: 本地全部门禁与策略检查通过；`ci/stronger-pipeline` 推送；PR 在 GitHub 上全绿；`main` 分支保护要求 `CI gate`；合并到 `develop` 和 `main` 并同步本地。
 
-- [ ] **Step 1: 本地全量验证**
+- [x] **Step 1: 本地全量验证**
 
 Run（在仓库根目录）：
 
@@ -1016,7 +1018,7 @@ cargo llvm-cov --workspace --locked --all-targets --fail-under-lines 75 --summar
 
 Expected: exit 0，行覆盖率约 75.13%（不低于 75）。若 Linux CI 实测低于 75，按设计 §2 的约定以 Ubuntu 实测向下取整校正阈值并记录到 HANDOFF 与本计划，而不是静默删除 coverage 检查。
 
-- [ ] **Step 2: 推送分支并创建到 `develop` 的 PR**
+- [x] **Step 2: 推送分支并创建到 `develop` 的 PR**
 
 ```powershell
 git status --short --branch
@@ -1026,7 +1028,7 @@ gh pr create --base develop --head ci/stronger-pipeline --title "ci: strengthen 
 
 Expected: PR 创建成功；等待 `gh pr checks --watch` 所有 check（含 matrix 子项）通过。若 `coverage` 因 Ubuntu 实测低于 75 失败，读取其 summary，按实测向下取整调整 `--fail-under-lines` 与文档后推送新提交并等待全绿；其他失败按日志修复，不跳过检查。
 
-- [ ] **Step 3: 合并到 `develop` 并验证**
+- [x] **Step 3: 合并到 `develop` 并验证**
 
 ```powershell
 gh pr merge --merge --delete-branch=false
@@ -1038,7 +1040,7 @@ git push origin develop
 
 Expected: 合并后 `develop` 的 push CI 全绿（`gh run list --branch develop --limit 3` 查看）。若 PR 合并采用 merge commit，本地 `develop` 需 `git reset --hard origin/develop` 禁止——应使用 `git merge origin/develop` 快进或 `git pull --ff-only`；当前 `develop` 是 `origin/develop` 的祖先，`--ff-only` 应成功。
 
-- [ ] **Step 4: 验证 `CI gate` check-run 名称并设置 `main` 分支保护**
+- [x] **Step 4: 验证 `CI gate` check-run 名称并设置 `main` 分支保护**
 
 ```powershell
 gh pr list --state open --base main
@@ -1056,7 +1058,7 @@ $body | gh api -X PATCH repos/TheQYQ/ColaMD/branches/main/protection/required_st
 
 Expected: API 返回 `strict: true`、`checks: [{"context":"CI gate",...}]`；`enforce_admins` 与 `required_pull_request_reviews` 等原设置不变。若 API 要求 `contexts` 旧字段，同时传 `"contexts":["CI gate"]`。
 
-- [ ] **Step 5: 合并到 `main` 并同步本地**
+- [x] **Step 5: 合并到 `main` 并同步本地**
 
 ```powershell
 gh pr create --base main --head develop --title "ci: strengthen CI/CD pipeline" --body "Promotes the verified develop pipeline to main. Adds aggregate CI gate, release gating, audit workflow, Dependabot and MSRV 1.98."
@@ -1070,7 +1072,7 @@ git push origin main
 
 Expected: `main` 上 push CI 全绿；本地 `main`、`develop` 与 origin 同步；`git status --short --branch` 干净。若 `main` 合并被保护规则拒绝，确认是 `CI gate` 未通过还是 `strict` 要求更新分支，按提示解决而不是绕过保护。
 
-- [ ] **Step 6: 最终核对**
+- [x] **Step 6: 最终核对**
 
 ```powershell
 git log --oneline --graph --decorate -8

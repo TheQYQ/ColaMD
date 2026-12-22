@@ -36,12 +36,32 @@ cargo run --bin colamd
    cargo build --workspace
    ```
 
-   CI also runs release-mode tests, rustdoc, MSRV 1.98, coverage, dependency
-   audit, actionlint and a Windows installer dry run; see README.md for details.
+   CI (`.github/workflows/ci.yml`) runs fmt on Ubuntu and clippy / test /
+   build on Ubuntu and Windows with `--locked`, and adds release-mode tests
+   plus a release build, rustdoc with `-D warnings`, MSRV 1.98.0, unused
+   dependency detection (`cargo machete`), workflow linting (actionlint), line
+   coverage (`--fail-under-lines 75`), `cargo audit` + `cargo deny check`, and
+   a Windows installer dry run; the aggregated `CI gate` job is the required
+   check. The scheduled `Security audit` workflow repeats the dependency audit
+   daily. See README.md for details.
 
 5. Add a `CHANGELOG.md` entry under `[Unreleased]` when behavior changes.
 6. Use a conventional commit message: `feat(app): ...`, `fix(markdown): ...`,
    `docs: ...`, `chore: ...`.
+
+## Documentation
+
+- `README.md` is a single bilingual file: the full Simplified Chinese version
+  comes first (the default view), followed by a `---` divider and the full
+  English version. Update both versions together whenever features, build
+  steps, gates, workspace contents, project layout, or the documentation index
+  change, and keep the language-switch anchors working.
+- Add a `CHANGELOG.md` entry under `[Unreleased]` when behavior changes.
+- Check documentation against the current code and versions before editing
+  (workspace `0.2.0`, MSRV `1.98`, commands, paths, and counts).
+- `docs/README.md` is the documentation index; `docs/HANDOFF.md` holds project
+  status and technical notes; `docs/plans/` archives design and implementation
+  plans. `AGENTS.md` lists the repository conventions.
 
 ## Branch and merge flow
 
@@ -55,7 +75,9 @@ cargo run --bin colamd
 - `cargo fmt` is the only formatter; `clippy -D warnings` is the only linter.
 - UI strings go through `crates/app/src/i18n.rs` (English and Chinese pairs).
 - Colors, font sizes, spacing, and radii come from `colamd_theme::Tokens`.
-- No new dependencies without a reason and a license check (MIT/Apache only).
+- No new dependencies without a reason and a license check; third-party
+  licenses must be allowed by `deny.toml` (MIT, Apache-2.0, BSD, MPL-2.0,
+  BSL-1.0 and similar; no GPL).
 - Tests live next to the code (`#[cfg(test)]`) or in `tests/` for integration
   tests.
 

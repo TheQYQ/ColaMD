@@ -28,3 +28,11 @@ ColaMD is a local desktop editor. Relevant classes of issues include unsafe
 parsing of untrusted Markdown or files, path traversal in file operations,
 memory-safety problems, and dependency vulnerabilities. Issues that require an
 attacker to already control the user's machine or account are out of scope.
+
+## Dependency audits
+
+CI runs `cargo audit` and `cargo deny check` on every pull request
+(`.github/workflows/ci.yml`), and the scheduled `Security audit` workflow
+repeats the audit daily. Accepted advisories are pinned with reasons in
+`deny.toml` and `.cargo/audit.toml`; report anything missing from that
+baseline through the private channel above.

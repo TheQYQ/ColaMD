@@ -3,7 +3,7 @@
 > **日期**：2026-12-22
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.2.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（451 项测试）。
+> workspace 版本 0.2.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（452 项测试）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
@@ -41,21 +41,25 @@
   表格单元格支持行内 `$…$`、单行 `$$…$$` 与环境；多行展示 `$$…$$`（含 `\\`、环境或 CRLF）按一个居中公式排版；
   悬挂缩进在窄窗口按剩余宽度重新折行（`layout::hang_fitted`，最多 4 次，保留 elided 与无溢出快路径）；IME 组合输入
   守卫（`main.rs` 的 `raw_input_hook`）；Enter 续写覆盖缩进分隔行、列表项内表格与引用，并按 pulldown-cmark 的 HTML
-  块规则区分内联与块级 HTML。四道门禁全绿，测试 456 项（app 305、config 12、document 44、fs 33、markdown 42、
+  块规则区分内联与块级 HTML。四道门禁全绿，当时测试 456 项（app 305、config 12、document 44、fs 33、markdown 42、
   conformance 3、theme 17）。
 - **2026-12-22：清理废弃内容。** 删除未使用的 `crates/theme/src/css_parser.rs`（旧 CSS 解析器）、iced 时代遗留的
   `Theme` 手写构造器与 `Strings` 辅助方法、`Block::is_leaf`、`Images::new` 及 `table_model` 的旧 re-export；
   删除未引用的 `assets/icons/icon.icns`、旧 Electron 徽标 `assets/icons/logo-96px.png` 与未被 build.rs 收录的
   `assets/themes/codemirror/one-dark.css`；删除已完成的 `docs/superpowers/` 计划/规格、仓库内的 `.tmp_review` /
   `.zcode` / `.screenshots` 临时目录与 19 个已合并本地分支；修正 HANDOFF、AGENTS、README、字体说明等过期文档。
-  四道门禁全绿，测试 451 项（app 304、config 12、document 44、fs 33、markdown 42、conformance 3、theme 13）。
+  四道门禁全绿，当时测试 451 项（app 304、config 12、document 44、fs 33、markdown 42、conformance 3、theme 13）。
 - **2026-12-22：CI/CD 强化。** 主 CI 扩为 fmt / clippy / test / test-release / build / docs /
   MSRV 1.98 / unused-deps / workflow-lint / coverage / security / installer dry run / 聚合 `gate`
   共 13 个检查，所有解析依赖的 Cargo 命令加 `--locked`；新增每日 `audit.yml`、Dependabot、`deny.toml` 与
   `.cargo/audit.toml`。发布 tag 必须等于 workspace 版本且位于 `origin/main` 历史，先复用完整 CI，
   再产出附带 `SHA256SUMS.txt` 的安装包；`main` 的必需检查为 `CI gate`。覆盖率基线：行 75.13%
   （22532 行，覆盖 16929 行），CI 阈值 75%。MSRV 声明改为 1.98：CI 实测 1.91 在 `azul-css 0.0.24` 的
-  `Option::map_or_default` 上失败（该 API 1.98 才稳定，而 crate 未声明 `rust-version`）。四道门禁全绿，测试 451 项。
+  `Option::map_or_default` 上失败（该 API 1.98 才稳定，而 crate 未声明 `rust-version`）。四道门禁全绿，当时测试 451 项。
+- **2026-12-22：项目文档同步。** 按当前工作树复核交接文档、交接提示词与文档索引：测试基线统一为 452 项
+  （app 305、config 12、document 44、fs 33、markdown 42、conformance 3、theme 13）；架构树移除已删除的 CSS 解析器，
+  补上 `docs/plans/` 与 `assets/fonts/README.md`；安装包说明逐项对照 `packaging/windows/ColaMD.iss` 校正；
+  交接提示词改用仓库根相对路径并补充分支/提交规范与 README 双语（中文默认）规则；`docs/README.md` 补全全部文档索引。
 
 ---
 
@@ -90,7 +94,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（451 个）
+**测试**：`cargo test --workspace` 全绿（452 个）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 75`）、security
@@ -98,6 +102,10 @@ cargo build --workspace        # 编译
 `.github/workflows/audit.yml` 每日跑依赖审计；`.github/dependabot.yml` 每周提 Cargo / Actions 升级 PR。
 发布由 `.github/workflows/release.yml` 在完整 CI 通过后执行，tag 版本必须等于 workspace 版本且位于
 `origin/main` 历史，产物附带 `SHA256SUMS.txt`。
+
+**发布注意（截至 2026-12-22）**：标签 `v0.2.0` 已存在，且该标签中的 `LICENSE` 仍为 MIT；当前 workspace
+版本仍为 `0.2.0`，`[Unreleased]` 含尚未发布的变更。下次发布前须先提升 workspace 版本并整理 CHANGELOG，
+否则 `release.yml` 的 tag 与 workspace 版本一致性检查（或已存在的 tag）会阻止发布。
 
 ---
 
@@ -107,7 +115,7 @@ cargo build --workspace        # 编译
 ColaMD/
 ├── Cargo.toml           # workspace（6 crate）
 ├── assets/
-│   ├── fonts/           # 内嵌字体（OFL）
+│   ├── fonts/           # 内嵌字体（OFL；清单与许可见 README.md）
 │   ├── icons/           # 应用与 Markdown 文档图标（app.svg / icon.ico / icon.png / document.*）
 │   └── themes/          # 65 个 *.theme.css（32 编辑器主题 + 31 Prism 语法主题 + 2 导出样式；build.rs 解析）
 ├── crates/
@@ -115,9 +123,9 @@ ColaMD/
 │   ├── document/        # 块树模型（Block 枚举 + ListItem）
 │   ├── markdown/        # pulldown-cmark 解析 + 序列化 + HTML 导出
 │   ├── fs/              # 编码探测 + 原子写 + 文件监听
-│   ├── theme/           # 设计 token Tokens + 主题模型 + CSS 解析器 + build.rs 自动生成
+│   ├── theme/           # 设计 token Tokens + 主题模型 + build.rs 从主题 CSS 自动生成 65 个预设
 │   └── config/          # 设置持久化
-├── docs/                # README.md（索引）+ HANDOFF.md（本文件）+ HANDOFF_PROMPT.md + samples/
+├── docs/                # README.md（索引）+ HANDOFF.md（本文件）+ HANDOFF_PROMPT.md + plans/（CI/CD 设计/实施计划）+ samples/
 └── .github/             # CI、issue 表单、PR 模板
 ```
 
@@ -174,7 +182,9 @@ ColaMD/
 
 ## 五、已知限制
 
-- **GFM HTML 导出**：664/672 = 98.81%（断言下限 664）。剩余 8 例为强调嵌套的解析器差异与扩展章节语料口径；
+- **GFM HTML 导出**：664/672 = 98.81%（断言下限 664）。剩余 8 例为规范语料中非扩展章节与 GFM 扩展语义的
+  口径差异（3 个 Autolinks 示例 #616/#619/#620、5 个 HTML blocks 示例 #140/#141/#142/#145/#147；
+  启用扩展时同一管线可匹配 672/672），不是导出缺陷；
   块树往返 672/672 = 100%，两项断言下限均不可降低。
 - **数学公式**：内嵌 TeX 子集，完整 LaTeX 宏包/环境不在范围内；嵌套环境、非法定界符与未知环境保留源码显示。
   表格单元格里的展示公式仅支持单行，跨行、图片/多行 TeX 或解析失败保留源码。
@@ -190,7 +200,7 @@ ColaMD/
 ## 六、关键约束
 
 - **不打包 Chromium / Electron**（用户明确要求）：GUI 必须是纯 Rust（egui 0.29 + eframe，`crates/app/src/bin/colamd/`）
-- **不引入 GPL 依赖**（用户拒绝 GPL）：第三方依赖只用 MIT/Apache 等宽松许可；项目自身许可为 MITNC-1.0（MIT + NO CLAUDE 排除条款）
+- **不引入 GPL 依赖**（用户拒绝 GPL）：第三方依赖只用 `deny.toml` 允许的宽松许可（MIT、Apache-2.0、BSD、MPL-2.0、BSL-1.0 等）；项目自身许可为 MITNC-1.0（MIT + NO CLAUDE 排除条款）
 - **GFM 一致性只升不降**：块树往返锁 672/672（100%）；GFM HTML 导出断言下限 664/672（98.81%）
 - **四道门禁必须全绿**：fmt / clippy -D warnings / test / build
 
@@ -216,8 +226,10 @@ ColaMD/
 
 按优先级：
 
-1. **继续提高 GFM HTML 一致性**：当前 664/672，剩余 8 例是强调嵌套的解析器差异与扩展章节语料口径；
-   `cargo test -p colamd-markdown --test conformance -- --nocapture` 会打印失败项，断言下限不可降低。
+1. **继续提高 GFM HTML 一致性**：当前 664/672，剩余 8 例是规范语料中非扩展章节与 GFM 扩展语义的口径差异
+   （3 个 Autolinks 示例 #616/#619/#620、5 个 HTML blocks 示例 #140/#141/#142/#145/#147；启用扩展时同一管线
+   可匹配 672/672），不是导出缺陷。`cargo test -p colamd-markdown --test conformance -- --nocapture` 会打印
+   差异项；如要继续提升应先核对语料口径，断言下限不可降低。
 2. **数学子集**：完整 LaTeX 宏包/环境不在内嵌 TeX 子集范围内；表格单元格的展示公式目前仅支持单行，
    更大的公式尺寸或跨行排版可复用 `editor/math.rs` 的布局结果继续扩展。修改时保持「解析不了就保留
    源码可见」的约定，并保留递归/宏/行距预算测试。
@@ -227,8 +239,14 @@ ColaMD/
 **Windows 安装包**（`packaging/windows/ColaMD.iss` 是 Inno Setup 脚本）
 
 - 应用名 `ColaMD`，图标 `assets/icons/icon.ico`，版本由 `/DAppVersion=x.y.z` 传入
-- 安装到 `%LOCALAPPDATA%\Programs\ColaMD`（无需管理员权限）
-- 图标复制到 `assets/icons`；可选注册 `.md` 文件关联（`HKCU\Software\Classes`，Resources 中 `RegisterFileAssoc` + Components 中 `fileassoc`）
+- 输出 `dist/ColaMD-<version>-setup.exe`；`DefaultDirName={autopf}\ColaMD`，脚本未设 `PrivilegesRequired=lowest`，
+  按 Inno Setup 默认需管理员权限，实际通常安装到 `Program Files\ColaMD`（不是 `%LOCALAPPDATA%\Programs\ColaMD`）
+- `[Tasks]` 提供 `desktopicon`（桌面快捷方式）与 `markdownassociation`（`.md` / `.markdown` 文件关联），两项默认都不勾选
+- `[Files]` 只向 `{app}` 复制 `target/release/colamd.exe`（重命名为 `ColaMD.exe`）、`assets/icons/document.ico` 与
+  `LICENSE`（不是整个 `assets/icons` 目录）
+- 勾选文件关联时写注册表：`HKCU\Software\Classes\ColaMD.Markdown`（默认值、`DefaultIcon`、`shell\open\command`），
+  在 `.md` / `.markdown` 的 `OpenWithProgids` 下登记 `ColaMD.Markdown`，并把这两个扩展名的默认值设为
+  `ColaMD.Markdown`；Windows 的每用户 `UserChoice` 优先于这些键，用户仍可在“设置 > 应用”中切换默认程序
 - `.github/workflows/release.yml`：推 `v*` 标签发布，或手动触发只上传 artifact；版本号必须是纯 `x.y.z`，
   tag 必须等于 workspace 版本且提交位于 `origin/main` 历史；先复用完整 CI，再编译 release 的
   `colamd.exe` 并用 Inno Setup 打包，生成 `dist/SHA256SUMS.txt` 与安装包一起发布

@@ -10,13 +10,12 @@ use std::sync::Arc;
 
 use colamd_theme::Tokens;
 use eframe::egui::TextBuffer;
-use eframe::egui::style::ScrollStyle;
 use eframe::egui::text::{CCursor, LayoutJob};
 use eframe::egui::text_selection::CCursorRange;
 use eframe::egui::widgets::text_edit::TextEditState;
 use eframe::egui::{
-    self, Align, Color32, FontFamily, FontId, Frame, Galley, Layout, Margin, Pos2, Rect,
-    ScrollArea, Stroke, TextEdit, Ui, UiBuilder, Vec2,
+    self, Align, Color32, FontFamily, FontId, Frame, Galley, Layout, Margin, Pos2, Rect, Stroke,
+    TextEdit, Ui, UiBuilder, Vec2,
 };
 
 use super::images::Images;
@@ -79,7 +78,8 @@ pub fn show(
     let available = ui.available_size();
     let column = available.x.min(layout.content_max_width);
     let left = ui.min_rect().left() + (available.x - column) / 2.0;
-    let mut column = ui.new_child(
+    let padding = page_padding(available, tokens);
+    ui.scope_builder(
         UiBuilder::new()
             .id_salt("page")
             .max_rect(Rect::from_min_size(
@@ -87,33 +87,12 @@ pub fn show(
                 egui::vec2(column, available.y),
             ))
             .layout(Layout::top_down(Align::Min)),
-    );
-    let padding = page_padding(available, tokens);
-    // The floating bar is painted over the scroll area, not reserved beside
-    // it, so take its gutter out of the frame's right margin and the text's
-    // width below rather than letting it sit on the last characters. Keeping
-    // the gutter inside the padding also keeps the text block centered.
-    let gutter = scroll_gutter(&ui.spacing().scroll);
-    let frame = Frame::none().inner_margin(Margin {
-        left: padding.left,
-        right: (padding.right - gutter).max(0.0),
-        top: padding.top,
-        bottom: padding.bottom,
-    });
-    frame.show(&mut column, |ui| {
-        ScrollArea::vertical()
-            // Each tab keeps its own scroll position.
-            .id_salt(("editor scroll", tab.id))
-            .auto_shrink([false; 2])
-            .show(ui, |ui| {
-                // `text_view` and `TextEdit` both take their width from
-                // `ui.available_width()`, so constrain this one and they
-                // cannot disagree about where a line wraps.
-                let width = ui.available_width() - gutter;
-                ui.set_max_width(width.max(1.0));
+        |ui| {
+            Frame::none().inner_margin(padding).show(ui, |ui| {
                 text_view(ui, tab, tokens, font_size, page, images);
             });
-    });
+        },
+    );
 }
 
 /// The spacing around the text for a page whose sheet is `available` big.
@@ -142,22 +121,6 @@ pub fn page_padding(available: Vec2, tokens: &Tokens) -> Margin {
         right: side,
         top: egui::lerp(control.space_xl..=layout.content_pad_top, air),
         bottom: egui::lerp((control.space_xl * 2.0)..=layout.content_pad_bottom, air),
-    }
-}
-
-/// Horizontal room the vertical scroll bar needs on top of what `ScrollArea`
-/// already takes out of its content width.
-///
-/// A solid bar is part of the scroll area's allocated width, but a floating
-/// bar only accounts for `floating_allocated_width` (zero in the shell style)
-/// and is otherwise painted over the content's right edge. Reserving the
-/// difference here keeps text, tables and images clear of it without changing
-/// the shell's floating bar look.
-fn scroll_gutter(scroll: &ScrollStyle) -> f32 {
-    if scroll.floating {
-        (scroll.bar_width + scroll.bar_inner_margin - scroll.floating_allocated_width).max(0.0)
-    } else {
-        0.0
     }
 }
 
@@ -1579,13 +1542,11 @@ mod tests {
     use super::table_grid;
     use super::{
         Images, Jump, Page, char_index, edit_id, fitted, history_available, history_step, line_at,
-        link_to_open, link_under_pointer, page_padding, resolve, scroll_gutter, segment_link,
-        segments,
+        link_to_open, link_under_pointer, page_padding, resolve, segment_link, segments,
     };
     use crate::commands::table_model;
     use colamd_theme::Tokens;
     use eframe::egui::Vec2;
-    use eframe::egui::style::ScrollStyle;
     use std::path::{Path, PathBuf};
 
     fn formulas_in(text: &str, reveal: &std::ops::Range<usize>) -> super::Formulas {
@@ -1742,25 +1703,6 @@ mod tests {
             short.bottom >= tokens.control.space_xl * 2.0
                 && short.bottom < layout.content_pad_bottom
         );
-    }
-
-    #[test]
-    fn scroll_bar_gutter_is_reserved_only_for_a_floating_bar() {
-        let floating = ScrollStyle {
-            floating: true,
-            bar_width: 8.0,
-            bar_inner_margin: 4.0,
-            floating_allocated_width: 0.0,
-            ..ScrollStyle::floating()
-        };
-        assert_eq!(scroll_gutter(&floating), 12.0);
-        // What egui already withholds is not reserved twice.
-        let partly = ScrollStyle {
-            floating_allocated_width: 5.0,
-            ..floating
-        };
-        assert_eq!(scroll_gutter(&partly), 7.0);
-        assert_eq!(scroll_gutter(&ScrollStyle::solid()), 0.0);
     }
 
     #[test]
@@ -2340,7 +2282,13 @@ mod tests {
             };
             let output = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    super::show(ui, tab, &tokens, 16.0, &page, images);
+                    let scroll_id = ("editor scroll", tab.id);
+                    egui::ScrollArea::vertical()
+                        .id_salt(scroll_id)
+                        .auto_shrink([false; 2])
+                        .show(ui, |ui| {
+                            super::show(ui, tab, &tokens, 16.0, &page, images);
+                        });
                 });
             });
             fn heading_pos(shape: &egui::Shape, heading: &str) -> Option<egui::Pos2> {
