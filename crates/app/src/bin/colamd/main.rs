@@ -5934,12 +5934,27 @@ fn outline_row(ui: &mut Ui, heading: &Heading, tokens: &Tokens, active: bool) ->
     }
 }
 
+/// Closing a clean window needs no prompt or save work, so the UI pass that
+/// eframe runs for a close request can be skipped.
+fn can_skip_ui_on_close(close_requested: bool, tabs: &[Tab]) -> bool {
+    close_requested && !tabs.iter().any(Tab::is_dirty)
+}
+
 impl eframe::App for Shell {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.filter_ime_input(&mut raw_input.events, raw_input.focused);
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // eframe renders a full UI frame to service a close request. Large
+        // table pages can take seconds per frame, so skip building UI when
+        // there is nothing to save or ask; `on_exit` still persists state.
+        if can_skip_ui_on_close(
+            ctx.input(|input| input.viewport().close_requested()),
+            &self.tabs,
+        ) {
+            return;
+        }
         if !self.chrome_applied {
             // The window is only shown after the first frame, so this retries.
             self.chrome_applied = chrome::apply();
@@ -6127,6 +6142,45 @@ mod tests {
         assert_eq!(clamp_font_size(4.0), 8.0);
         assert_eq!(clamp_font_size(16.0), 16.0);
         assert_eq!(clamp_font_size(40.0), 32.0);
+    }
+
+    #[test]
+    fn only_a_clean_close_request_skips_the_ui_pass() {
+        let clean = [Tab::new(1)];
+        let (mut dirty, _) = shell_with_tab(2, "changed");
+        dirty.tabs[0].edited();
+
+        assert!(can_skip_ui_on_close(true, &clean));
+        assert!(!can_skip_ui_on_close(false, &clean));
+        assert!(!can_skip_ui_on_close(true, &dirty.tabs));
+    }
+
+    #[test]
+    fn dirty_close_request_still_prompts_and_cancels_the_close() {
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(egui::ViewportEvent::Close);
+        let (mut shell, _) = shell_with_tab(1, "changed");
+        shell.tabs[0].edited();
+
+        let output = ctx.run(input, |ctx| shell.close_request(ctx));
+
+        assert!(matches!(shell.prompt, Some(Pending::Quit)));
+        let commands = &output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .unwrap()
+            .commands;
+        assert!(
+            commands
+                .iter()
+                .any(|command| matches!(command, egui::ViewportCommand::CancelClose))
+        );
     }
 
     #[test]
