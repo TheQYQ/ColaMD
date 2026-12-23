@@ -64,6 +64,9 @@
   共同缩放整个界面（50%–200%），不再改动编辑器字号。`preferences.json` 新增 `zoom_factor`，窗口逻辑尺寸随缩放同步记录，
   重启时保持窗口物理大小并恢复缩放比例。四道门禁全绿，测试 453 项（app 306、config 12、document 44、fs 33、
   markdown 42、conformance 3、theme 13）。
+- **2026-12-23：README 改为中英文双文件。** 根目录拆分为 `README.md`（简体中文）与 `README.en.md`（English），
+  两文件顶部通过可点击链接互相切换；移除“简体中文（默认）”文案与中文 README 内附带的英文全文，并同步更新
+  AGENTS、CONTRIBUTING、交接提示词、文档索引与 PR 模板中的 README 规则。
 
 ---
 
