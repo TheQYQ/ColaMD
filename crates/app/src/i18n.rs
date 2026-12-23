@@ -120,6 +120,10 @@ pub struct Strings {
     pub item_image: &'static str,
     /// File-dialog filter name for image files.
     pub image_filter: &'static str,
+    /// Shown instead of inserting an image into an unsaved document.
+    pub image_requires_save: &'static str,
+    /// Shown when the clipboard image cannot be read as RGBA pixels.
+    pub image_read_failed: &'static str,
 
     // ── View menu ─────────────────────────────────────────────────────
     pub item_toggle_sidebar: &'static str,
@@ -274,6 +278,34 @@ impl Strings {
     pub fn characters_no_spaces(&self, n: usize) -> String {
         format!("{n} {}", self.no_space_count_suffix)
     }
+
+    /// Status bar after a self-contained HTML export.
+    pub fn html_exported(&self, embedded: usize) -> String {
+        match (self.lang, embedded) {
+            (Lang::En, 0) => "HTML exported".to_string(),
+            (Lang::En, 1) => "HTML: 1 image embedded".to_string(),
+            (Lang::En, n) => format!("HTML: {n} images embedded"),
+            (Lang::Zh, 0) => "HTML 已导出".to_string(),
+            (Lang::Zh, n) => format!("HTML：已内嵌 {n} 张图片"),
+        }
+    }
+
+    /// Explains which local image references could not be embedded after an
+    /// HTML export succeeded with warnings.
+    pub fn html_missing_images(&self, missing: &[String]) -> String {
+        match self.lang {
+            Lang::En => format!(
+                "{} local image(s) could not be embedded: {}",
+                missing.len(),
+                missing.join(", ")
+            ),
+            Lang::Zh => format!(
+                "有 {} 张本地图片无法内嵌：{}",
+                missing.len(),
+                missing.join("、")
+            ),
+        }
+    }
 }
 
 /// English strings.
@@ -357,6 +389,8 @@ pub static EN: Strings = Strings {
     item_link: "Link",
     item_image: "Image...",
     image_filter: "Images",
+    image_requires_save: "Save the document before inserting images.",
+    image_read_failed: "The clipboard image could not be read.",
 
     item_toggle_sidebar: "Toggle Sidebar",
     show_sidebar: "Show sidebar",
@@ -370,7 +404,7 @@ pub static EN: Strings = Strings {
     palette_empty: "No matching commands",
     palette_select: "Select",
     palette_run: "Run",
-    drop_hint: "Drop to open",
+    drop_hint: "Drop to open files or insert images",
     item_zoom_in: "Zoom In",
     item_zoom_out: "Zoom Out",
     item_zoom_reset: "Reset Zoom",
@@ -521,6 +555,8 @@ pub static ZH: Strings = Strings {
     item_link: "链接",
     item_image: "图片…",
     image_filter: "图片",
+    image_requires_save: "请先保存文档，再插入图片。",
+    image_read_failed: "无法读取剪贴板中的图片。",
 
     item_toggle_sidebar: "切换侧边栏",
     show_sidebar: "显示侧边栏",
@@ -534,7 +570,7 @@ pub static ZH: Strings = Strings {
     palette_empty: "没有匹配的命令",
     palette_select: "选择",
     palette_run: "执行",
-    drop_hint: "松开以打开",
+    drop_hint: "松开以打开文件或插入图片",
     item_zoom_in: "放大",
     item_zoom_out: "缩小",
     item_zoom_reset: "重置缩放",
@@ -658,5 +694,28 @@ mod tests {
         assert_eq!(en.lines(12), "12 lines");
         assert_eq!(zh.lines(1), "1 行");
         assert_eq!(zh.lines(12), "12 行");
+    }
+
+    #[test]
+    fn html_export_status_reports_embedded_and_missing_images() {
+        let en = strings(Lang::En);
+        assert_eq!(en.html_exported(0), "HTML exported");
+        assert_eq!(en.html_exported(1), "HTML: 1 image embedded");
+        assert_eq!(en.html_exported(3), "HTML: 3 images embedded");
+        let missing = vec!["a.png".to_string(), "b.png".to_string()];
+        assert_eq!(
+            en.html_missing_images(&missing),
+            "2 local image(s) could not be embedded: a.png, b.png"
+        );
+
+        let zh = strings(Lang::Zh);
+        assert_eq!(zh.html_exported(0), "HTML 已导出");
+        assert_eq!(zh.html_exported(2), "HTML：已内嵌 2 张图片");
+        assert_eq!(
+            zh.html_missing_images(&missing),
+            "有 2 张本地图片无法内嵌：a.png、b.png"
+        );
+        assert_ne!(en.image_requires_save, zh.image_requires_save);
+        assert_ne!(en.image_read_failed, zh.image_read_failed);
     }
 }

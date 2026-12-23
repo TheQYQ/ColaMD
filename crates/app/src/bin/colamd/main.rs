@@ -767,10 +767,25 @@ impl Shell {
         editor::feed_undo(ctx, id, &tab.text);
     }
 
-    /// Asks for an image file and inserts a Markdown image reference for it at
-    /// the caret, replacing any selection.
+    /// Whether an image may be inserted into the active editor right now.
+    fn can_insert_image(&self) -> bool {
+        self.active.is_some()
+            && !self.readonly
+            && !self.source
+            && !self.palette.open
+            && !self.modal_open()
+    }
+
+    /// Reports an image import failure for `path`.
+    fn image_error(&mut self, path: PathBuf, error: impl Into<String>) {
+        self.error = Some((path, error.into()));
+    }
+
+    /// A picker-chosen image is copied beside the document and inserted as a
+    /// relative Markdown reference. An unsaved document has no place to put
+    /// the copy, so it is refused instead of writing an absolute path.
     fn insert_image(&mut self, ctx: &egui::Context) {
-        if self.readonly || self.source || self.palette.open || self.modal_open() {
+        if !self.can_insert_image() {
             return;
         }
         let Some((id, document)) = self
@@ -779,8 +794,13 @@ impl Shell {
         else {
             return;
         };
+        if document.is_none() {
+            let message = strings(self.lang).image_requires_save;
+            self.image_error(PathBuf::from("image"), message);
+            return;
+        }
         let Some(image) = rfd::FileDialog::new()
-            .add_filter(strings(self.lang).image_filter, IMAGE_EXTENSIONS)
+            .add_filter(strings(self.lang).image_filter, colamd_fs::IMAGE_EXTENSIONS)
             .pick_file()
         else {
             return;
@@ -789,17 +809,134 @@ impl Shell {
             return;
         }
         let image = tabs::plain(&image);
-        // Only edit the tab the dialog was opened for.
+        self.insert_image_from(ctx, id, document, &image);
+    }
+
+    /// Copies `source` into the active document's asset folder and inserts its
+    /// Markdown reference. The tab is checked again after the file dialog or
+    /// clipboard read, so a tab switch in between cannot write into the wrong
+    /// document.
+    fn insert_image_from(
+        &mut self,
+        ctx: &egui::Context,
+        id: egui::Id,
+        document: Option<PathBuf>,
+        source: &Path,
+    ) {
+        if self.active_tab().map(|tab| editor::edit_id(tab.id)) != Some(id) {
+            return;
+        }
+        let Some(document) = document else {
+            let message = strings(self.lang).image_requires_save;
+            self.image_error(source.to_path_buf(), message);
+            return;
+        };
+        let saved = match colamd_fs::import_image(&document, source) {
+            Ok(saved) => saved,
+            Err(error) => {
+                self.image_error(source.to_path_buf(), error.to_string());
+                return;
+            }
+        };
+        self.insert_local_image(ctx, id, &document, &saved);
+    }
+
+    /// Inserts a reference to an image already copied into the document's
+    /// asset folder, leaving the copy orphaned if the tab changed meanwhile.
+    fn insert_local_image(
+        &mut self,
+        ctx: &egui::Context,
+        id: egui::Id,
+        document: &Path,
+        saved: &Path,
+    ) {
         let Some(tab) = self.active_tab() else {
             return;
         };
         if editor::edit_id(tab.id) != id {
             return;
         }
+        let markdown = image_markdown(Some(document), saved);
         let selection = editor::selection(ctx, id);
-        let markdown = image_markdown(document.as_deref(), &image);
         let outcome = insert_at(&tab.text, selection, &markdown);
         self.apply_outcome(ctx, id, Some(outcome));
+    }
+
+    /// Ctrl+V with an image-only clipboard saves a PNG beside the document and
+    /// inserts it. Text on the clipboard always wins so ordinary paste keeps
+    /// working; Ctrl+Shift+V is left to the editor's plain-text paste.
+    /// `egui-winit` 0.29 consumes Ctrl+V keydown in order to emit
+    /// `Event::Paste(text)`, but drops it entirely when the clipboard has no
+    /// text. Image-only clipboard paste therefore only leaves the V keyup.
+    fn is_image_paste_release(event: &Event) -> bool {
+        matches!(
+            event,
+            Event::Key {
+                key: Key::V,
+                pressed: false,
+                modifiers,
+                ..
+            } if modifiers.command && !modifiers.shift && !modifiers.alt
+        )
+    }
+
+    fn paste_image(&mut self, ctx: &egui::Context) {
+        if !self.can_insert_image() || self.ime_composing {
+            return;
+        }
+        let Some((id, document)) = self
+            .active_tab()
+            .map(|tab| (editor::edit_id(tab.id), tab.path.clone()))
+        else {
+            return;
+        };
+        let focused = editor::has_text_focus(ctx, id);
+        if !focused {
+            return;
+        }
+        if !ctx.input(|input| input.events.iter().any(Self::is_image_paste_release)) {
+            return;
+        }
+        let Ok(mut clipboard) = arboard::Clipboard::new() else {
+            return;
+        };
+        let text = clipboard.get_text();
+        if text.ok().is_some_and(|text| !text.is_empty()) {
+            return;
+        }
+        let image = clipboard.get_image();
+        let Ok(image) = image else {
+            return;
+        };
+        let Some(document) = document else {
+            let message = strings(self.lang).image_requires_save;
+            self.image_error(PathBuf::from("image"), message);
+            return;
+        };
+        let Ok(rgba) = image::RgbaImage::from_raw(
+            u32::try_from(image.width).unwrap_or(0),
+            u32::try_from(image.height).unwrap_or(0),
+            image.bytes.into_owned(),
+        )
+        .ok_or(()) else {
+            self.image_error(document, strings(self.lang).image_read_failed);
+            return;
+        };
+        let mut png = std::io::Cursor::new(Vec::new());
+        if let Err(error) =
+            image::DynamicImage::ImageRgba8(rgba).write_to(&mut png, image::ImageFormat::Png)
+        {
+            self.image_error(document, error.to_string());
+            return;
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or(0);
+        match colamd_fs::save_image(&document, &format!("pasted-{stamp}.png"), png.get_ref()) {
+            Ok(saved) => self.insert_local_image(ctx, id, &document, &saved),
+            Err(error) => self.image_error(document, error.to_string()),
+        }
     }
 
     /// Copies the active editor's selection to the clipboard; with `cut`,
@@ -1120,15 +1257,26 @@ impl Shell {
             return;
         };
         let title = tab.name(self.untitled()).to_owned();
-        let html = colamd_markdown::export::to_html_document(&tab.text, &title);
+        let markdown = tab.text.clone();
+        let document = tab.path.clone();
         let dialog = rfd::FileDialog::new()
             .add_filter("HTML", &["html"])
             .set_file_name(format!("{title}.html"));
         let Some(path) = dialog.save_file() else {
             return;
         };
+        let base = document.as_deref().and_then(Path::parent);
+        let (html, images) =
+            colamd_markdown::export::to_html_document_with_local_images(&markdown, &title, base);
         if let Err(error) = colamd_fs::atomic_write(&path, html.as_bytes()) {
-            self.error = Some((path, error.to_string()));
+            self.image_error(path, error.to_string());
+            return;
+        }
+        let strings = strings(self.lang);
+        self.export_status = Some(strings.html_exported(images.embedded));
+        if !images.missing.is_empty() {
+            let message = strings.html_missing_images(&images.missing);
+            self.image_error(path, message);
         }
     }
 
@@ -1782,6 +1930,20 @@ impl Shell {
             };
             if path.is_dir() {
                 self.list_folder(path);
+            } else if colamd_fs::is_image_file(&path) {
+                let Some((id, document)) = self
+                    .active_tab()
+                    .map(|tab| (editor::edit_id(tab.id), tab.path.clone()))
+                else {
+                    let message = strings(self.lang).image_requires_save;
+                    self.image_error(PathBuf::from("image"), message);
+                    continue;
+                };
+                if !self.can_insert_image() {
+                    continue;
+                }
+                let path = tabs::plain(&path);
+                self.insert_image_from(ctx, id, document, &path);
             } else {
                 self.open_file(path);
             }
@@ -5135,9 +5297,6 @@ fn byte_range(text: &str, chars: Range<usize>) -> Range<usize> {
     byte_at(chars.start)..byte_at(chars.end)
 }
 
-/// Image types the insert dialog offers.
-const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
-
 /// The Markdown image reference `![alt](target)` for `image`: `target` is
 /// relative to the folder holding `document` when the two share a root, and
 /// absolute otherwise (an unsaved document has no folder to be relative to).
@@ -5989,6 +6148,7 @@ impl eframe::App for Shell {
         self.check_external_change(ctx);
         self.autosave();
         self.shortcuts(ctx);
+        self.paste_image(ctx);
         if self.focus && ctx.input(|input| input.focused) {
             if let Some(tab) = self.active_tab() {
                 let id = editor::edit_id(tab.id);
@@ -6192,6 +6352,34 @@ mod tests {
     }
 
     #[test]
+    fn image_paste_recognizes_only_command_v_keyup() {
+        let ctrl = egui::Modifiers {
+            command: true,
+            ..egui::Modifiers::CTRL
+        };
+        let key = |pressed, modifiers| egui::Event::Key {
+            key: Key::V,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        assert!(Shell::is_image_paste_release(&key(false, ctrl)));
+        assert!(!Shell::is_image_paste_release(&key(true, ctrl)));
+        assert!(!Shell::is_image_paste_release(&key(
+            false,
+            egui::Modifiers::NONE
+        )));
+        assert!(!Shell::is_image_paste_release(&key(
+            false,
+            egui::Modifiers {
+                shift: true,
+                ..ctrl
+            }
+        )));
+    }
+
+    #[test]
     fn ctrl_wheel_reports_directional_zoom_deltas() {
         fn zoom_delta(modifiers: egui::Modifiers, scroll_y: f32) -> f32 {
             let input = egui::RawInput {
@@ -6281,6 +6469,50 @@ mod tests {
             ),
             "![a](../pictures/a.png)"
         );
+    }
+
+    #[test]
+    fn local_image_insert_replaces_selection_with_a_relative_reference() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "colamd-image-insert-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(dir.join("notes.assets")).unwrap();
+        let document = dir.join("notes.md");
+        let image = dir.join("notes.assets").join("pic.png");
+        std::fs::write(&document, "before after").unwrap();
+        std::fs::write(&image, [1, 2, 3]).unwrap();
+
+        let ctx = egui::Context::default();
+        let (mut shell, id) = shell_with_tab(70, "before after");
+        shell.tabs[0].path = Some(document.clone());
+        let _ = ctx.run(raw_input(Vec::new()), |ctx| {
+            editor::select_chars(ctx, id, 7..12, false);
+            shell.insert_local_image(ctx, id, &document, &image);
+        });
+
+        assert_eq!(shell.tabs[0].text, "before ![pic](notes.assets/pic.png)");
+        assert!(shell.tabs[0].is_dirty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unsaved_document_refuses_image_insert_with_a_localized_error() {
+        let ctx = egui::Context::default();
+        let (mut shell, id) = shell_with_tab(71, "hello");
+        let source = PathBuf::from("/pictures/pic.png");
+        let _ = ctx.run(raw_input(Vec::new()), |ctx| {
+            shell.insert_image_from(ctx, id, None, &source);
+        });
+
+        assert_eq!(shell.tabs[0].text, "hello");
+        let (path, message) = shell.error.as_ref().expect("an error should be shown");
+        assert_eq!(path, &source);
+        assert_eq!(message, strings(Lang::En).image_requires_save);
     }
 
     #[test]

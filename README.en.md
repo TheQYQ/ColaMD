@@ -12,17 +12,20 @@ no GPL dependencies.
 
 - **WYSIWYG Markdown editing**: hidden inline markers, syntax-colored code
   blocks, grid-based table editing, clickable task-list checkboxes, inline
-  image previews, and typeset math for inline and display formulas with a TeX
-  subset (including matrices, `cases`, `aligned`, and similar environments).
+  image previews (local images from the menu, Ctrl+V, or drag-and-drop are
+  stored in a sibling `<document>.assets/` folder), and typeset math for inline
+  and display formulas with a TeX subset (including matrices, `cases`, `aligned`,
+  and similar environments).
 - **Focused writing**: source, focus, typewriter, and read-only modes; undo and
   redo, find and replace, and Enter continuation with hanging indents for
   lists, tasks, and blockquotes.
 - **Workspaces and navigation**: multiple tabs and windows, a file tree, a
   document outline, command palette (72 commands), folder search, version
   history, recent files, and drag-and-drop opening.
-- **Export and printing**: GFM HTML export; A4 PDF export with embedded Inter,
-  Noto Sans SC, JetBrains Mono, and Noto Emoji (selectable, searchable text);
-  on Windows, it can also print through the system PDF handler.
+- **Export and printing**: GFM HTML export with local images inlined as data
+  URIs; A4 PDF export with embedded Inter, Noto Sans SC, JetBrains Mono, and
+  Noto Emoji (selectable, searchable text); on Windows, it can also print
+  through the system PDF handler.
 - **Dependable local editing**: BOM / chardetng / UTF-8 encoding detection with
   encoding-preserving writes, LF/CRLF switching, atomic saves, file watching
   with external-change detection, unsaved-changes prompts, optional autosave,
