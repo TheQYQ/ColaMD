@@ -140,10 +140,4 @@ Dependencies flow one way: `app` → everything; `markdown` → `document`;
 
 ## License
 
-ColaMD's own code and original project assets are licensed under MITNC-1.0
-(`LicenseRef-MITNC-1.0`) — see [LICENSE](LICENSE). This is not an OSI
-open-source license because it excludes the parties defined in Section 2.
-MIT terms already granted for earlier releases remain in effect. The
-[LICENSE](LICENSE) text is authoritative. Third-party dependencies remain under
-their original licenses, and the bundled fonts are licensed under the SIL Open
-Font License 1.1; see [assets/fonts/](assets/fonts/).
+This repository itself is licensed under MITNC-1.0. See [LICENSE](LICENSE).
