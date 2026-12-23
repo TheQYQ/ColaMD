@@ -1783,6 +1783,31 @@ mod tests {
     }
 
     #[test]
+    fn default_undoer_keeps_the_newest_hundred_full_text_points() {
+        use eframe::egui::util::undoer::Undoer;
+
+        let mut undoer: Undoer<(CCursorRange, String)> = Undoer::default();
+        let at =
+            |index: usize, text: &str| (CCursorRange::one(CCursor::new(index)), text.to_owned());
+        for i in 0..150 {
+            undoer.add_undo(&at(i, &format!("text {i}")));
+        }
+
+        let mut current = at(149, "text 149");
+        let mut steps = 0;
+        let mut oldest = current.clone();
+        while let Some(previous) = undoer.undo(&current).cloned() {
+            current = previous;
+            oldest = current.clone();
+            steps += 1;
+        }
+        // egui's default keeps 100 states, so the newest one has 99 steps back.
+        assert_eq!(steps, 99);
+        assert_eq!(oldest.1, "text 50");
+        assert_eq!(undoer.redo(&current).cloned().expect("redo").1, "text 51");
+    }
+
+    #[test]
     fn page_history_restores_text_and_cursor() {
         let ctx = egui::Context::default();
         let id = edit_id(1);

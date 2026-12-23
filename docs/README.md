@@ -7,6 +7,9 @@
 | [plans/2026-12-22-cicd-pipeline-design.md](plans/2026-12-22-cicd-pipeline-design.md) | CI/CD pipeline design (2026-12-22; completed and merged in PR #227) |
 | [plans/2026-12-22-cicd-pipeline.md](plans/2026-12-22-cicd-pipeline.md) | CI/CD pipeline implementation plan (2026-12-22; completed and merged in PR #227) |
 | [samples/sample_conflict.md](samples/sample_conflict.md) | Sample document for exercising external-change/conflict handling |
+| [benchmarks/README.md](benchmarks/README.md) | Performance baseline index and measurement conventions |
+| [benchmarks/2026-12-23-baseline.md](benchmarks/2026-12-23-baseline.md) | First Windows startup/memory baseline (0.3.1 / `2075f58`, debug) |
+| [../scripts/bench/README.md](../scripts/bench/README.md) | Corpus generator, startup measurement scripts, and safety boundaries |
 
 ## Project entry points
 

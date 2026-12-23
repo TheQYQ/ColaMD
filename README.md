@@ -99,8 +99,9 @@ HTML 导出的断言下限为 664；两项都只升不降。
 .
 ├── assets/        # 内嵌字体（OFL 许可证与校验和）、图标、65 个主题样式
 ├── crates/        # Cargo workspace 的六个成员
-├── docs/          # 交接文档、文档索引、设计/实施计划与示例
+├── docs/          # 交接文档、文档索引、设计/实施计划、性能基线与示例
 ├── packaging/     # Windows 安装包的 Inno Setup 脚本
+├── scripts/       # 性能基线语料生成与测量脚本
 ├── .github/       # CI、发布与审计工作流，Dependabot、issue/PR 模板
 ├── AGENTS.md      # 面向贡献者与编码代理的工作规范
 ├── CONTRIBUTING.md / SECURITY.md / CODE_OF_CONDUCT.md
@@ -115,6 +116,7 @@ HTML 导出的断言下限为 664；两项都只升不降。
 - [docs/HANDOFF.md](docs/HANDOFF.md) — 项目状态、近期变更、已知限制与技术备忘
 - [docs/HANDOFF_PROMPT.md](docs/HANDOFF_PROMPT.md) — 交接给新代理的提示词
 - [CI/CD 强化设计](docs/plans/2026-12-22-cicd-pipeline-design.md) / [实施计划](docs/plans/2026-12-22-cicd-pipeline.md) — 已完成的流水线设计与实施记录
+- [性能基线（2026-12-23，debug）](docs/benchmarks/2026-12-23-baseline.md) — 启动耗时与工作集；测量口径见 [scripts/bench/README.md](scripts/bench/README.md)
 - [AGENTS.md](AGENTS.md) — 仓库约定，人类与 AI 代理均适用
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 开发环境与 Pull Request 流程
 - [SECURITY.md](SECURITY.md) / [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — 安全报告与行为准则
