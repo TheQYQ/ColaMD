@@ -911,21 +911,25 @@ fn segmented_view(
             || scroll.revision != revision
             || scroll.epoch != grid.epoch
             || pass.saturating_sub(scroll.pass) > 1;
+        // A held key or button may be what triggered this jump (Enter in the
+        // find bar, a click in the outline). Only new input takes over; key
+        // repeats belong to the key that is already down.
         let manual = ui.input(|input| {
-            input.pointer.any_down()
-                || input.modifiers.any()
-                || !input.keys_down.is_empty()
-                || input.events.iter().any(|event| {
-                    matches!(
-                        event,
-                        egui::Event::Text(_)
-                            | egui::Event::Key { pressed: true, .. }
-                            | egui::Event::PointerButton { pressed: true, .. }
-                            | egui::Event::MouseWheel { .. }
-                            | egui::Event::Ime(_)
-                            | egui::Event::Touch { .. }
-                    )
-                })
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Text(_)
+                        | egui::Event::Key {
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                        | egui::Event::PointerButton { pressed: true, .. }
+                        | egui::Event::MouseWheel { .. }
+                        | egui::Event::Ime(_)
+                        | egui::Event::Touch { .. }
+                )
+            })
         });
         if stale || manual {
             cache.scroll = None;
@@ -3365,6 +3369,180 @@ mod tests {
         assert!(
             virtual_marker(&frame, "TOP_MARKER").is_none(),
             "focus elsewhere must stop the stale active segment from being mounted"
+        );
+    }
+
+    #[test]
+    fn held_jump_key_does_not_cancel_virtual_scroll_correction() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let text = virtualization_text();
+        let target_line = text
+            .lines()
+            .position(|line| line == "FAR_TARGET_HEADING")
+            .unwrap();
+        let mut tab = crate::tabs::Tab::new(101);
+        tab.text = text;
+        let initial = Page {
+            virtualize: true,
+            ..Page::default()
+        };
+        let jump = Page {
+            jump: Some(Jump::Line(target_line)),
+            virtualize: true,
+            ..Page::default()
+        };
+        // The find bar takes Enter before the jump is dispatched to the page.
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &initial,
+            0.0,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &jump, 0.02, vec![]);
+        assert!(virtual_scroll(&ctx, edit_id(tab.id)).is_some());
+        // The find bar's Enter is still held on the frames after the jump.
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, 0.04, vec![]);
+        assert!(
+            virtual_scroll(&ctx, edit_id(tab.id)).is_some(),
+            "a held jump key must not cancel the correction"
+        );
+    }
+
+    #[test]
+    fn new_key_press_cancels_virtual_scroll_correction() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let text = virtualization_text();
+        let target_line = text
+            .lines()
+            .position(|line| line == "FAR_TARGET_HEADING")
+            .unwrap();
+        let mut tab = crate::tabs::Tab::new(102);
+        tab.text = text;
+        let initial = Page {
+            virtualize: true,
+            ..Page::default()
+        };
+        let jump = Page {
+            jump: Some(Jump::Line(target_line)),
+            virtualize: true,
+            ..Page::default()
+        };
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &initial,
+            0.0,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &jump, 0.02, vec![]);
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &initial,
+            0.04,
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowDown,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            virtual_scroll(&ctx, edit_id(tab.id)).is_none(),
+            "a fresh navigation key takes over from the jump"
+        );
+    }
+
+    #[test]
+    fn key_repeat_does_not_cancel_virtual_scroll_correction() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let text = virtualization_text();
+        let target_line = text
+            .lines()
+            .position(|line| line == "FAR_TARGET_HEADING")
+            .unwrap();
+        let mut tab = crate::tabs::Tab::new(103);
+        tab.text = text;
+        let initial = Page {
+            virtualize: true,
+            ..Page::default()
+        };
+        let jump = Page {
+            jump: Some(Jump::Line(target_line)),
+            virtualize: true,
+            ..Page::default()
+        };
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &initial,
+            0.0,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &jump, 0.02, vec![]);
+        // A read-only page keeps the held Enter from editing while we check
+        // that its auto-repeat is not treated as a fresh manual takeover.
+        let readonly = Page {
+            virtualize: true,
+            readonly: true,
+            ..Page::default()
+        };
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &readonly,
+            0.04,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(ctx.input(|input| input.keys_down.contains(&egui::Key::Enter)));
+        assert!(
+            virtual_scroll(&ctx, edit_id(tab.id)).is_some(),
+            "a repeat from the held jump key is not a new manual takeover"
         );
     }
 
