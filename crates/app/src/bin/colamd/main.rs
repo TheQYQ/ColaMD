@@ -2931,6 +2931,7 @@ impl Shell {
                 focus: self.focus_mode,
                 typewriter: self.typewriter,
                 readonly: self.readonly,
+                virtualize: true,
             };
             let images = &mut self.images;
             // The whole sheet, margins and all, moves through one viewport so

@@ -133,7 +133,7 @@ Dependencies flow one way: `app` → everything; `markdown` → `document`;
 - [docs/HANDOFF.md](docs/HANDOFF.md) — project status, recent changes, known limitations, technical notes
 - [docs/HANDOFF_PROMPT.md](docs/HANDOFF_PROMPT.md) — handoff prompt for a new agent
 - [CI/CD strengthening design](docs/plans/2026-12-22-cicd-pipeline-design.md) / [implementation plan](docs/plans/2026-12-22-cicd-pipeline.md) — completed pipeline design and implementation record
-- [Performance baseline (2026-12-23, debug)](docs/benchmarks/2026-12-23-baseline.md) — startup time and working set; see [scripts/bench/README.md](scripts/bench/README.md) for measurement scope
+- Performance baselines: [initial debug baseline](docs/benchmarks/2026-12-23-baseline.md) · [release root cause and clean close](docs/benchmarks/2026-12-23-release-profile.md) · [segmented viewport virtualization](docs/benchmarks/2026-12-24-viewport-virtualization.md) — startup time, working set, and close; see [scripts/bench/README.md](scripts/bench/README.md) for measurement scope
 - [AGENTS.md](AGENTS.md) — repository conventions for humans and AI agents
 - [CONTRIBUTING.md](CONTRIBUTING.md) — development setup and pull-request process
 - [SECURITY.md](SECURITY.md) / [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — security reporting and code of conduct
