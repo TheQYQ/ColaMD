@@ -8,6 +8,12 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Changed
+
+- The README is split into `README.md` (Simplified Chinese) and
+  `README.en.md` (English), with clickable language links at the top of each
+  file instead of an appended English section and default-language label.
+
 ## [0.3.1] - 2026-12-23
 
 ### Fixed
