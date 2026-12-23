@@ -1,0 +1,13 @@
+binary,document,rep,startupMs,readyWS_MiB,settledWS_MiB,peakWS_MiB,peakCommit_MiB,closeMs,closeOk,exited,exitCode
+before,table-heavy-5mb,1,1301,70.2,1044.7,1044.7,1136.1,30013,True,False,
+before,table-heavy-5mb,2,257,55.2,986,986,1082.4,30000,True,False,
+before,table-heavy-5mb,3,232,55.2,983.5,983.5,1081.1,30003,True,False,
+before,mixed-5mb,1,736,55.1,1062.8,1176,1232.1,629,True,True,0
+before,mixed-5mb,2,228,55.2,1063.4,1176.5,1233.4,624,True,True,0
+before,mixed-5mb,3,212,55.2,1064.7,1176.3,1233.3,647,True,True,0
+after,table-heavy-5mb,1,1211,57.3,108.3,179.9,220.4,122,True,True,0
+after,table-heavy-5mb,2,1464,55.2,108.2,180,220.8,113,True,True,0
+after,table-heavy-5mb,3,256,55.2,108.5,179.8,221.5,112,True,True,0
+after,mixed-5mb,1,215,55.2,106.9,113.7,114.8,112,True,True,0
+after,mixed-5mb,2,286,55.2,106.9,113.3,114,111,True,True,0
+after,mixed-5mb,3,253,55.2,106.8,113.5,115.6,112,True,True,0

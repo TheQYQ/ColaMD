@@ -1,0 +1,27 @@
+# 5MB 文档，视口虚拟化前后同会话 A/B（2026-12-24）
+# 列：binary, document, rep, startupMs, readyWS_MiB, settledWS_MiB,
+#     peakWS_MiB, peakCommit_MiB, closeMs, closeOk, exited, exitCode
+# 原始行见同目录 2026-12-24-viewport-ab.csv（before 3 次 + after 3 次 × 2 文档）
+#
+# 环境：Windows 11，实际缩放 100%，与 2026-12-23 release 报告同一台机器
+# before：干净关闭快路径 release，56,647,680 B
+#   SHA-256 4358d4189922a90fe5543f970cc3774ddfdc17b92335aea7c43079c61891af42
+# after：追加视口虚拟化与评审修复的 release，56,662,528 B
+#   SHA-256 fac1f6a3175a53203b9de951c8fe616ee716b56ab25c2f16f439cbcd669ccfa6
+#
+# 两种文档：table-heavy-5mb.md（5,242,880 B，SHA-256
+#   e2bad1866fa1d54c26c77e3c0b182dae5c48a42286c8af962a6a50b0c9bc234f；
+#   6681 节，每节一张表），mixed-5mb.md（同 seed 语料 bench-5mb.md，5,242,880 B，
+#   SHA-256 026f9a2c9cd53d0438bb55b127eb4775514692f1e5f1224111498bd20b8d7c5f）
+# 脚本：启动前清空独立 COLAMD_CONFIG_DIR；新进程打开文档；WaitForInputIdle 后
+#   等待主窗口句柄出现；静置 20 s 读 WorkingSet64 / PeakWorkingSet64 /
+#   PeakPagedMemorySize64；CloseMainWindow() 后等待退出最多 30 s；超时只强制
+#   结束本次自行启动的进程并记为未退出。每组合 3 次，每次间隔 0.5 s。
+# 该脚本的 startupMs 是“输入空闲/窗口句柄可见”近似值，不是首帧或可交互计时；
+# 前后噪声大，不用于宣称启动改善。启动结论采用官方 Measure-ColamdStartup.ps1。
+#
+# before table-heavy：3/3 在 30 s 内未退出（30,000–30,013 ms 后被测试脚本强制结束），
+#   settled WS 中位数 986.0 MiB；after table-heavy：3/3 正常退出，close 中位数 113 ms，
+#   settled WS 中位数 108.3 MiB。
+# before mixed：3/3 正常退出，close 中位数 629 ms，settled WS 1063.4 MiB；
+#   after mixed：close 中位数 112 ms，settled WS 106.9 MiB。
