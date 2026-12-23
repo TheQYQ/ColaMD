@@ -430,8 +430,10 @@ impl Colors {
             accent_fill: Rgba8::hex(0xC94037), // on_accent 4.9
             accent_fill_hover: Rgba8::hex(0xD1453C), // on_accent 4.5
             accent_fill_active: Rgba8::hex(0xB93029), // on_accent 6.0
-            accent_soft: Rgba8::hex(0x3A211F), // accent_text 7.0
-            accent_soft_hover: Rgba8::hex(0x4A2825),
+            // Overlay panels sit at 0x26282A, so the wash needs more than the
+            // page-based accent mix to read as a selected or hovered row.
+            accent_soft: Rgba8::hex(0x542B27), // accent_text 5.6
+            accent_soft_hover: Rgba8::hex(0x643430), // accent_text 4.8
             on_accent: Rgba8::hex(0xFFFFFF),
 
             success: Rgba8::hex(0x1C8648),
@@ -788,6 +790,23 @@ mod token_tests {
                 }
             }
             assert_contrast(c.accent_text, c.accent_soft, tokens.name, TEXT);
+            assert_contrast(c.accent_text, c.accent_soft_hover, tokens.name, TEXT);
+        }
+    }
+
+    #[test]
+    fn accent_washes_read_on_overlays() {
+        for tokens in [Tokens::light(), Tokens::dark()] {
+            let c = tokens.colors;
+            for fill in [c.accent_soft, c.accent_soft_hover] {
+                let ratio = fill.contrast(c.overlay);
+                assert!(
+                    ratio >= 1.15,
+                    "{}: {ratio:.2}:1 over overlay is too faint ({fill:?} on {:?})",
+                    tokens.name,
+                    c.overlay
+                );
+            }
         }
     }
 

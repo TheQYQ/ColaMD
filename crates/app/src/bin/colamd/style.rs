@@ -44,7 +44,8 @@ pub fn primary_button(
 }
 
 /// A button that only answers with its label: the way out of a dialog, and
-/// the other half of a pair that has one primary action.
+/// the other half of a pair that has one primary action. It stays quiet at
+/// rest, takes a tinted well on hover and deepens on press.
 pub fn ghost_button(
     ui: &mut Ui,
     tokens: &Tokens,
@@ -54,13 +55,14 @@ pub fn ghost_button(
     let c = &tokens.colors;
     let plain = ui.visuals().clone();
     let widgets = &mut ui.visuals_mut().widgets;
-    for state in [
-        &mut widgets.inactive,
-        &mut widgets.hovered,
-        &mut widgets.active,
+    for (state, fill) in [
+        (&mut widgets.inactive, None),
+        (&mut widgets.hovered, Some(inset(tokens))),
+        (&mut widgets.active, Some(color(c.border_strong))),
     ] {
-        state.weak_bg_fill = Color32::TRANSPARENT;
-        state.bg_fill = Color32::TRANSPARENT;
+        let fill = fill.unwrap_or(Color32::TRANSPARENT);
+        state.weak_bg_fill = fill;
+        state.bg_fill = fill;
         state.bg_stroke = Stroke::NONE;
         state.fg_stroke = Stroke::new(1.0_f32, color(c.text));
     }
@@ -70,7 +72,8 @@ pub fn ghost_button(
 }
 
 /// A button beside the primary one: a filled well with an outline, so it
-/// reads as an action without competing for the eye.
+/// reads as an action without competing for the eye. Hover sharpens the
+/// outline and press deepens the well.
 pub fn secondary_button(
     ui: &mut Ui,
     tokens: &Tokens,
@@ -80,14 +83,22 @@ pub fn secondary_button(
     let c = &tokens.colors;
     let plain = ui.visuals().clone();
     let widgets = &mut ui.visuals_mut().widgets;
-    for state in [
-        &mut widgets.inactive,
-        &mut widgets.hovered,
-        &mut widgets.active,
+    for (state, fill, stroke) in [
+        (
+            &mut widgets.inactive,
+            color(c.surface_alt),
+            color(c.border_strong),
+        ),
+        (&mut widgets.hovered, inset(tokens), color(c.text_tertiary)),
+        (
+            &mut widgets.active,
+            color(c.border_strong),
+            color(c.border_strong),
+        ),
     ] {
-        state.weak_bg_fill = color(c.surface_alt);
-        state.bg_fill = color(c.surface_alt);
-        state.bg_stroke = Stroke::new(1.0_f32, color(c.border_strong));
+        state.weak_bg_fill = fill;
+        state.bg_fill = fill;
+        state.bg_stroke = Stroke::new(1.0_f32, stroke);
         state.fg_stroke = Stroke::new(1.0_f32, color(c.text));
     }
     let response = ui.add(egui::Button::new(text).min_size(min_size));
