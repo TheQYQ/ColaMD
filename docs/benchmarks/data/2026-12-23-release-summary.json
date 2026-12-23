@@ -1,0 +1,280 @@
+{
+  "source_csv": "C:\\Users\\lyg\\AppData\\Local\\Temp\\colamd-perf-release-20261223\\results\\startup-samples.csv",
+  "run_ids": [
+    "20261223-225509-3a7b3e"
+  ],
+  "measured_rows": 42,
+  "valid_rows": 42,
+  "failures": [],
+  "close_modes": {
+    "WM_CLOSE": 42
+  },
+  "forced_close_count": 0,
+  "windows_sampled": [
+    "ColaMD",
+    "bench-100kb.md - ColaMD",
+    "bench-1mb.md - ColaMD",
+    "bench-2.5mb.md - ColaMD",
+    "bench-5mb.md - ColaMD"
+  ],
+  "scenarios": [
+    {
+      "scenario": "empty",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 306.759,
+        "min": 249.723,
+        "max": 370.325
+      },
+      "ready_ws_mib": {
+        "median": 67.465,
+        "min": 67.422,
+        "max": 67.578
+      },
+      "settled_ws_mib": {
+        "median": 69.883,
+        "min": 69.836,
+        "max": 70.07
+      },
+      "peak_ws_mib": {
+        "median": 70.492,
+        "min": 70.445,
+        "max": 70.613
+      },
+      "ready_commit_mib": {
+        "median": 66.934,
+        "min": 65.773,
+        "max": 67.629
+      },
+      "settled_commit_mib": {
+        "median": 66.961,
+        "min": 65.5,
+        "max": 67.438
+      },
+      "close_ms": {
+        "median": 94.0,
+        "min": 87.0,
+        "max": 101.0
+      },
+      "titles_settled": [
+        "ColaMD"
+      ]
+    },
+    {
+      "scenario": "file-100kb",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 315.33,
+        "min": 301.48,
+        "max": 362.301
+      },
+      "ready_ws_mib": {
+        "median": 92.234,
+        "min": 91.945,
+        "max": 92.352
+      },
+      "settled_ws_mib": {
+        "median": 106.422,
+        "min": 104.906,
+        "max": 106.758
+      },
+      "peak_ws_mib": {
+        "median": 109.105,
+        "min": 105.18,
+        "max": 109.305
+      },
+      "ready_commit_mib": {
+        "median": 92.242,
+        "min": 91.176,
+        "max": 92.676
+      },
+      "settled_commit_mib": {
+        "median": 103.57,
+        "min": 101.098,
+        "max": 105.664
+      },
+      "close_ms": {
+        "median": 119.0,
+        "min": 115.0,
+        "max": 135.0
+      },
+      "titles_settled": [
+        "bench-100kb.md - ColaMD"
+      ]
+    },
+    {
+      "scenario": "file-1mb",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 727.723,
+        "min": 699.044,
+        "max": 793.238
+      },
+      "ready_ws_mib": {
+        "median": 231.82,
+        "min": 231.711,
+        "max": 232.566
+      },
+      "settled_ws_mib": {
+        "median": 286.508,
+        "min": 284.43,
+        "max": 292.629
+      },
+      "peak_ws_mib": {
+        "median": 286.508,
+        "min": 284.676,
+        "max": 296.879
+      },
+      "ready_commit_mib": {
+        "median": 237.488,
+        "min": 236.492,
+        "max": 238.734
+      },
+      "settled_commit_mib": {
+        "median": 288.738,
+        "min": 285.789,
+        "max": 295.637
+      },
+      "close_ms": {
+        "median": 471.0,
+        "min": 444.0,
+        "max": 511.0
+      },
+      "titles_settled": [
+        "bench-1mb.md - ColaMD"
+      ]
+    },
+    {
+      "scenario": "file-2.5mb",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 1565.222,
+        "min": 1503.858,
+        "max": 1581.37
+      },
+      "ready_ws_mib": {
+        "median": 455.355,
+        "min": 454.895,
+        "max": 456.746
+      },
+      "settled_ws_mib": {
+        "median": 462.797,
+        "min": 461.484,
+        "max": 463.141
+      },
+      "peak_ws_mib": {
+        "median": 469.074,
+        "min": 467.77,
+        "max": 469.336
+      },
+      "ready_commit_mib": {
+        "median": 476.516,
+        "min": 475.746,
+        "max": 478.664
+      },
+      "settled_commit_mib": {
+        "median": 481.535,
+        "min": 480.277,
+        "max": 483.23
+      },
+      "close_ms": {
+        "median": 2969.0,
+        "min": 2946.0,
+        "max": 2985.0
+      },
+      "titles_settled": [
+        "bench-2.5mb.md - ColaMD"
+      ]
+    },
+    {
+      "scenario": "file-5mb",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 3570.203,
+        "min": 3528.537,
+        "max": 3666.982
+      },
+      "ready_ws_mib": {
+        "median": 829.117,
+        "min": 828.102,
+        "max": 830.047
+      },
+      "settled_ws_mib": {
+        "median": 836.258,
+        "min": 835.508,
+        "max": 837.426
+      },
+      "peak_ws_mib": {
+        "median": 838.281,
+        "min": 837.266,
+        "max": 839.211
+      },
+      "ready_commit_mib": {
+        "median": 875.004,
+        "min": 874.328,
+        "max": 876.023
+      },
+      "settled_commit_mib": {
+        "median": 880.137,
+        "min": 879.242,
+        "max": 881.395
+      },
+      "close_ms": {
+        "median": 10470.0,
+        "min": 10381.0,
+        "max": 10606.0
+      },
+      "titles_settled": [
+        "bench-5mb.md - ColaMD"
+      ]
+    },
+    {
+      "scenario": "dir-1000",
+      "n_total": 7,
+      "n_valid": 7,
+      "startup_ms": {
+        "median": 266.451,
+        "min": 253.063,
+        "max": 316.073
+      },
+      "ready_ws_mib": {
+        "median": 68.625,
+        "min": 68.543,
+        "max": 68.695
+      },
+      "settled_ws_mib": {
+        "median": 76.273,
+        "min": 76.152,
+        "max": 76.445
+      },
+      "peak_ws_mib": {
+        "median": 76.723,
+        "min": 76.352,
+        "max": 77.0
+      },
+      "ready_commit_mib": {
+        "median": 67.598,
+        "min": 66.863,
+        "max": 68.555
+      },
+      "settled_commit_mib": {
+        "median": 72.859,
+        "min": 72.348,
+        "max": 73.684
+      },
+      "close_ms": {
+        "median": 98.0,
+        "min": 89.0,
+        "max": 109.0
+      },
+      "titles_settled": [
+        "ColaMD"
+      ]
+    }
+  ]
+}

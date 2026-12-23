@@ -1,0 +1,18 @@
+# 5MB bench-5mb.md; column: binary, wait after WaitForInputIdle, repetition, WS at close, closeMs
+# Script: C:\Users\lyg\AppData\Local\Temp\colamd-perf-release-20261223\ab-close.ps1 (not committed)
+# release-baseline = bin\colamd.exe SHA-256 168a61c9c63f4e44d9458d1f145e06ef9afc670b5d9b5929b6b382d5353c3c08
+# close-fastpath   = bin\close-fix-colamd.exe SHA-256 4358d4189922a90fe5543f970cc3774ddfdc17b92335aea7c43079c61891af42
+# All wait=1s attempts were sent before the main window had finished startup layout; none exited within 30 s.
+release-baseline wait=1s rep=1 ws=197MiB closeOk=True exited=False closeMs=30018
+release-baseline wait=1s rep=2 ws=242.1MiB closeOk=True exited=False closeMs=30010
+release-baseline wait=1s rep=3 ws=184.5MiB closeOk=True exited=False closeMs=30015
+close-fastpath wait=1s rep=1 ws=77MiB closeOk=True exited=False closeMs=30011
+close-fastpath wait=1s rep=2 ws=187.9MiB closeOk=True exited=False closeMs=30008
+close-fastpath wait=1s rep=3 ws=182.2MiB closeOk=True exited=False closeMs=30013
+# All wait=20s attempts exited normally.
+release-baseline wait=20s rep=1 ws=1061.2MiB closeOk=True exited=True closeMs=2845
+release-baseline wait=20s rep=2 ws=1064.7MiB closeOk=True exited=True closeMs=2853
+release-baseline wait=20s rep=3 ws=1062.1MiB closeOk=True exited=True closeMs=2842
+close-fastpath wait=20s rep=1 ws=1064.2MiB closeOk=True exited=True closeMs=728
+close-fastpath wait=20s rep=2 ws=1062MiB closeOk=True exited=True closeMs=709
+close-fastpath wait=20s rep=3 ws=1064.2MiB closeOk=True exited=True closeMs=738

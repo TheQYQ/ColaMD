@@ -9,6 +9,7 @@
 | [samples/sample_conflict.md](samples/sample_conflict.md) | Sample document for exercising external-change/conflict handling |
 | [benchmarks/README.md](benchmarks/README.md) | Performance baseline index and measurement conventions |
 | [benchmarks/2026-12-23-baseline.md](benchmarks/2026-12-23-baseline.md) | First Windows startup/memory baseline (0.3.1 / `2075f58`, debug) |
+| [benchmarks/2026-12-23-release-profile.md](benchmarks/2026-12-23-release-profile.md) | Release startup profile, 5 MB memory/close root cause, and clean-close fast path |
 | [../scripts/bench/README.md](../scripts/bench/README.md) | Corpus generator, startup measurement scripts, and safety boundaries |
 
 ## Project entry points

@@ -5,6 +5,7 @@
 | 日期 | 报告 | 被测版本 / profile | 原始证据 |
 |---|---|---|---|
 | 2026-12-23 | [ColaMD Windows 启动与内存初版基线](2026-12-23-baseline.md) | 0.3.1 / `2075f58` / debug | [startup CSV](data/2026-12-23-startup-samples.csv) · [summary JSON](data/2026-12-23-summary.json) |
+| 2026-12-23 | [release 启动、5MB 根因与干净关闭快路径](2026-12-23-release-profile.md) | 0.3.1 / `8ed8e1d` / release | [startup CSV](data/2026-12-23-release-startup-samples.csv)、[closefast CSV](data/2026-12-23-closefast-startup-samples.csv) · [summary JSON](data/2026-12-23-release-summary.json) · [关闭 A/B](data/2026-12-23-close-ab.txt) |
 
 ## 约定
 
