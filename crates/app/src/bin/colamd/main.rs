@@ -541,6 +541,8 @@ struct Shell {
     versions_open: bool,
     /// Unsaved buffers found in the recovery folder at startup.
     recovered: Vec<tabs::Recovered>,
+    /// The recovery snapshot exists but could not be read; keep it untouched.
+    recovery_unreadable: bool,
     /// When the unsaved buffers were last written to the recovery folder.
     backup_at: std::time::Instant,
     /// When autosave last looked at the tabs.
@@ -560,12 +562,25 @@ struct Shell {
 impl Shell {
     fn new(prefs: colamd_config::Preferences) -> Self {
         let mut shell = Self::blank(prefs);
-        shell.recovered = tabs::recover(&recovery_root());
+        let recovery_error = match tabs::recover(&recovery_root()) {
+            Ok(entries) => {
+                shell.recovered = entries;
+                None
+            }
+            Err(error) => Some(error),
+        };
         // A path on the command line wins over the last session's documents.
         if std::env::args_os().len() > 1 {
             shell.open_arguments();
         } else {
             shell.open_session();
+        }
+        if let Some(error) = recovery_error {
+            shell.recovery_unreadable = true;
+            shell.error = Some((
+                recovery_root(),
+                format!("{}\n{error}", strings(shell.lang).recovery_unreadable),
+            ));
         }
         shell
     }
@@ -626,6 +641,7 @@ impl Shell {
             versions: Vec::new(),
             versions_open: false,
             recovered: Vec::new(),
+            recovery_unreadable: false,
             backup_at: std::time::Instant::now(),
             autosave_at: std::time::Instant::now(),
             window_size,
@@ -5942,7 +5958,10 @@ impl eframe::App for Shell {
         if self.backup_at.elapsed() > std::time::Duration::from_secs(5) {
             self.backup_at = std::time::Instant::now();
             let dir = recovery_root();
-            if self.recovered.is_empty() && (self.tabs.iter().any(Tab::is_dirty) || dir.exists()) {
+            if self.recovered.is_empty()
+                && !self.recovery_unreadable
+                && (self.tabs.iter().any(Tab::is_dirty) || dir.exists())
+            {
                 let _ = tabs::backup(&dir, &self.tabs);
             }
         }
@@ -6093,7 +6112,7 @@ impl eframe::App for Shell {
             self.persist();
         }
         // Answered or nothing to recover: the folder is stale now.
-        if self.recovered.is_empty() {
+        if self.recovered.is_empty() && !self.recovery_unreadable {
             let _ = std::fs::remove_dir_all(recovery_root());
         }
     }
