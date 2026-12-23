@@ -51,11 +51,11 @@ cargo run --bin colamd
 
 ## Documentation
 
-- `README.md` is a single bilingual file: the full Simplified Chinese version
-  comes first (the default view), followed by a `---` divider and the full
-  English version. Update both versions together whenever features, build
-  steps, gates, workspace contents, project layout, or the documentation index
-  change, and keep the language-switch anchors working.
+- `README.md` (Simplified Chinese) and `README.en.md` (English) are the two
+  language versions of the project README, each linking to the other at the
+  top. Update both versions together whenever features, build steps, gates,
+  workspace contents, project layout, or the documentation index change, and
+  keep the language-switch links working.
 - Add a `CHANGELOG.md` entry under `[Unreleased]` when behavior changes.
 - Check documentation against the current code and versions before editing
   (workspace `0.3.1`, MSRV `1.98`, commands, paths, and counts).

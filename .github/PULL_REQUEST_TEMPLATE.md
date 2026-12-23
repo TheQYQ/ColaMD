@@ -16,5 +16,5 @@
 - [ ] `cargo test --workspace`
 - [ ] `cargo build --workspace`
 - [ ] `CHANGELOG.md` updated (if behavior changed)
-- [ ] If `README.md` changed: the Simplified Chinese (default) and English sections are both updated and in sync
+- [ ] If either README changed: both `README.md` and `README.en.md` are updated and in sync
 - [ ] No new dependency, or its reason and a `deny.toml`-allowed license are documented

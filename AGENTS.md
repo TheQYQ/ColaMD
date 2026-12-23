@@ -10,7 +10,7 @@ ColaMD 是一个 Typora 式所见即所得 Markdown 桌面编辑器，界面支�
 
 - 仓库根目录就是**当前产品**：单 Cargo workspace（`Cargo.toml` + `crates/*`），纯 Rust 重写，GUI 用 egui 0.29 + eframe，可构建、可运行。
 - 原版参考实现在 `D:\code\VibeCoding_Self\tmp\acrhive\`（Electron + Vue 3 + Pinia + CodeMirror 5 + 自研 muya 引擎），已归档到仓库外。只读：不要修改、不要删除；行为不确定时对照它。
-- 根 `README.md` 是仓库门面（构建、门禁、布局与文档索引），单一文件双语：上半为完整简体中文（默认），`---` 分隔线后为完整 English，两版必须同步。
+- 根 `README.md` / `README.en.md` 是仓库门面（构建、门禁、布局与文档索引）：`README.md` 为完整简体中文，`README.en.md` 为完整 English；两文件顶部提供可点击的语言互链，两版必须同步。
 
 **硬约束（不可协商）**
 
@@ -172,7 +172,7 @@ cargo test --workspace
 - `docs/plans/`：设计与实现计划存档（如 CI/CD 流水线）；历史记录不改写，现状以当前配置与 `docs/HANDOFF.md` 为准。
 - `docs/samples/`：手工测试样例（如冲突对话框用的 Markdown）。
 - `CONTRIBUTING.md` / `SECURITY.md` / `CODE_OF_CONDUCT.md`：对外协作规范。
-- `README.md`：门面，单一文件双语——上半为完整简体中文（默认），`---` 分隔线后为完整 English；改版时同步中英两版（功能、构建、门禁、工作区、布局、文档索引任一变化都要同步），并保持语言切换锚点可用。
+- `README.md`（简体中文）/ `README.en.md`（English）：门面，两文件顶部提供可点击的语言互链；改版时同步中英两版（功能、构建、门禁、工作区、布局、文档索引任一变化都要同步），并保持语言切换链接可用。
 - 文档里的 `路径:行号` 没有任何工具在守，改结构后要自己复核引用。
 
 ## 12. 用户优先

@@ -8,6 +8,18 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Changed
+
+- The README is split into `README.md` (Simplified Chinese) and
+  `README.en.md` (English), with clickable language links at the top of each
+  file instead of an appended English section and default-language label.
+
+### Fixed
+
+- New documents keep the tab strip and paper page in one column: tabs start at
+  the page's left edge, and the page meets the strip flush with square top
+  corners instead of leaving an offset rounded corner and grey gap.
+
 ## [0.3.1] - 2026-12-23
 
 ### Fixed

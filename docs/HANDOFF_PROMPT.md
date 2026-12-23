@@ -21,7 +21,7 @@
 - 只 `git add` 明确路径，禁止 `git add -A` / `git add .`；禁止 `git reset --hard`、`git checkout .`、`git clean -fd`、`git stash`、force push 与 `git commit --no-verify`
 
 **文档**：
-- 根 `README.md` 是单文件双语 README：完整中文版在前（默认显示），分隔线后是完整英文版；改版时两版同步，中文默认
+- 根 `README.md`（简体中文）与 `README.en.md`（English）是两版 README，顶部通过可点击链接互相切换；改版时两版同步，不设“默认语言”文案，也不在同一文件正文追加另一语言全文
 - `docs/README.md` 是文档索引；行为或状态变化时同步更新 `docs/HANDOFF.md` 等文档，并自行复核文档中的路径与行号
 
 **技术栈**：Rust（2024 edition，MSRV 1.98）+ egui 0.29 + eframe + pulldown-cmark + syntect。6 个 crate 在 `crates/` 下。
