@@ -123,8 +123,4 @@ HTML 导出的断言下限为 664；两项都只升不降。
 
 ## 许可
 
-ColaMD 自身的代码与原创项目资产采用 MITNC-1.0（`LicenseRef-MITNC-1.0`），
-详见 [LICENSE](LICENSE)。由于第二部分定义了排除对象，该许可并非 OSI 认可的开源许可；
-既往版本已经授予的 MIT 条款继续有效。以 [LICENSE](LICENSE) 原文为准。
-第三方依赖保留各自原许可；内嵌字体采用 SIL Open Font License 1.1，
-见 [assets/fonts/](assets/fonts/)。
+本仓库采用 MITNC-1.0 许可，详见 [LICENSE](LICENSE)。
