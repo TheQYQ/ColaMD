@@ -7,6 +7,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+arboard = "3.7"
 eframe.workspace = true
 colamd-config = { path = "../config" }
 colamd-document = { path = "../document" }

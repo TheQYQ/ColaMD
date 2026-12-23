@@ -3,8 +3,23 @@
 //! [`to_html`] renders a GFM fragment, [`to_html_document`] wraps it in a
 //! standalone document with a built-in light/dark stylesheet, and
 //! [`to_html_themed`] lets the caller supply the application's palette.
+//! [`to_html_document_with_local_images`] additionally inlines local images as
+//! base64 `data:` URIs.
 
-use pulldown_cmark::{Alignment, Event, Options, Parser, Tag, TagEnd, html};
+use std::fs;
+use std::path::Path;
+
+use pulldown_cmark::{Alignment, CowStr, Event, Options, Parser, Tag, TagEnd, html};
+
+/// Outcome of an HTML export that inlines local images.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HtmlImageReport {
+    /// Number of images replaced by a base64 `data:` URI.
+    pub embedded: usize,
+    /// Distinct image destinations that could not be embedded, in order of
+    /// first appearance. Their original links are kept in the HTML.
+    pub missing: Vec<String>,
+}
 
 /// Colour palette for themed HTML export.
 ///
@@ -65,6 +80,30 @@ pub fn to_html_themed(markdown: &str, title: &str, palette: &HtmlPalette) -> Str
     document(markdown, title, palette, false)
 }
 
+/// Renders markdown as a standalone HTML5 document, inlining local images.
+///
+/// Remote (`http://`, `https://`), protocol-relative (`//`) and `data:` image
+/// destinations stay as written. Other destinations are read from disk and
+/// replaced by a base64 `data:` URI; relative paths are resolved against
+/// `base_dir`. Images that are relative without a `base_dir`, have an
+/// unsupported extension, or cannot be read keep their original link and are
+/// listed once in [`HtmlImageReport::missing`].
+pub fn to_html_document_with_local_images(
+    markdown: &str,
+    title: &str,
+    base_dir: Option<&Path>,
+) -> (String, HtmlImageReport) {
+    let mut out = String::with_capacity(markdown.len() + 4096);
+    push_document_head(&mut out, title, &HtmlPalette::default(), true);
+    let mut embedder = ImageEmbedder {
+        base_dir,
+        report: HtmlImageReport::default(),
+    };
+    push_body_inner(&mut out, markdown, export_options(), Some(&mut embedder));
+    out.push_str("</body>\n</html>\n");
+    (out, embedder.report)
+}
+
 fn gfm_options() -> Options {
     crate::gfm_options()
 }
@@ -78,6 +117,15 @@ fn push_body(out: &mut String, markdown: &str) {
 }
 
 fn push_body_with_options(out: &mut String, markdown: &str, options: Options) {
+    push_body_inner(out, markdown, options, None);
+}
+
+fn push_body_inner(
+    out: &mut String,
+    markdown: &str,
+    options: Options,
+    mut images: Option<&mut ImageEmbedder<'_>>,
+) {
     let parser = Parser::new_ext(markdown, options);
     let mut events = Vec::new();
     let mut alignments = Vec::new();
@@ -163,9 +211,23 @@ fn push_body_with_options(out: &mut String, markdown: &str, options: Options) {
                 events.push(raw_event(escape_gfm_text(&code)));
                 events.push(raw_event("</code>"));
             }
-            event @ Event::Start(Tag::Image { .. }) => {
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) => {
                 in_image_alt = true;
-                events.push(event);
+                let dest_url = match images.as_deref_mut() {
+                    Some(embedder) => embedder.resolve(dest_url),
+                    None => dest_url,
+                };
+                events.push(Event::Start(Tag::Image {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }));
             }
             event @ Event::End(TagEnd::Image) => {
                 in_image_alt = false;
@@ -471,17 +533,22 @@ fn escape_gfm_text(text: &str) -> String {
 ///
 /// `auto_dark` adds the `prefers-color-scheme` override on top of `palette`.
 fn document(markdown: &str, title: &str, palette: &HtmlPalette, auto_dark: bool) -> String {
-    let title = escape_html(title);
     let mut out = String::with_capacity(markdown.len() + 4096);
+    push_document_head(&mut out, title, palette, auto_dark);
+    push_body(&mut out, markdown);
+    out.push_str("</body>\n</html>\n");
+    out
+}
+
+/// Writes everything up to and including the opening `<body>` tag.
+fn push_document_head(out: &mut String, title: &str, palette: &HtmlPalette, auto_dark: bool) {
+    let title = escape_html(title);
     out.push_str("<!DOCTYPE html>\n<html>\n<head>\n");
     out.push_str("  <meta charset=\"utf-8\">\n");
     out.push_str("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
     out.push_str(&format!("  <title>{title}</title>\n"));
-    push_style(&mut out, palette, auto_dark);
+    push_style(out, palette, auto_dark);
     out.push_str("</head>\n<body>\n");
-    push_body(&mut out, markdown);
-    out.push_str("</body>\n</html>\n");
-    out
 }
 
 fn push_style(out: &mut String, palette: &HtmlPalette, auto_dark: bool) {
@@ -534,6 +601,111 @@ fn css_value(value: &str) -> String {
                 || matches!(c, '#' | '(' | ')' | ',' | '.' | '%' | '-' | '_' | ' ' | '/')
         })
         .collect()
+}
+
+/// Embeds local images as `data:` URIs while rendering, tracking the outcome.
+struct ImageEmbedder<'a> {
+    base_dir: Option<&'a Path>,
+    report: HtmlImageReport,
+}
+
+impl ImageEmbedder<'_> {
+    fn resolve<'e>(&mut self, destination: CowStr<'e>) -> CowStr<'e> {
+        let Some(uri) = self.embed(&destination) else {
+            return destination;
+        };
+        CowStr::from(uri)
+    }
+
+    /// Returns the `data:` URI for a readable local image, or `None` when the
+    /// destination must stay as written.
+    fn embed(&mut self, destination: &str) -> Option<String> {
+        if is_external_destination(destination) {
+            return None;
+        }
+        let path = Path::new(destination);
+        let path = if path.is_absolute() {
+            path.to_path_buf()
+        } else if let Some(base_dir) = self.base_dir {
+            base_dir.join(path)
+        } else {
+            self.record_missing(destination);
+            return None;
+        };
+        let Some(mime) = image_mime(&path) else {
+            self.record_missing(destination);
+            return None;
+        };
+        let Ok(bytes) = fs::read(&path) else {
+            self.record_missing(destination);
+            return None;
+        };
+        self.report.embedded += 1;
+        let mut uri = String::with_capacity(26 + bytes.len().div_ceil(3) * 4);
+        uri.push_str("data:");
+        uri.push_str(mime);
+        uri.push_str(";base64,");
+        uri.push_str(&base64_encode(&bytes));
+        Some(uri)
+    }
+
+    fn record_missing(&mut self, destination: &str) {
+        if !self.report.missing.iter().any(|seen| seen == destination) {
+            self.report.missing.push(destination.to_string());
+        }
+    }
+}
+
+/// Remote URLs, protocol-relative URLs and existing `data:` URIs stay as-is.
+fn is_external_destination(destination: &str) -> bool {
+    ["http://", "https://", "data:", "//"]
+        .into_iter()
+        .any(|prefix| has_ascii_prefix(destination, prefix))
+}
+
+fn has_ascii_prefix(value: &str, prefix: &str) -> bool {
+    value
+        .as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
+/// Maps a path extension to the MIME type used in the `data:` URI.
+fn image_mime(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+/// Encodes bytes as standard RFC 4648 base64 with padding.
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let first = chunk[0];
+        let second = chunk.get(1).copied().unwrap_or(0);
+        let third = chunk.get(2).copied().unwrap_or(0);
+        out.push(ALPHABET[(first >> 2) as usize] as char);
+        out.push(ALPHABET[(((first & 0b11) << 4) | (second >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(((second & 0b1111) << 2) | (third >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[(third & 0b11_1111) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 const DARK_SCHEME: &str = r#"    @media (prefers-color-scheme: dark) {
@@ -891,6 +1063,243 @@ mod tests {
             to_html_gfm("<script>alert(1)</script>\n"),
             "&lt;script>alert(1)</script>\n"
         );
+    }
+
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("colamd-export-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn write(&self, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+            let path = self.0.join(name);
+            fs::write(&path, bytes).unwrap();
+            path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const PNG_HEADER: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+
+    fn slash_path(path: &Path) -> String {
+        path.to_string_lossy().replace('\\', "/")
+    }
+
+    #[test]
+    fn base64_encodes_rfc4648_vectors() {
+        for (bytes, encoded) in [
+            (&b""[..], ""),
+            (&b"f"[..], "Zg=="),
+            (&b"fo"[..], "Zm8="),
+            (&b"foo"[..], "Zm9v"),
+            (&b"foob"[..], "Zm9vYg=="),
+            (&b"fooba"[..], "Zm9vYmE="),
+            (&b"foobar"[..], "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64_encode(bytes), encoded);
+        }
+    }
+
+    #[test]
+    fn embeds_local_png_and_svg_as_data_uris() {
+        let dir = TempDir::new("embed");
+        dir.write("pixel.png", PNG_HEADER);
+        dir.write("diagram.svg", b"<svg></svg>");
+        let svg = slash_path(&dir.0.join("diagram.svg"));
+        let markdown = format!(
+            "{}\n\n![diagram](<{svg}>)\n",
+            r#"![pixel & one](pixel.png "title & x")"#
+        );
+        let (doc, report) = to_html_document_with_local_images(&markdown, "Images", Some(&dir.0));
+        assert_eq!(
+            report,
+            HtmlImageReport {
+                embedded: 2,
+                missing: Vec::new(),
+            },
+            "{doc}"
+        );
+        assert!(doc.starts_with("<!DOCTYPE html>"), "{doc}");
+        assert!(doc.contains("@media (prefers-color-scheme: dark)"), "{doc}");
+        assert!(
+            doc.contains("<img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"pixel &amp; one\" title=\"title &amp; x\" />"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains(
+                "<img src=\"data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=\" alt=\"diagram\" />"
+            ),
+            "{doc}"
+        );
+        assert!(doc.ends_with("</body>\n</html>\n"), "{doc}");
+    }
+
+    #[test]
+    fn keeps_remote_data_and_protocol_relative_images() {
+        let markdown = concat!(
+            "![a](https://example.com/a.png?x=1&y=2)\n\n",
+            "![b](http://example.com/b.png)\n\n",
+            "![c](//cdn.example.com/c.png)\n\n",
+            "![d](data:image/png;base64,AAAA)\n",
+        );
+        let dir = TempDir::new("external");
+        let (doc, report) = to_html_document_with_local_images(markdown, "External", Some(&dir.0));
+        assert_eq!(report, HtmlImageReport::default(), "{doc}");
+        assert!(
+            doc.contains("<img src=\"https://example.com/a.png?x=1&amp;y=2\" alt=\"a\" />"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("<img src=\"http://example.com/b.png\" alt=\"b\" />"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("<img src=\"//cdn.example.com/c.png\" alt=\"c\" />"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("<img src=\"data:image/png;base64,AAAA\" alt=\"d\" />"),
+            "{doc}"
+        );
+    }
+
+    #[test]
+    fn reports_missing_images_in_order_without_duplicates() {
+        let dir = TempDir::new("missing");
+        dir.write("ok.png", PNG_HEADER);
+        dir.write("notes.txt", b"not an image");
+        let markdown = concat!(
+            "![first](missing.png)\n\n",
+            "![ok](ok.png)\n\n",
+            "![again](missing.png)\n\n",
+            "![text](notes.txt)\n\n",
+            "![other](also-missing.jpg)\n",
+        );
+        let (doc, report) = to_html_document_with_local_images(markdown, "Missing", Some(&dir.0));
+        assert_eq!(report.embedded, 1, "{doc}");
+        assert_eq!(
+            report.missing,
+            vec![
+                "missing.png".to_string(),
+                "notes.txt".to_string(),
+                "also-missing.jpg".to_string(),
+            ],
+            "{doc}"
+        );
+        assert!(
+            doc.contains("<img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"ok\" />"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("<img src=\"missing.png\" alt=\"first\" />"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("<img src=\"missing.png\" alt=\"again\" />"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("<img src=\"notes.txt\" alt=\"text\" />"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("<img src=\"also-missing.jpg\" alt=\"other\" />"),
+            "{doc}"
+        );
+    }
+
+    #[test]
+    fn relative_images_need_a_base_dir_while_absolute_paths_do_not() {
+        let dir = TempDir::new("no-base");
+        let absolute = slash_path(&dir.write("absolute.png", PNG_HEADER));
+        let markdown = format!("![rel](img/relative.png)\n\n![abs](<{absolute}>)\n");
+        let (doc, report) = to_html_document_with_local_images(&markdown, "No base", None);
+        assert_eq!(report.embedded, 1, "{doc}");
+        assert_eq!(
+            report.missing,
+            vec!["img/relative.png".to_string()],
+            "{doc}"
+        );
+        assert!(
+            doc.contains("<img src=\"img/relative.png\" alt=\"rel\" />"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("<img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"abs\" />"),
+            "{doc}"
+        );
+    }
+
+    #[test]
+    fn maps_supported_extensions_to_mime_types() {
+        let dir = TempDir::new("mimes");
+        let cases = [
+            ("a.png", "image/png"),
+            ("b.jpg", "image/jpeg"),
+            ("c.JPEG", "image/jpeg"),
+            ("d.gif", "image/gif"),
+            ("e.webp", "image/webp"),
+            ("f.bmp", "image/bmp"),
+            ("g.svg", "image/svg+xml"),
+        ];
+        let mut markdown = String::new();
+        for (name, _) in cases {
+            dir.write(name, b"x");
+            markdown.push_str(&format!("![{name}]({name})\n\n"));
+        }
+        let (doc, report) = to_html_document_with_local_images(&markdown, "MIME", Some(&dir.0));
+        assert_eq!(
+            report,
+            HtmlImageReport {
+                embedded: cases.len(),
+                missing: Vec::new(),
+            },
+            "{doc}"
+        );
+        for (name, mime) in cases {
+            assert!(
+                doc.contains(&format!(
+                    "<img src=\"data:{mime};base64,eA==\" alt=\"{name}\" />"
+                )),
+                "missing {mime} in {doc}"
+            );
+        }
+    }
+
+    #[test]
+    fn escapes_preserved_image_destinations_and_alt_text() {
+        let markdown = r#"![a & "b"](<pic&"x".png>)"#;
+        let (doc, report) = to_html_document_with_local_images(markdown, "Escape", None);
+        assert_eq!(report.missing, vec![r#"pic&"x".png"#.to_string()], "{doc}");
+        assert!(doc.contains("src=\"pic&amp;%22x%22.png\""), "{doc}");
+        // Alt text runs through the shared text pipeline, which already
+        // escapes quotes, and the image writer escapes that output again.
+        assert!(
+            doc.contains("alt=\"a &amp;amp; &amp;quot;b&amp;quot;\""),
+            "{doc}"
+        );
+    }
+
+    #[test]
+    fn plain_document_export_keeps_local_image_links() {
+        let dir = TempDir::new("plain");
+        dir.write("pixel.png", PNG_HEADER);
+        let doc = to_html_document("![pixel](pixel.png)", "Plain");
+        assert!(
+            doc.contains("<img src=\"pixel.png\" alt=\"pixel\" />"),
+            "{doc}"
+        );
+        assert!(!doc.contains("data:"), "{doc}");
     }
 
     #[test]

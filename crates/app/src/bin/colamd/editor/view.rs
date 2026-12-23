@@ -1353,6 +1353,16 @@ pub fn has_editor_focus(ctx: &egui::Context, id: egui::Id) -> bool {
     })
 }
 
+/// Whether the body text editor, rather than a table cell or some other
+/// widget, currently owns keyboard focus.
+pub fn has_text_focus(ctx: &egui::Context, id: egui::Id) -> bool {
+    let state = table_grid::load_state(ctx, id);
+    if !state.segmented {
+        return ctx.memory(|memory| memory.has_focus(id));
+    }
+    state.active_cell.is_none() && has_editor_focus(ctx, id)
+}
+
 pub fn navigate_table(
     ctx: &egui::Context,
     id: egui::Id,
