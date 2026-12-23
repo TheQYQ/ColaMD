@@ -2600,12 +2600,15 @@ impl Shell {
         let s = strings(self.lang);
         let control = &tokens.control;
         let row = ui.max_rect();
+        // The strip shares the page's column so the first tab starts at the
+        // sheet's left edge instead of floating off in the desk's gutter.
+        let column = page_column(row, tokens);
 
         let mut strip = ui.new_child(
             UiBuilder::new()
                 .id_salt("documents")
                 .max_rect(Rect::from_min_max(
-                    egui::pos2(row.left() + control.space_md, row.top()),
+                    egui::pos2(column.left() - control.space_xs, row.top()),
                     egui::pos2(row.right() - control.space_md, row.bottom()),
                 ))
                 .layout(Layout::left_to_right(Align::Center)),
@@ -2857,7 +2860,7 @@ impl Shell {
     // ── Page and footer ───────────────────────────────────────────────
 
     fn content(&mut self, ui: &mut Ui, tokens: &Tokens) {
-        let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
+        let (colors, control) = (&tokens.colors, &tokens.control);
         // Without a document there is no page: an empty sheet the size of the
         // window is a big blank, so the invitation sits on the desk instead.
         if !self.active.is_some_and(|index| index < self.tabs.len()) {
@@ -2866,12 +2869,12 @@ impl Shell {
         }
         // A single sheet of paper floats over the desk. Its width is readable,
         // never a full-width pane, and its height fills the shelf below the docs.
+        // Its top hangs from the document strip with square corners, so the
+        // active tab reads as attached to the page rather than a separate chip.
         let area = ui.max_rect();
         let margin_y = control.space_md;
-        let sheet_width = (area.width() - 2.0 * control.space_lg)
-            .max(1.0)
-            .min(layout.content_max_width);
-        let sheet_min_height = (area.height() - 2.0 * margin_y).max(1.0);
+        let sheet_width = page_width(area.width(), tokens);
+        let sheet_min_height = (area.height() - margin_y).max(1.0);
         let sheet_frame = || {
             egui::Frame::none()
                 .fill(style::color(colors.bg))
@@ -2879,7 +2882,12 @@ impl Shell {
                     control.border_width,
                     style::color(colors.border),
                 ))
-                .rounding(Rounding::same(control.radius_large))
+                .rounding(Rounding {
+                    nw: 0.0,
+                    ne: 0.0,
+                    sw: control.radius_large,
+                    se: control.radius_large,
+                })
                 .shadow(style::shadow(tokens))
         };
 
@@ -2920,7 +2928,7 @@ impl Shell {
                         .outer_margin(egui::Margin {
                             left: side,
                             right: side,
-                            top: margin_y,
+                            top: 0.0,
                             bottom: margin_y,
                         })
                         .show(ui, |ui| {
@@ -2938,7 +2946,7 @@ impl Shell {
             return;
         }
         let sheet = Rect::from_min_size(
-            egui::pos2(area.center().x - sheet_width / 2.0, area.top() + margin_y),
+            egui::pos2(area.center().x - sheet_width / 2.0, area.top()),
             egui::vec2(sheet_width, sheet_min_height),
         );
         ui.painter().add(sheet_frame().paint(sheet));
@@ -5347,6 +5355,22 @@ fn row_surface(painter: &Painter, rect: Rect, active: bool, hovered: bool, token
             style::color(tokens.colors.accent),
         );
     }
+}
+
+/// The width of the centered reading column that holds the document page.
+fn page_width(area_width: f32, tokens: &Tokens) -> f32 {
+    (area_width - 2.0 * tokens.control.space_lg)
+        .max(1.0)
+        .min(tokens.layout.content_max_width)
+}
+
+/// The centered reading column within `area`, full height and without gutters.
+fn page_column(area: Rect, tokens: &Tokens) -> Rect {
+    let width = page_width(area.width(), tokens);
+    Rect::from_min_size(
+        egui::pos2(area.center().x - width / 2.0, area.top()),
+        egui::vec2(width, area.height()),
+    )
 }
 
 /// An open document tab on a quiet contained surface, with its own close button.
