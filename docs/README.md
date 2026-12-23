@@ -10,7 +10,7 @@
 
 ## Project entry points
 
-- [../README.md](../README.md) - the bilingual project README in a single file: the full Chinese version comes first (default), followed by the full English version. Keep both versions in sync.
+- [../README.md](../README.md) (Simplified Chinese) and [../README.en.md](../README.en.md) (English) - the project README in two files, each with a clickable language switcher at the top. Keep both versions in sync.
 - [../AGENTS.md](../AGENTS.md) - repository-wide instructions and conventions for contributors and coding agents
 - [../CONTRIBUTING.md](../CONTRIBUTING.md) - development setup and pull-request process
 - [../SECURITY.md](../SECURITY.md) - security policy and reporting
