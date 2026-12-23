@@ -1,15 +1,30 @@
 # ColaMD Rust 重写 — 交接文档
 
-> **日期**：2026-12-23
+> **日期**：2026-12-24
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.3.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（453 项测试）。
+> workspace 版本 0.3.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（477 项测试）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
-## 近期变更（2026-12-20 → 2026-12-23）
+## 近期变更（2026-12-20 → 2026-12-24）
 
+- **2026-12-24：含表格大文档的分段视口虚拟化（P0）。**
+  - `editor/view.rs` 的 `segmented_view` 只为视口上下半屏内的段落/表格条目构建编辑器与单元格，离屏条目用估算高度占位；`VirtualCache` 按内容哈希与宽度、字号、主题缓存实测高度；`VirtualScroll` 在跳转后逐帧校正位置，并在显式选择、编辑、revision/epoch/pass 变化、鼠标滚轮、IME 或离开编辑器时失效。显式 pending 与真实 widget 焦点优先；未测量块采用保守可见性逻辑。只对含表格的非源码文档生效，无表格仍走原 `text_view`。
+  - 最终 release（56,662,528 B，SHA-256 `fac1f6a3…`）官方 7 样本：5MB 启动中位数 3570.2 → 900.9 ms，settle 工作集 836.3 → 107.4 MiB，关闭 10470 → 102 ms；20 s 静置 A/B 中表格密集 5MB 文档关闭从 3/3 次 30 s 超时变为 113 ms 且 3/3 正常退出，混合 5MB 文档关闭 629 → 112 ms（n=3/组合）。口径、证据与残余限制见 [视口虚拟化报告](benchmarks/2026-12-24-viewport-virtualization.md)。
+  - 新增 6 个回归测试，workspace 477 项测试通过（app 325、config 12、document 48、fs 33、markdown 42、conformance 3、theme 14），四道门禁与 release 构建通过。P1 启动重绘风暴的根因未在本期修改；编辑时全量哈希、估高/spacing 漂移与键盘保持状态取消 latch 等已记入报告残余风险，不能宣称连续键入/真实 IME 已实测。
+- **2026-12-23：release 性能剖析与干净关闭快路径。**
+  - release 基线与 debug 同一量级：5MB 文档启动中位数 3570.2 ms、稳定工作集 836.3 MiB、关闭 10.470 s（n=7）。临时 trace 显示 5MB 首帧 `update` 3.53 s，其中分段布局循环 2.54 s；之后 4 帧仍各 2.35–2.59 s，然后经启动重绘风暴才静止。工作集主体是 egui/eframe 0.29 全量 `Galley` 字形缓存（模型估算，未做堆剖析），不是解析器或撤销栈。详见 [release 性能报告](benchmarks/2026-12-23-release-profile.md)。
+  - 干净关闭快路径：`update` 收到关闭请求且无脏标签时跳过 UI 构建，`on_exit` 照常收尾；有未保存改动仍走保存/放弃/取消提示。5MB 静置 20 s 后关窗同会话 A/B 中位数 2845 ms → 728 ms；但启动风暴未结束时关窗仍约 9 s，需视口虚拟化才能根治。
+  - 下一步建议为分段/表格视口虚拟化（P0）与启动重绘治理（P1）；本次未实现虚拟化。新增测试 2 项（app 315，总 467）。
+- **2026-12-23：首轮迭代（恢复可靠性、历史上限、默认外观与性能基线）。**
+  - 崩溃恢复改为先原子写入单一 `recovery.snapshot`（带魔数与长度前缀，兼容旧 `recovery.txt`/分段文件）；写入失败保留旧快照，旧格式清理尽力而为；无未保存标签时备份会清空并移除恢复目录，避免每 5 秒重写空包。
+  - 版本历史每文档仅保留最近 50 份快照（`DEFAULT_SNAPSHOT_LIMIT`），保存与恢复版本都走同一裁剪路径；整页撤销栈沿用 egui 默认每控件 100 步上界并用回归测试锁定。
+  - 手写 Dark 的 `accent_soft`/`accent_soft_hover` 提高对浮层底色的对比度；ghost 与 secondary 按钮补齐悬停/按下三态；65 个生成主题未改，Light 不变。新构建实机切换 Light/Dark 正常。
+  - 新增 debug 启动基线（Windows，0.3.1 / `2075f58`，每场景 7 个样本）：空编辑器启动中位数 256.7 ms、稳定工作集 72.3 MiB；5MB 文档 3802.4 ms、836.8 MiB；附带观测 5MB 正常关闭中位数 11.503 s。仅为 debug 单机基线，不是 release 门槛；测量脚本与完整口径见 [benchmarks/2026-12-23-baseline.md](benchmarks/2026-12-23-baseline.md) 和 [scripts/bench/README.md](../scripts/bench/README.md)。
+  - QA 复核后补强：恢复快照损坏或不可读时显示错误并保留原快照，不再按“无恢复内容”覆盖或清理（备份循环与退出清理均跳过）；版本历史时间戳在系统时钟回拨时保持单调，避免新快照被挤出；基准报告修正绝对路径口径与峰值数据，两个基准脚本统一把启动失败、强制关闭、非零退出和错误记为无效样本。测试增至 465 项（app 313、config 12、document 48、fs 33、markdown 42、conformance 3、theme 14）。
+  - 四道门禁全绿，测试 465 项。
 - **2026-12-20：egui 外壳成为产品。** 外壳在 `crates/app/src/bin/colamd/`（`cargo run --bin colamd [文件夹] [文件…]`），
   iced 旧外壳已删除。设计 token 在 `crates/theme/src/lib.rs` 的 `Tokens`（亮暗两套，带对比度测试），字体全部内嵌在
   `assets/fonts/`（OFL）。纸张桌面式界面：菜单栏只留菜单，窗口按钮自绘在菜单栏右端，文档标签栏只占内容窗格，
@@ -103,7 +118,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（452 个）
+**测试**：`cargo test --workspace` 全绿（465 个）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 75`）、security
@@ -146,7 +161,7 @@ ColaMD/
 ### 编辑内核（`crates/app/src/bin/colamd/editor/`）
 - ✅ 光标/选区/键盘/鼠标/滚动（egui TextEdit + 自绘装饰）
 - ✅ IME 输入（中文）；组合输入守卫在 `main.rs` 的 `raw_input_hook`
-- ✅ undo/redo（快照式，Ctrl+Z/Y；覆盖整页与表格单元格，剪切进入撤销栈）
+- ✅ undo/redo（快照式，Ctrl+Z/Y；覆盖整页与表格单元格，剪切进入撤销栈；整页撤销沿用 egui 默认最多 100 步并带回归测试）
 - ✅ 语法高亮（syntect，~200 语言，代码块彩色 token 与语言标签胶囊）
 - ✅ 源码模式、专注模式、打字机模式
 
@@ -185,7 +200,7 @@ ColaMD/
 - ✅ 主题系统（build.rs 解析 `assets/themes/**/*.theme.css` 生成 65 个预设，主题菜单可切换并记忆；手写 Light/Dark 兜底）
 - ✅ 无边框窗口：自绘窗口按钮、拖动与缩放、Win11 原生圆角（DWM 属性；阴影由系统绘制）；窗口大小与会话恢复
 - ✅ 窗口图标 + Windows 可执行文件图标嵌入（winresource）；独立 Markdown 文档图标与安装包可选文件关联
-- ✅ 版本历史、外部修改保护、崩溃恢复（未保存缓冲区每 5 秒写入 `recovery/`）、拖放打开、最近文件、编码与换行符保真、LF/CRLF 切换
+- ✅ 版本历史（每文档保留最近 50 份快照）、外部修改保护、崩溃恢复（未保存缓冲区每 5 秒原子写入 `recovery/` 的单一快照，兼容旧格式；空备份清理目录；快照损坏或不可读时提示并保留原文件）、拖放打开、最近文件、编码与换行符保真、LF/CRLF 切换
 - ✅ 中英双语界面（`i18n` 模块；设置面板切换并持久化）、关于对话框
 - ✅ 复制 / 剪切 / 粘贴（Ctrl+C / X / V）
 
@@ -205,6 +220,8 @@ ColaMD/
 - **Enter 续写**：仅在疑似表格时线性扫描前文，未在列表项内嵌 HTML 块等更罕见组合上建模。
 - **大纲**：表格识别是近似模型（表体遇到不含 `|` 的行即结束，与 pulldown-cmark 对无管道表体行的处理不同）。
 - **窗口**：无边框窗口不能靠拖到屏幕边缘吸附；深色壁纸下系统阴影不可见。
+- **性能基线范围**：已有 Windows 单机 debug（每场景 7 样本）与 release（每场景 7 样本）启动/内存基线，不代表冷启动或其他机器；5MB 场景稳定工作集约 0.82 GiB、正常关闭仍约 10.5 秒。根因已定位到全量 `Galley` 布局与启动重绘风暴，尚未做视口虚拟化；干净关闭快路径只在关闭请求已被处理后免去一帧。详见 [debug 基线](benchmarks/2026-12-23-baseline.md) 与 [release 报告](benchmarks/2026-12-23-release-profile.md)。
+- **版本历史**：每文档最多保留最近 50 份快照，超出部分会被删除，不能当作无限归档；需要长期保留时应另存或纳入备份。
 
 ---
 

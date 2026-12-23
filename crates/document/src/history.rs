@@ -29,6 +29,13 @@ use serde::{Deserialize, Serialize};
 /// Name of the metadata file inside each document's history directory.
 const INDEX_FILE: &str = "index.json";
 
+/// Snapshots kept per document by [`VersionHistory::record`].
+///
+/// Every save stores the whole document, so an unbounded history grows with
+/// each save. Fifty keeps a useful rollback window of recent saves while
+/// capping each document at 50 snapshot bodies on disk.
+pub const DEFAULT_SNAPSHOT_LIMIT: usize = 50;
+
 /// Keeps temporary file names unique within a process.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -66,7 +73,8 @@ impl VersionHistory {
         }
     }
 
-    /// Saves `content` as a new snapshot of `doc_path`.
+    /// Saves `content` as a new snapshot of `doc_path`, keeping only the
+    /// [`DEFAULT_SNAPSHOT_LIMIT`] newest snapshots.
     ///
     /// The body is written before the index entry, so an index entry never
     /// points at a missing snapshot. A failed index write removes the body
@@ -77,11 +85,38 @@ impl VersionHistory {
         content: &str,
         label: Option<&str>,
     ) -> io::Result<HistoryEntry> {
+        self.record_with_limit(doc_path, content, label, DEFAULT_SNAPSHOT_LIMIT)
+    }
+
+    /// Saves `content` as a new snapshot of `doc_path`, then trims the
+    /// document's history to its `keep` newest snapshots.
+    ///
+    /// The snapshot is written through the same body-then-index path as
+    /// [`record`](Self::record). Trimming then calls [`prune`](Self::prune),
+    /// so histories left over a limit by earlier versions are cleaned on the
+    /// next save too. A prune error is returned after the new snapshot has
+    /// already been indexed.
+    pub fn record_with_limit(
+        &mut self,
+        doc_path: &Path,
+        content: &str,
+        label: Option<&str>,
+        keep: usize,
+    ) -> io::Result<HistoryEntry> {
         let dir = self.doc_dir(doc_path);
         fs::create_dir_all(&dir)?;
 
         let mut entries = read_index(&dir);
-        let timestamp = now_millis();
+        // Keep the clock monotonic across system time rollbacks: pruning sorts
+        // by timestamp, so a new snapshot must never look older than the newest
+        // one already on disk.
+        let timestamp = now_millis().max(
+            entries
+                .iter()
+                .map(|entry| entry.timestamp)
+                .max()
+                .map_or(0, |newest| newest.saturating_add(1)),
+        );
         let id = next_id(&entries, timestamp);
         let file = format!("{id}.md");
         fs::write(dir.join(&file), content.as_bytes())?;
@@ -98,6 +133,7 @@ impl VersionHistory {
             let _ = fs::remove_file(dir.join(&entry.file));
             return Err(err);
         }
+        self.prune(doc_path, keep)?;
         Ok(entry)
     }
 
@@ -350,6 +386,35 @@ mod tests {
     }
 
     #[test]
+    fn recording_after_clock_rollback_keeps_new_snapshot() {
+        let dir = TempDir::new("clock-rollback");
+        let mut history = history(&dir);
+        let doc = dir.path().join("note.md");
+        let doc_dir = history.doc_dir(&doc);
+        fs::create_dir_all(&doc_dir).expect("create history dir");
+        let future = now_millis().saturating_add(60_000);
+        let existing = HistoryEntry {
+            id: format!("{future:013}-0000"),
+            timestamp: future,
+            label: None,
+            bytes: 3,
+            file: format!("{future:013}-0000.md"),
+        };
+        fs::write(doc_dir.join(&existing.file), "old").expect("write old body");
+        write_index(&doc_dir, &[existing]).expect("write future index");
+
+        let entry = history
+            .record_with_limit(&doc, "new", None, 1)
+            .expect("record after rollback");
+
+        assert!(entry.timestamp > future);
+        let listed = history.list(&doc);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, entry.id);
+        assert_eq!(history.read(&doc, &entry.id).expect("read new"), "new");
+    }
+
+    #[test]
     fn read_returns_snapshot_body() {
         let dir = TempDir::new("read");
         let mut history = history(&dir);
@@ -556,5 +621,133 @@ mod tests {
         assert!(history.prune(&doc, 0).is_err());
         assert!(index_path.exists());
         assert_eq!(history.list(&doc).len(), 1);
+    }
+
+    #[test]
+    fn record_with_limit_keeps_newest_n_with_matching_bodies() {
+        let dir = TempDir::new("record-limit");
+        let mut history = history(&dir);
+        let doc = dir.path().join("note.md");
+
+        let mut entries = Vec::new();
+        for i in 0..5 {
+            entries.push(
+                history
+                    .record_with_limit(&doc, &format!("version {i}"), None, 3)
+                    .expect("record"),
+            );
+        }
+
+        let listed = history.list(&doc);
+        let ids: Vec<&str> = listed.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                entries[4].id.as_str(),
+                entries[3].id.as_str(),
+                entries[2].id.as_str()
+            ]
+        );
+        for (entry, text) in listed.iter().zip(["version 4", "version 3", "version 2"]) {
+            assert_eq!(entry.bytes, text.len());
+            assert_eq!(history.read(&doc, &entry.id).expect("kept body"), text);
+        }
+        for dropped in &entries[..2] {
+            assert!(history.read(&doc, &dropped.id).is_err());
+            assert!(!history.doc_dir(&doc).join(&dropped.file).exists());
+        }
+
+        let mut names: Vec<String> = fs::read_dir(history.doc_dir(&doc))
+            .expect("read history dir")
+            .map(|entry| {
+                entry
+                    .expect("dir entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        let mut expected = vec![INDEX_FILE.to_owned()];
+        expected.extend(listed.iter().map(|entry| entry.file.clone()));
+        expected.sort();
+        assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn record_prunes_history_already_over_the_limit() {
+        let dir = TempDir::new("record-limit-existing");
+        let mut history = history(&dir);
+        let doc = dir.path().join("note.md");
+
+        let mut entries = Vec::new();
+        for i in 0..6 {
+            entries.push(
+                history
+                    .record(&doc, &format!("old {i}"), None)
+                    .expect("record"),
+            );
+        }
+        assert_eq!(history.list(&doc).len(), 6);
+
+        let fresh = history
+            .record_with_limit(&doc, "fresh", None, 3)
+            .expect("record with limit");
+        let listed = history.list(&doc);
+        let ids: Vec<&str> = listed.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                fresh.id.as_str(),
+                entries[5].id.as_str(),
+                entries[4].id.as_str()
+            ]
+        );
+        assert_eq!(history.read(&doc, &fresh.id).expect("fresh body"), "fresh");
+        assert_eq!(
+            history.read(&doc, &entries[5].id).expect("kept body"),
+            "old 5"
+        );
+        assert_eq!(
+            history.read(&doc, &entries[4].id).expect("kept body"),
+            "old 4"
+        );
+        for dropped in &entries[..4] {
+            assert!(history.read(&doc, &dropped.id).is_err());
+            assert!(!history.doc_dir(&doc).join(&dropped.file).exists());
+        }
+    }
+
+    #[test]
+    fn record_keeps_only_the_default_snapshot_limit() {
+        let dir = TempDir::new("record-default-limit");
+        let mut history = history(&dir);
+        let doc = dir.path().join("note.md");
+
+        let mut entries = Vec::new();
+        for i in 0..DEFAULT_SNAPSHOT_LIMIT + 3 {
+            entries.push(
+                history
+                    .record(&doc, &format!("version {i}"), None)
+                    .expect("record"),
+            );
+        }
+
+        let listed = history.list(&doc);
+        assert_eq!(listed.len(), DEFAULT_SNAPSHOT_LIMIT);
+        assert_eq!(
+            listed.first().expect("newest").id,
+            entries.last().expect("last").id
+        );
+        let oldest = listed.last().expect("oldest kept");
+        assert_eq!(oldest.id, entries[3].id);
+        assert_eq!(
+            history.read(&doc, &oldest.id).expect("oldest body"),
+            "version 3"
+        );
+        for dropped in &entries[..3] {
+            assert!(history.read(&doc, &dropped.id).is_err());
+            assert!(!history.doc_dir(&doc).join(&dropped.file).exists());
+        }
     }
 }

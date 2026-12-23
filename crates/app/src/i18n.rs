@@ -196,6 +196,8 @@ pub struct Strings {
     /// Title of the window that offers unsaved buffers found after a crash.
     pub recovery_title: &'static str,
     pub recovery_body: &'static str,
+    /// Shown when the crash-recovery snapshot exists but cannot be read.
+    pub recovery_unreadable: &'static str,
     pub discard: &'static str,
     /// Shown instead of an OS message when a file is not text.
     pub not_text: &'static str,
@@ -414,6 +416,7 @@ pub static EN: Strings = Strings {
     error_title: "Error",
     recovery_title: "Recover Unsaved Work",
     recovery_body: "These buffers were open when ColaMD ended unexpectedly:",
+    recovery_unreadable: "The crash-recovery snapshot could not be read. ColaMD has left it untouched and will not overwrite it. Back it up or move it before restarting ColaMD to resume crash recovery.",
     discard: "Discard",
     not_text: "Not a text file",
     close: "Close",
@@ -577,6 +580,7 @@ pub static ZH: Strings = Strings {
     error_title: "错误",
     recovery_title: "恢复未保存的内容",
     recovery_body: "上次 ColaMD 意外退出时，这些内容还没保存：",
+    recovery_unreadable: "无法读取崩溃恢复快照。ColaMD 已保留该文件，不会覆盖它；请先备份或移走它，再重启 ColaMD，以恢复崩溃保护。",
     discard: "放弃",
     not_text: "不是文本文件",
     close: "关闭",

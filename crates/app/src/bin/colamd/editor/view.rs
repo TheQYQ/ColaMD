@@ -60,6 +60,8 @@ pub struct Page {
     pub typewriter: bool,
     /// Show the text but refuse edits; selection and copying still work.
     pub readonly: bool,
+    /// Skip laying out segments and tables far outside the scroll viewport.
+    pub virtualize: bool,
 }
 
 /// Draws the document on the page column: at most `content_max_width` wide,
@@ -500,20 +502,359 @@ fn text_view(
 
 /// Non-table byte ranges in source order, including their original newlines.
 pub(crate) fn segments(text: &str) -> Vec<Range<usize>> {
+    segments_without_tables(text.len(), &table_model::tables(text))
+}
+
+fn segments_without_tables(
+    text_len: usize,
+    tables: &[table_model::TableBlock],
+) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut at = 0;
-    for table in table_model::tables(text) {
+    for table in tables {
         if at < table.range.start {
             out.push(at..table.range.start);
         }
         at = table.range.end;
     }
-    if at < text.len() {
-        out.push(at..text.len());
+    if at < text_len {
+        out.push(at..text_len);
     }
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VirtualKind {
+    Segment(usize),
+    Table(usize),
+}
+
+struct VirtualItem {
+    kind: VirtualKind,
+    range: Range<usize>,
+    char_start: usize,
+    char_end: usize,
+}
+
+#[derive(Clone, Default)]
+struct VirtualEntry {
+    hash: u64,
+    height: Option<f32>,
+    estimate: f32,
+}
+
+#[derive(Clone, Default)]
+struct VirtualCache {
+    width: u32,
+    font: u32,
+    typography: u64,
+    revision: u64,
+    entries: Vec<VirtualEntry>,
+    scroll: Option<VirtualScroll>,
+}
+
+impl VirtualCache {
+    // These values are the view context for one frame; passing them through
+    // avoids inventing a second state object duplicating `Page` and `Tokens`.
+    #[allow(clippy::too_many_arguments)]
+    fn prepare(
+        &mut self,
+        text: &str,
+        items: &[VirtualItem],
+        tables: &[table_model::TableBlock],
+        tokens: &Tokens,
+        font_size: f32,
+        width: f32,
+        revision: u64,
+    ) {
+        let cache = self;
+        let width_bits = width.to_bits();
+        let font_bits = font_size.to_bits();
+        let typography = typography_hash(tokens);
+        let key_changed =
+            cache.width != width_bits || cache.font != font_bits || cache.typography != typography;
+        if key_changed || cache.revision != revision || cache.entries.len() != items.len() {
+            let old = std::mem::take(&mut cache.entries);
+            let reuse = !key_changed;
+            cache.entries = items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    let hash = virtual_hash(text, item);
+                    if reuse
+                        && let Some(previous) = old.get(index)
+                        && previous.hash == hash
+                    {
+                        return previous.clone();
+                    }
+                    VirtualEntry {
+                        hash,
+                        height: None,
+                        estimate: estimate_item_height(
+                            text, item, tables, tokens, font_size, width,
+                        ),
+                    }
+                })
+                .collect();
+        }
+        cache.width = width_bits;
+        cache.font = font_bits;
+        cache.typography = typography;
+        cache.revision = revision;
+    }
+}
+
+/// A jump keeps correcting its offset while newly measured items above the
+/// target change the virtual layout. It ends once the target has stayed
+/// centered for a few frames or the user takes over input.
+#[derive(Clone)]
+struct VirtualScroll {
+    range: Range<usize>,
+    last_y: Option<f32>,
+    stable: u8,
+    revision: u64,
+    epoch: u64,
+    pass: u64,
+}
+
+fn virtual_cache_id(id: egui::Id) -> egui::Id {
+    id.with("editor-virtual-heights")
+}
+
+const FNV_OFFSET: u64 = 0xcbf29ce484222325;
+
+fn fnv_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn typography_hash(tokens: &Tokens) -> u64 {
+    let t = &tokens.typography;
+    let mut hash = FNV_OFFSET;
+    for value in [
+        t.body,
+        t.code,
+        t.h1,
+        t.h2,
+        t.h3,
+        t.h4,
+        t.h5,
+        t.h6,
+        t.line_height_body,
+        t.line_height_code,
+        t.line_height_heading,
+    ] {
+        hash = fnv_bytes(hash, &value.to_bits().to_le_bytes());
+    }
+    for value in [
+        tokens.control.space_xs,
+        tokens.control.space_sm,
+        tokens.control.space_md,
+        tokens.control.space_lg,
+    ] {
+        hash = fnv_bytes(hash, &value.to_bits().to_le_bytes());
+    }
+    hash
+}
+
+fn virtual_items(
+    text: &str,
+    ranges: &[Range<usize>],
+    tables: &[table_model::TableBlock],
+) -> Vec<VirtualItem> {
+    let mut items = Vec::with_capacity(ranges.len() + tables.len());
+    let mut segment = 0;
+    let mut table = 0;
+    let mut chars = 0usize;
+    if ranges.is_empty() && tables.is_empty() {
+        items.push(VirtualItem {
+            kind: VirtualKind::Segment(0),
+            range: 0..0,
+            char_start: 0,
+            char_end: 0,
+        });
+    }
+    loop {
+        let next_segment = ranges.get(segment).map(|range| (range.start, 0u8));
+        let next_table = tables.get(table).map(|table| (table.range.start, 1u8));
+        let Some((_, kind)) = next_segment.into_iter().chain(next_table).min() else {
+            break;
+        };
+        let (kind, range) = if kind == 0 {
+            let range = ranges[segment].clone();
+            segment += 1;
+            (VirtualKind::Segment(segment - 1), range)
+        } else {
+            let range = tables[table].range.clone();
+            table += 1;
+            (VirtualKind::Table(table - 1), range)
+        };
+        let count = text[range.clone()].chars().count();
+        let char_start = chars;
+        chars += count;
+        items.push(VirtualItem {
+            kind,
+            range,
+            char_start,
+            char_end: chars,
+        });
+    }
+    items
+}
+
+fn virtual_hash(text: &str, item: &VirtualItem) -> u64 {
+    let tag = match item.kind {
+        VirtualKind::Segment(_) => 0u8,
+        VirtualKind::Table(_) => 1u8,
+    };
+    let hash = fnv_bytes(FNV_OFFSET, &[tag]);
+    fnv_bytes(hash, text[item.range.clone()].as_bytes())
+}
+
+fn estimated_line_width(line: &str, size: f32) -> f32 {
+    let mut width = 0.0;
+    for ch in line.chars() {
+        width += match ch {
+            '\t' => 2.0,
+            ' ' => 0.33,
+            c if c.is_ascii() => {
+                if c.is_ascii_punctuation() {
+                    0.38
+                } else {
+                    0.56
+                }
+            }
+            c if (c as u32) >= 0x2e80 => 1.0,
+            _ => 0.56,
+        } * size;
+    }
+    width
+}
+
+fn estimate_segment_height(
+    source: &str,
+    font_size: f32,
+    width: f32,
+    tokens: &Tokens,
+    tokens_typography: &colamd_theme::Typography,
+) -> f32 {
+    let scale = font_size / tokens_typography.body;
+    let usable = (width - 8.0).max(32.0);
+    let mut height = 0.0;
+    let mut in_code = false;
+    for line in source.split('\n') {
+        let trimmed = line.trim_start();
+        let fence = trimmed.starts_with("```") || trimmed.starts_with("~~~");
+        if fence && !in_code {
+            in_code = true;
+            continue;
+        }
+        if fence && in_code {
+            in_code = false;
+            continue;
+        }
+        if in_code {
+            let size = tokens_typography.code * scale;
+            let rows = (estimated_line_width(line, size) / usable).ceil().max(1.0);
+            height += rows * size * tokens_typography.line_height_code;
+            continue;
+        }
+        if line.trim().is_empty() {
+            height += tokens.control.space_lg;
+            continue;
+        }
+        let heading = trimmed.chars().take_while(|ch| *ch == '#').count().min(6);
+        let (size, line_height) = if heading > 0 && trimmed.chars().nth(heading) == Some(' ') {
+            let size = match heading {
+                1 => tokens_typography.h1,
+                2 => tokens_typography.h2,
+                3 => tokens_typography.h3,
+                4 => tokens_typography.h4,
+                5 => tokens_typography.h5,
+                _ => tokens_typography.h6,
+            } * scale;
+            (size, tokens_typography.line_height_heading)
+        } else {
+            (font_size, tokens_typography.line_height_body)
+        };
+        let content = if heading > 0 && trimmed.chars().nth(heading) == Some(' ') {
+            trimmed[heading + 1..].trim_end_matches('\r')
+        } else {
+            line.trim_end_matches('\r')
+        };
+        let rows = (estimated_line_width(content, size) / usable)
+            .ceil()
+            .max(1.0);
+        height += rows * size * line_height;
+        if trimmed.starts_with("![") && trimmed.contains("](") {
+            height += 320.0;
+        }
+    }
+    height
+}
+
+fn estimate_item_height(
+    text: &str,
+    item: &VirtualItem,
+    tables: &[table_model::TableBlock],
+    tokens: &Tokens,
+    font_size: f32,
+    width: f32,
+) -> f32 {
+    match item.kind {
+        VirtualKind::Segment(_) => estimate_segment_height(
+            &text[item.range.clone()],
+            font_size,
+            width,
+            tokens,
+            &tokens.typography,
+        ),
+        VirtualKind::Table(index) => {
+            let block = &tables[index];
+            let rows = 1 + block.body.len();
+            let row_height = font_size * tokens.typography.line_height_body + 12.0;
+            tokens.control.space_xs + tokens.control.space_sm + rows as f32 * row_height
+        }
+    }
+}
+
+fn item_has_pending(item: &VirtualItem, pending: &table_grid::PendingSelection) -> bool {
+    if pending.range.is_empty() {
+        item.char_start <= pending.range.start && pending.range.start <= item.char_end
+    } else {
+        item.char_start < pending.range.end && pending.range.start < item.char_end
+    }
+}
+
+fn virtual_item_visible(
+    top: f32,
+    measured: Option<f32>,
+    estimate: f32,
+    clip: Rect,
+    margin: f32,
+) -> bool {
+    let above = clip.top() - margin;
+    let below = clip.bottom() + margin;
+    if top > below {
+        false
+    } else if let Some(height) = measured {
+        top + height >= above
+    } else if top >= above {
+        // Anything unmeasured below (or beside) the viewport is mounted, so an
+        // underestimated offset cannot skip past a real block.
+        true
+    } else {
+        // For an unmeasured block above, leave twice its estimate as a safety
+        // margin before trusting an estimate to skip it.
+        top + estimate * 2.0 + 64.0 >= above
+    }
+}
+
+// The editor passes its current view context straight through; grouping these
+// values into another struct would only duplicate the state owned by the page.
 #[allow(clippy::too_many_arguments)]
 fn segmented_view(
     ui: &mut Ui,
@@ -527,7 +868,20 @@ fn segmented_view(
     mut grid: GridState,
 ) {
     let id = edit_id(tab.id);
-    let pending = page.jump.as_ref().map(|jump| {
+    let spans = document_spans(ui.ctx(), id, tab, false);
+    let ranges = segments_without_tables(tab.text.len(), &tables);
+    let revision = tab.revision;
+    let pass = ui.ctx().cumulative_pass_nr();
+    let mut replacements: Vec<(Range<usize>, String)> = Vec::new();
+    let document_spans = spans;
+    let items = virtual_items(&tab.text, &ranges, &tables);
+    let mut cache = ui
+        .data(|data| data.get_temp::<VirtualCache>(virtual_cache_id(id)))
+        .unwrap_or_default();
+    cache.prepare(
+        &tab.text, &items, &tables, tokens, font_size, width, revision,
+    );
+    let jump = page.jump.as_ref().map(|jump| {
         let range = match jump {
             Jump::Line(line) => {
                 let start = line_start(&tab.text, *line);
@@ -539,82 +893,135 @@ fn segmented_view(
         };
         table_grid::PendingSelection { range, focus: true }
     });
-    if let Some(pending) = &pending {
-        grid.pending = Some(pending.clone());
-    }
-
-    let spans = document_spans(ui.ctx(), id, tab, false);
-    let ranges = segments(&tab.text);
-    let mut segment_index = 0usize;
-    let mut table_index = 0usize;
-    let mut at = 0usize;
-    let revision = tab.revision;
-    let mut replacements: Vec<(Range<usize>, String)> = Vec::new();
-    let document_spans = spans;
-
-    while at < tab.text.len() || (ranges.is_empty() && tables.is_empty()) {
-        if let Some(range) = ranges.get(segment_index).cloned()
-            && range.start == at
-        {
-            let outcome = segment_editor(
-                ui,
-                tab,
-                id,
-                &range,
-                segment_index,
-                &document_spans.spans,
-                images,
-                tokens,
-                font_size,
-                width,
-                page,
-                &mut grid,
-                &mut replacements,
-            );
-            let _ = outcome;
-            at = range.end;
-            segment_index += 1;
+    if let Some(jump) = jump {
+        cache.scroll = Some(VirtualScroll {
+            range: jump.range.clone(),
+            last_y: None,
+            stable: 0,
+            revision,
+            epoch: grid.epoch,
+            pass,
+        });
+        grid.pending = Some(jump);
+    } else if let Some(scroll) = cache.scroll.clone() {
+        // A command's pending selection outranks the correction pass, and a
+        // correction only belongs to the document state that started it.
+        let stale = grid.pending.is_some()
+            || !page.virtualize
+            || scroll.revision != revision
+            || scroll.epoch != grid.epoch
+            || pass.saturating_sub(scroll.pass) > 1;
+        let manual = ui.input(|input| {
+            input.pointer.any_down()
+                || input.modifiers.any()
+                || !input.keys_down.is_empty()
+                || input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Text(_)
+                            | egui::Event::Key { pressed: true, .. }
+                            | egui::Event::PointerButton { pressed: true, .. }
+                            | egui::Event::MouseWheel { .. }
+                            | egui::Event::Ime(_)
+                            | egui::Event::Touch { .. }
+                    )
+                })
+        });
+        if stale || manual {
+            cache.scroll = None;
+        } else {
+            grid.pending = Some(table_grid::PendingSelection {
+                range: scroll.range,
+                focus: false,
+            });
         }
-        if let Some(table) = tables.get(table_index)
-            && table.range.start == at
-        {
-            let pending = grid.pending.clone();
-            let output = table_grid::show_table(
-                ui,
-                id,
-                &tab.text,
-                table_index,
-                table,
-                tokens,
-                font_size,
-                width,
-                &mut grid,
-                pending.as_ref(),
-                page.readonly,
-            );
-            for edit in output.edits {
-                replacements.push((edit.range, edit.encoded));
+    }
+    let clip = ui.clip_rect();
+    let margin = (clip.height() * 0.5).max(120.0);
+    let mut target_rect = None;
+
+    for (index, item) in items.iter().enumerate() {
+        let top = ui.cursor().top();
+        let entry = &cache.entries[index];
+        let estimate = entry.height.unwrap_or(entry.estimate);
+        let pending = grid.pending.clone();
+        let pending = pending
+            .as_ref()
+            .is_some_and(|pending| item_has_pending(item, pending));
+        // Only a widget that still owns focus may pin its off-screen item in
+        // the layout; the last active index alone goes stale when focus leaves.
+        let focused = match item.kind {
+            VirtualKind::Segment(segment) => {
+                grid.active_segment == Some(segment)
+                    && grid.active_cell.is_none()
+                    && ui.memory(|memory| {
+                        memory.has_focus(table_grid::segment_id(id, grid.epoch, segment))
+                    })
             }
-            if output.handled {
-                grid.pending = None;
-                if let Some(rect) = output.scroll {
-                    ui.scroll_to_rect(rect, Some(Align::Center));
+            VirtualKind::Table(table) => grid
+                .active_cell
+                .filter(|cell| cell.table == table)
+                .is_some_and(|cell| {
+                    ui.memory(|memory| memory.has_focus(table_grid::cell_id(id, grid.epoch, cell)))
+                }),
+        };
+        let visible = !page.virtualize
+            || virtual_item_visible(top, entry.height, entry.estimate, clip, margin);
+        if !pending && !focused && !visible {
+            ui.add_space(estimate.max(1.0));
+            continue;
+        }
+
+        match item.kind {
+            VirtualKind::Segment(segment_index) => {
+                if let Some(rect) = segment_editor(
+                    ui,
+                    tab,
+                    id,
+                    &item.range,
+                    segment_index,
+                    &document_spans.spans,
+                    images,
+                    tokens,
+                    font_size,
+                    width,
+                    page,
+                    &mut grid,
+                    &mut replacements,
+                ) {
+                    target_rect = Some(rect);
                 }
             }
-            at = table.range.end;
-            table_index += 1;
-        }
-        let next_segment = ranges.get(segment_index).map(|range| range.start);
-        let next_table = tables.get(table_index).map(|table| table.range.start);
-        let next = [next_segment, next_table].into_iter().flatten().min();
-        match next {
-            Some(next) if next > at => {
-                ui.allocate_space(Vec2::new(width, 8.0));
-                at = next;
+            VirtualKind::Table(table_index) => {
+                let table = &tables[table_index];
+                let pending = grid.pending.clone();
+                let output = table_grid::show_table(
+                    ui,
+                    id,
+                    &tab.text,
+                    table_index,
+                    table,
+                    tokens,
+                    font_size,
+                    width,
+                    &mut grid,
+                    pending.as_ref(),
+                    page.readonly,
+                );
+                for edit in output.edits {
+                    replacements.push((edit.range, edit.encoded));
+                }
+                if output.handled {
+                    grid.pending = None;
+                    if let Some(rect) = output.scroll {
+                        ui.scroll_to_rect(rect, Some(Align::Center));
+                        target_rect = Some(rect);
+                    }
+                }
             }
-            Some(_) => {}
-            None => break,
         }
+        let measured = (ui.cursor().top() - top).max(1.0);
+        cache.entries[index].height = Some(measured);
     }
 
     let edited = !replacements.is_empty();
@@ -627,10 +1034,36 @@ fn segmented_view(
     if tab.revision == revision && edited {
         tab.edited();
     }
+    let mut keep_scrolling = false;
+    if let Some(rect) = target_rect
+        && let Some(scroll) = cache.scroll.as_mut()
+    {
+        let y = rect.center().y;
+        if scroll
+            .last_y
+            .is_some_and(|last_y| (last_y - y).abs() <= 0.5)
+        {
+            scroll.stable += 1;
+        } else {
+            scroll.stable = 0;
+            scroll.last_y = Some(y);
+        }
+        keep_scrolling = scroll.stable < 2;
+    }
+    if keep_scrolling {
+        if let Some(scroll) = cache.scroll.as_mut() {
+            scroll.pass = ui.ctx().cumulative_pass_nr();
+        }
+        ui.ctx().request_repaint();
+    } else {
+        cache.scroll = None;
+    }
+    ui.data_mut(|data| data.insert_temp(virtual_cache_id(id), cache));
     grid.pending = None;
     table_grid::store_state(ui.ctx(), id, grid);
 }
 
+// Kept alongside the segmented loop it serves; the parameters mirror that loop.
 #[allow(clippy::too_many_arguments)]
 fn segment_editor(
     ui: &mut Ui,
@@ -646,7 +1079,7 @@ fn segment_editor(
     page: &Page,
     grid: &mut GridState,
     replacements: &mut Vec<(Range<usize>, String)>,
-) -> bool {
+) -> Option<Rect> {
     let original = &tab.text[global.clone()];
     let global_start = char_index(&tab.text, global.start);
     let widget_id = table_grid::segment_id(id, grid.epoch, index);
@@ -659,7 +1092,6 @@ fn segment_editor(
         (start <= local_chars && end <= local_chars && pending.range.start >= global_start)
             .then_some(start..end)
     });
-    let mut jumped = false;
     if let Some(range) = target.clone() {
         let range = if range.is_empty() {
             CCursorRange::one(CCursor::new(range.start))
@@ -675,7 +1107,6 @@ fn segment_editor(
         grid.active_cell = None;
         grid.selection =
             Some((global_start + range.primary.index)..(global_start + range.primary.index));
-        jumped = true;
     } else if state.cursor.char_range().is_none() {
         state
             .cursor
@@ -850,15 +1281,15 @@ fn segment_editor(
         };
         paint_matches(ui, output.galley_pos, &output.galley, &local_found, tokens);
     }
-    if target.is_some() {
-        let caret = target.as_ref().map_or(0, |range| range.start);
+    target.as_ref().map(|range| {
+        let caret = range.start;
         let rect = output
             .galley
             .pos_from_ccursor(CCursor::new(caret))
             .translate(output.galley_pos.to_vec2());
         ui.scroll_to_rect(rect, Some(Align::Center));
-    }
-    jumped
+        rect
+    })
 }
 
 /// Document char range of the focused widget in segmented mode.
@@ -1535,14 +1966,16 @@ fn row_baseline(galley: &Galley, at: Rect, font_size: f32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use eframe::egui;
+    use eframe::egui::Rect;
     use eframe::egui::text::CCursor;
     use eframe::egui::text_selection::CCursorRange;
     use eframe::egui::widgets::text_edit::TextEditState;
 
     use super::table_grid;
     use super::{
-        Images, Jump, Page, char_index, edit_id, fitted, history_available, history_step, line_at,
-        link_to_open, link_under_pointer, page_padding, resolve, segment_link, segments,
+        Images, Jump, Page, VirtualCache, VirtualScroll, char_index, edit_id, fitted,
+        history_available, history_step, line_at, link_to_open, link_under_pointer, page_padding,
+        resolve, segment_link, segments, virtual_cache_id, virtual_item_visible, virtual_items,
     };
     use crate::commands::table_model;
     use colamd_theme::Tokens;
@@ -1780,6 +2213,31 @@ mod tests {
         assert!(!undoer.has_redo(&c));
         undoer.feed_state(2.5, &c);
         assert_eq!(undoer.undo(&c).cloned().unwrap(), a);
+    }
+
+    #[test]
+    fn default_undoer_keeps_the_newest_hundred_full_text_points() {
+        use eframe::egui::util::undoer::Undoer;
+
+        let mut undoer: Undoer<(CCursorRange, String)> = Undoer::default();
+        let at =
+            |index: usize, text: &str| (CCursorRange::one(CCursor::new(index)), text.to_owned());
+        for i in 0..150 {
+            undoer.add_undo(&at(i, &format!("text {i}")));
+        }
+
+        let mut current = at(149, "text 149");
+        let mut steps = 0;
+        let mut oldest = current.clone();
+        while let Some(previous) = undoer.undo(&current).cloned() {
+            current = previous;
+            oldest = current.clone();
+            steps += 1;
+        }
+        // egui's default keeps 100 states, so the newest one has 99 steps back.
+        assert_eq!(steps, 99);
+        assert_eq!(oldest.1, "text 50");
+        assert_eq!(undoer.redo(&current).cloned().expect("redo").1, "text 51");
     }
 
     #[test]
@@ -2471,5 +2929,537 @@ mod tests {
             .expect("the segment paints its paragraph");
         assert_painted_fits(galley, "segment");
         assert_painted_hangs(galley, "segment");
+    }
+
+    fn virtual_run(
+        ctx: &egui::Context,
+        tab: &mut crate::tabs::Tab,
+        tokens: &Tokens,
+        images: &mut Images,
+        page: &Page,
+        at: f64,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            time: Some(at),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 800.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(("editor scroll", tab.id))
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| {
+                        super::show(ui, tab, tokens, 16.0, page, images);
+                    });
+            });
+        })
+    }
+
+    fn virtual_marker_pos(shape: &egui::Shape, marker: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(text) => {
+                let at = text.galley.text().find(marker)?;
+                let chars = text.galley.text()[..at].chars().count();
+                Some(
+                    text.galley
+                        .pos_from_ccursor(CCursor::new(chars))
+                        .translate(text.pos.to_vec2())
+                        .left_top(),
+                )
+            }
+            egui::Shape::Vec(shapes) => shapes
+                .iter()
+                .find_map(|shape| virtual_marker_pos(shape, marker)),
+            _ => None,
+        }
+    }
+
+    fn virtual_marker(output: &egui::FullOutput, marker: &str) -> Option<egui::Pos2> {
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| virtual_marker_pos(&clipped.shape, marker))
+    }
+
+    fn virtualization_text() -> String {
+        let mut text = String::from("TOP_MARKER\n\n| k | v |\n| --- | --- |\n| a | b |\n\n");
+        for index in 0..40 {
+            text.push_str(&format!(
+                "filler paragraph {index} with enough words to take one full line in the editor.\n\n| k | v |\n| --- | --- |\n| a | b |\n\n"
+            ));
+        }
+        text.push_str("FAR_TARGET_HEADING\n\nAfter the far target.\n");
+        for index in 0..20 {
+            text.push_str(&format!(
+                "trailing paragraph {index} leaves room below the target for a centered jump.\n\n"
+            ));
+        }
+        text
+    }
+
+    #[test]
+    fn virtualization_skips_far_segments_and_jumps_to_them() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let text = virtualization_text();
+        let target_line = text
+            .lines()
+            .position(|line| line == "FAR_TARGET_HEADING")
+            .unwrap();
+        let target_byte = text.find("FAR_TARGET_HEADING").unwrap();
+        let target_char = char_index(&text, target_byte);
+        let mut tab = crate::tabs::Tab::new(91);
+        tab.text = text;
+        let initial = Page {
+            virtualize: true,
+            ..Page::default()
+        };
+        let first = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, 0.0, vec![]);
+        assert!(virtual_marker(&first, "TOP_MARKER").is_some());
+        assert!(
+            virtual_marker(&first, "FAR_TARGET_HEADING").is_none(),
+            "the first frame must not lay out far-away segments"
+        );
+
+        let jump = Page {
+            jump: Some(Jump::Line(target_line)),
+            virtualize: true,
+            ..Page::default()
+        };
+        let mut at = 0.02;
+        let mut frame = virtual_run(&ctx, &mut tab, &tokens, &mut images, &jump, at, vec![]);
+        let mut seen = None;
+        for _ in 0..60 {
+            if let Some(pos) = virtual_marker(&frame, "FAR_TARGET_HEADING") {
+                seen = Some(pos);
+            }
+            at += 0.02;
+            frame = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, at, vec![]);
+            if let Some(pos) = virtual_marker(&frame, "FAR_TARGET_HEADING") {
+                seen = Some(pos);
+            }
+        }
+        let pos = seen.expect("the target segment is mounted after the jump");
+        assert!(
+            (300.0..500.0).contains(&pos.y),
+            "the target rests inside the viewport: {pos:?}"
+        );
+        assert_eq!(
+            super::selection(&ctx, edit_id(tab.id)),
+            target_char..target_char
+        );
+        assert!(super::has_editor_focus(&ctx, edit_id(tab.id)));
+    }
+
+    #[test]
+    fn virtualization_keeps_an_off_screen_focus_alive_while_scrolling() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let text = virtualization_text();
+        let target_line = text
+            .lines()
+            .position(|line| line == "FAR_TARGET_HEADING")
+            .unwrap();
+        let target_byte = text.find("FAR_TARGET_HEADING").unwrap();
+        let target_char = char_index(&text, target_byte);
+        let mut tab = crate::tabs::Tab::new(92);
+        tab.text = text;
+        let initial = Page {
+            virtualize: true,
+            ..Page::default()
+        };
+        let jump = Page {
+            jump: Some(Jump::Line(target_line)),
+            virtualize: true,
+            ..Page::default()
+        };
+        let mut at = 0.02;
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &jump, at, vec![]);
+        for _ in 0..30 {
+            at += 0.02;
+            let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, at, vec![]);
+        }
+        assert_eq!(
+            super::selection(&ctx, edit_id(tab.id)),
+            target_char..target_char
+        );
+        assert!(super::has_editor_focus(&ctx, edit_id(tab.id)));
+
+        let mut frame = None;
+        for _ in 0..20 {
+            at += 0.02;
+            let events = vec![
+                egui::Event::PointerMoved(egui::pos2(500.0, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 2000.0),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            frame = Some(virtual_run(
+                &ctx,
+                &mut tab,
+                &tokens,
+                &mut images,
+                &initial,
+                at,
+                events,
+            ));
+        }
+        let frame = frame.unwrap();
+        let top = virtual_marker(&frame, "TOP_MARKER").expect("scrolled back to the top");
+        assert!(
+            top.y >= 0.0 && top.y < 800.0,
+            "top marker is visible: {top:?}"
+        );
+        assert_eq!(
+            super::selection(&ctx, edit_id(tab.id)),
+            target_char..target_char
+        );
+        assert!(super::has_editor_focus(&ctx, edit_id(tab.id)));
+        at += 0.02;
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &initial,
+            at,
+            vec![egui::Event::Text("Z".to_owned())],
+        );
+        assert!(
+            tab.text.contains("ZFAR_TARGET_HEADING"),
+            "typing still reaches the focused off-screen segment"
+        );
+        assert_eq!(
+            super::selection(&ctx, edit_id(tab.id)),
+            (target_char + 1)..(target_char + 1)
+        );
+    }
+
+    #[test]
+    fn virtualization_finds_and_focuses_a_far_table_cell() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut text = String::new();
+        for index in 0..30 {
+            text.push_str(&format!(
+                "paragraph {index} before the target table.\n\n| k | v |\n| --- | --- |\n| a | b |\n\n"
+            ));
+        }
+        text.push_str(
+            "target table:\n\n| name | note |\n| --- | --- |\n| CELL_TARGET_anchor | value |\n\n",
+        );
+        for index in 0..20 {
+            text.push_str(&format!(
+                "trailing paragraph {index} leaves room below the target table.\n\n"
+            ));
+        }
+        let target_byte = text.find("CELL_TARGET").unwrap();
+        let target_end = target_byte + "CELL_TARGET".len();
+        let target_char = char_index(&text, target_byte);
+        let target_end_char = char_index(&text, target_end);
+        let mut tab = crate::tabs::Tab::new(93);
+        tab.text = text;
+        let initial = Page {
+            virtualize: true,
+            ..Page::default()
+        };
+        let jump = Page {
+            jump: Some(Jump::Range(target_byte..target_end)),
+            virtualize: true,
+            ..Page::default()
+        };
+        let mut at = 0.02;
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &jump, at, vec![]);
+        for _ in 0..60 {
+            at += 0.02;
+            let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, at, vec![]);
+        }
+        assert_eq!(
+            super::selection(&ctx, edit_id(tab.id)),
+            target_char..target_end_char
+        );
+        assert!(super::has_editor_focus(&ctx, edit_id(tab.id)));
+
+        for _ in 0..20 {
+            at += 0.02;
+            let events = vec![
+                egui::Event::PointerMoved(egui::pos2(500.0, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 2000.0),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, at, events);
+        }
+        assert!(super::has_editor_focus(&ctx, edit_id(tab.id)));
+        at += 0.02;
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &initial,
+            at,
+            vec![egui::Event::Text("Z".to_owned())],
+        );
+        assert!(
+            tab.text.contains("Z_anchor"),
+            "typing replaces the selected text in the off-screen cell"
+        );
+        assert_eq!(
+            super::selection(&ctx, edit_id(tab.id)),
+            (target_char + 1)..(target_char + 1)
+        );
+    }
+
+    #[test]
+    fn virtual_cache_reuses_heights_until_key_or_content_changes() {
+        let tokens = Tokens::light();
+        let mut text = String::from(
+            "first paragraph.\n\n| k | v |\n| --- | --- |\n| a | b |\n\nlast paragraph.\n",
+        );
+        let tables = table_model::tables(&text);
+        let ranges = segments(&text);
+        let items = virtual_items(&text, &ranges, &tables);
+        let mut cache = VirtualCache::default();
+        cache.prepare(&text, &items, &tables, &tokens, 16.0, 500.0, 1);
+        assert_eq!(cache.entries[0].height, None);
+        cache.entries[0].height = Some(123.0);
+        cache.prepare(&text, &items, &tables, &tokens, 16.0, 500.0, 2);
+        assert_eq!(cache.entries[0].height, Some(123.0));
+
+        text = text.replace("first", "other");
+        let tables = table_model::tables(&text);
+        let ranges = segments(&text);
+        let items = virtual_items(&text, &ranges, &tables);
+        cache.prepare(&text, &items, &tables, &tokens, 16.0, 500.0, 3);
+        assert_eq!(cache.entries[0].height, None);
+        cache.entries[0].height = Some(456.0);
+        cache.prepare(&text, &items, &tables, &tokens, 16.0, 600.0, 3);
+        assert_eq!(cache.entries[0].height, None);
+    }
+
+    fn virtual_scroll(ctx: &egui::Context, id: egui::Id) -> Option<VirtualScroll> {
+        ctx.data(|data| data.get_temp::<VirtualCache>(virtual_cache_id(id)))
+            .and_then(|cache| cache.scroll)
+    }
+
+    #[test]
+    fn explicit_selection_outranks_virtual_scroll_correction() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let text = virtualization_text();
+        let target_line = text
+            .lines()
+            .position(|line| line == "FAR_TARGET_HEADING")
+            .unwrap();
+        let mut tab = crate::tabs::Tab::new(94);
+        tab.text = text.clone();
+        let initial = Page {
+            virtualize: true,
+            ..Page::default()
+        };
+        let jump = Page {
+            jump: Some(Jump::Line(target_line)),
+            virtualize: true,
+            ..Page::default()
+        };
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, 0.0, vec![]);
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &jump, 0.02, vec![]);
+        assert!(virtual_scroll(&ctx, edit_id(tab.id)).is_some());
+
+        let marker = "TOP_MARKER";
+        let start = char_index(&text, text.find(marker).unwrap());
+        let range = start..start + marker.chars().count();
+        table_grid::request_selection(&ctx, edit_id(tab.id), range.clone(), true);
+        let frame = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, 0.04, vec![]);
+        assert_eq!(super::selection(&ctx, edit_id(tab.id)), range);
+        assert!(super::has_editor_focus(&ctx, edit_id(tab.id)));
+        assert!(virtual_marker(&frame, marker).is_some());
+        assert!(virtual_scroll(&ctx, edit_id(tab.id)).is_none());
+    }
+
+    #[test]
+    fn document_edit_cancels_virtual_scroll_correction() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let text = virtualization_text();
+        let target_line = text
+            .lines()
+            .position(|line| line == "FAR_TARGET_HEADING")
+            .unwrap();
+        let mut tab = crate::tabs::Tab::new(95);
+        tab.text = text;
+        let initial = Page {
+            virtualize: true,
+            ..Page::default()
+        };
+        let jump = Page {
+            jump: Some(Jump::Line(target_line)),
+            virtualize: true,
+            ..Page::default()
+        };
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, 0.0, vec![]);
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &jump, 0.02, vec![]);
+        assert!(virtual_scroll(&ctx, edit_id(tab.id)).is_some());
+
+        tab.text.push_str("\nchanged while the jump settles");
+        tab.edited();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, 0.04, vec![]);
+        assert!(virtual_scroll(&ctx, edit_id(tab.id)).is_none());
+    }
+
+    #[test]
+    fn leaving_the_editor_stops_pinning_the_focused_segment() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let text = virtualization_text();
+        let mut tab = crate::tabs::Tab::new(96);
+        tab.text = text.clone();
+        let initial = Page {
+            virtualize: true,
+            ..Page::default()
+        };
+        let range = 0.."TOP_MARKER".chars().count();
+        table_grid::request_selection(&ctx, edit_id(tab.id), range.clone(), true);
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, 0.0, vec![]);
+        assert_eq!(super::selection(&ctx, edit_id(tab.id)), range);
+        assert!(super::has_editor_focus(&ctx, edit_id(tab.id)));
+
+        let mut at = 0.02;
+        for _ in 0..12 {
+            let events = vec![
+                egui::Event::PointerMoved(egui::pos2(500.0, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -2000.0),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, at, events);
+            at += 0.02;
+        }
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("another-widget")));
+        let frame = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, at, vec![]);
+        assert!(
+            virtual_marker(&frame, "TOP_MARKER").is_none(),
+            "focus elsewhere must stop the stale active segment from being mounted"
+        );
+    }
+
+    #[test]
+    fn ime_input_cancels_the_virtual_scroll_correction() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let text = virtualization_text();
+        let target_line = text
+            .lines()
+            .position(|line| line == "FAR_TARGET_HEADING")
+            .unwrap();
+        let mut tab = crate::tabs::Tab::new(97);
+        tab.text = text;
+        let initial = Page {
+            virtualize: true,
+            ..Page::default()
+        };
+        let jump = Page {
+            jump: Some(Jump::Line(target_line)),
+            virtualize: true,
+            ..Page::default()
+        };
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, 0.0, vec![]);
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &jump, 0.02, vec![]);
+        assert!(virtual_scroll(&ctx, edit_id(tab.id)).is_some());
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &initial,
+            0.04,
+            vec![egui::Event::Ime(egui::ImeEvent::Enabled)],
+        );
+        assert!(virtual_scroll(&ctx, edit_id(tab.id)).is_none());
+    }
+
+    #[test]
+    fn a_missing_editor_pass_invalidates_the_virtual_scroll_correction() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let text = virtualization_text();
+        let target_line = text
+            .lines()
+            .position(|line| line == "FAR_TARGET_HEADING")
+            .unwrap();
+        let mut tab = crate::tabs::Tab::new(98);
+        tab.text = text;
+        let initial = Page {
+            virtualize: true,
+            ..Page::default()
+        };
+        let jump = Page {
+            jump: Some(Jump::Line(target_line)),
+            virtualize: true,
+            ..Page::default()
+        };
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, 0.0, vec![]);
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &jump, 0.02, vec![]);
+        let source = Page {
+            source: true,
+            virtualize: true,
+            ..Page::default()
+        };
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &source, 0.04, vec![]);
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, 0.06, vec![]);
+        assert!(virtual_scroll(&ctx, edit_id(tab.id)).is_none());
+    }
+
+    #[test]
+    fn unmeasured_blocks_use_a_conservative_skip_margin() {
+        let clip = Rect::from_min_size(egui::pos2(0.0, 1000.0), egui::vec2(800.0, 600.0));
+        let margin = 300.0;
+        let estimate = 20.0;
+        assert!(virtual_item_visible(600.0, None, estimate, clip, margin));
+        assert!(!virtual_item_visible(500.0, None, estimate, clip, margin));
+        assert!(virtual_item_visible(1400.0, None, estimate, clip, margin));
+        assert!(virtual_item_visible(
+            500.0,
+            Some(250.0),
+            estimate,
+            clip,
+            margin
+        ));
+        assert!(!virtual_item_visible(
+            500.0,
+            Some(150.0),
+            estimate,
+            clip,
+            margin
+        ));
     }
 }

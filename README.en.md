@@ -116,8 +116,9 @@ Dependencies flow one way: `app` → everything; `markdown` → `document`;
 .
 ├── assets/        # embedded fonts (OFL licenses + checksums), icons, 65 themes
 ├── crates/        # the six Cargo workspace members
-├── docs/          # handoff notes, docs index, design/implementation plans, samples
+├── docs/          # handoff notes, docs index, design/implementation plans, benchmarks, samples
 ├── packaging/     # Inno Setup script for the Windows installer
+├── scripts/       # performance-baseline corpus and measurement scripts
 ├── .github/       # CI, release and audit workflows, Dependabot, issue/PR templates
 ├── AGENTS.md      # working instructions for contributors and coding agents
 ├── CONTRIBUTING.md / SECURITY.md / CODE_OF_CONDUCT.md
@@ -132,6 +133,7 @@ Dependencies flow one way: `app` → everything; `markdown` → `document`;
 - [docs/HANDOFF.md](docs/HANDOFF.md) — project status, recent changes, known limitations, technical notes
 - [docs/HANDOFF_PROMPT.md](docs/HANDOFF_PROMPT.md) — handoff prompt for a new agent
 - [CI/CD strengthening design](docs/plans/2026-12-22-cicd-pipeline-design.md) / [implementation plan](docs/plans/2026-12-22-cicd-pipeline.md) — completed pipeline design and implementation record
+- Performance baselines: [initial debug baseline](docs/benchmarks/2026-12-23-baseline.md) · [release root cause and clean close](docs/benchmarks/2026-12-23-release-profile.md) · [segmented viewport virtualization](docs/benchmarks/2026-12-24-viewport-virtualization.md) — startup time, working set, and close; see [scripts/bench/README.md](scripts/bench/README.md) for measurement scope
 - [AGENTS.md](AGENTS.md) — repository conventions for humans and AI agents
 - [CONTRIBUTING.md](CONTRIBUTING.md) — development setup and pull-request process
 - [SECURITY.md](SECURITY.md) / [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — security reporting and code of conduct

@@ -283,9 +283,16 @@ fn is_document(path: &Path) -> bool {
         .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "txt"))
 }
 
-/// The index of the recovery folder, one line per unsaved buffer:
-/// `{id}\t{path or nothing}\t{name}`.
+/// The index of the legacy recovery layout, one line per unsaved buffer:
+/// `{id}\t{path or nothing}\t{name}`; new snapshots use [`RECOVERY_SNAPSHOT`].
 const RECOVERY_INDEX: &str = "recovery.txt";
+
+/// The single snapshot file: `magic`, `count` (u64), then per tab its `id`
+/// (u64), `has path` (u8), optional length-prefixed path, name, and text.
+/// Integers are little-endian; strings are UTF-8 with a u64 byte length, so
+/// tabs, newlines, NULs, and arbitrary Unicode survive unchanged.
+const RECOVERY_SNAPSHOT: &str = "recovery.snapshot";
+const RECOVERY_MAGIC: &[u8] = b"CLMDREC1";
 
 /// An unsaved buffer written to the recovery folder, waiting for the next run.
 #[derive(Debug, Clone, PartialEq)]
@@ -296,35 +303,140 @@ pub struct Recovered {
     pub text: String,
 }
 
-/// Writes every dirty tab into `dir` (an index plus one file per buffer) and
-/// clears it when nothing is dirty, so a crash does not lose the text.
+fn encode_snapshot(tabs: &[&Tab]) -> Vec<u8> {
+    fn put_text(out: &mut Vec<u8>, text: &str) {
+        out.extend_from_slice(&(text.len() as u64).to_le_bytes());
+        out.extend_from_slice(text.as_bytes());
+    }
+
+    let mut out = RECOVERY_MAGIC.to_vec();
+    out.extend_from_slice(&(tabs.len() as u64).to_le_bytes());
+    for tab in tabs {
+        out.extend_from_slice(&tab.id.to_le_bytes());
+        match &tab.path {
+            Some(path) => {
+                out.push(1);
+                put_text(&mut out, &path.to_string_lossy());
+            }
+            None => out.push(0),
+        }
+        put_text(&mut out, tab.name.as_deref().unwrap_or_default());
+        put_text(&mut out, &tab.text);
+    }
+    out
+}
+
+fn decode_snapshot(bytes: &[u8]) -> Option<Vec<Recovered>> {
+    fn take<'a>(bytes: &'a [u8], pos: &mut usize, len: usize) -> Option<&'a [u8]> {
+        let end = pos.checked_add(len)?;
+        let slice = bytes.get(*pos..end)?;
+        *pos = end;
+        Some(slice)
+    }
+    fn read_u64(bytes: &[u8], pos: &mut usize) -> Option<u64> {
+        Some(u64::from_le_bytes(take(bytes, pos, 8)?.try_into().ok()?))
+    }
+    fn read_text(bytes: &[u8], pos: &mut usize) -> Option<String> {
+        let len = usize::try_from(read_u64(bytes, pos)?).ok()?;
+        String::from_utf8(take(bytes, pos, len)?.to_vec()).ok()
+    }
+
+    if bytes.get(..RECOVERY_MAGIC.len())? != RECOVERY_MAGIC {
+        return None;
+    }
+    let mut pos = RECOVERY_MAGIC.len();
+    let count = usize::try_from(read_u64(bytes, &mut pos)?).ok()?;
+    let mut recovered = Vec::new();
+    for _ in 0..count {
+        let id = read_u64(bytes, &mut pos)?;
+        let path = match take(bytes, &mut pos, 1)?[0] {
+            0 => None,
+            1 => Some(PathBuf::from(read_text(bytes, &mut pos)?)),
+            _ => return None,
+        };
+        let name = read_text(bytes, &mut pos)?;
+        let text = read_text(bytes, &mut pos)?;
+        recovered.push(Recovered {
+            id,
+            path,
+            name,
+            text,
+        });
+    }
+    (pos == bytes.len()).then_some(recovered)
+}
+
+/// Deletes files left by the legacy layout. Returns whether the legacy index
+/// is gone, which is what makes old files unrecognisable to [`recover`].
+fn remove_legacy_files(dir: &Path) -> bool {
+    let index_gone = match fs::remove_file(dir.join(RECOVERY_INDEX)) {
+        Ok(()) => true,
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    };
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let legacy_text = name.strip_suffix(".md").is_some_and(|stem| {
+                !stem.is_empty() && stem.bytes().all(|byte| byte.is_ascii_digit())
+            });
+            if legacy_text {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    index_gone
+}
+
+/// Atomically replaces the recovery snapshot with the dirty tabs, or removes
+/// it when nothing is dirty, so a crash does not lose the text.
 pub fn backup(dir: &Path, tabs: &[Tab]) -> io::Result<()> {
     let unsaved: Vec<&Tab> = tabs.iter().filter(|tab| tab.dirty).collect();
-    let _ = fs::remove_dir_all(dir);
     if unsaved.is_empty() {
+        if !dir.exists() {
+            return Ok(());
+        }
+        fs::create_dir_all(dir)?;
+        colamd_fs::atomic_write(&dir.join(RECOVERY_SNAPSHOT), &encode_snapshot(&[]))?;
+        // Commit an empty snapshot before deleting anything, so a crash during
+        // cleanup cannot expose stale legacy files again.
+        if remove_legacy_files(dir) {
+            let _ = fs::remove_dir_all(dir);
+        }
         return Ok(());
     }
     fs::create_dir_all(dir)?;
-    let mut index = String::new();
-    for tab in unsaved {
-        let file = dir.join(format!("{}.md", tab.id));
-        colamd_fs::atomic_write(&file, tab.text.as_bytes())?;
-        let path = tab
-            .path
-            .as_ref()
-            .map_or_else(String::new, |path| path.to_string_lossy().into_owned());
-        let name = tab.name.as_deref().unwrap_or_default();
-        index.push_str(&format!("{}\t{path}\t{name}\n", tab.id));
-    }
-    colamd_fs::atomic_write(&dir.join(RECOVERY_INDEX), index.as_bytes())
+    colamd_fs::atomic_write(&dir.join(RECOVERY_SNAPSHOT), &encode_snapshot(&unsaved))?;
+    // Cleanup is best effort and only starts after the new snapshot is in
+    // place; recover prefers the snapshot over any legacy files left behind.
+    let _ = remove_legacy_files(dir);
+    Ok(())
 }
 
 /// The buffers [`backup`] left behind, if any.
-pub fn recover(dir: &Path) -> Vec<Recovered> {
-    let Ok(index) = fs::read_to_string(dir.join(RECOVERY_INDEX)) else {
-        return Vec::new();
+///
+/// A snapshot that cannot be read or decoded is an error, not "nothing to
+/// recover": the caller must keep the folder untouched so the only copy of
+/// the unsaved text is not overwritten by a later backup.
+pub fn recover(dir: &Path) -> io::Result<Vec<Recovered>> {
+    match fs::read(dir.join(RECOVERY_SNAPSHOT)) {
+        Ok(bytes) => {
+            return decode_snapshot(&bytes).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "recovery snapshot is unreadable",
+                )
+            });
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let index = match fs::read_to_string(dir.join(RECOVERY_INDEX)) {
+        Ok(index) => index,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
     };
-    index
+    Ok(index
         .lines()
         .filter_map(|line| {
             let mut parts = line.splitn(3, '\t');
@@ -339,12 +451,37 @@ pub fn recover(dir: &Path) -> Vec<Recovered> {
                 text,
             })
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("colamd-tabs-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn dirty_tab(id: u64, path: Option<&str>, name: Option<&str>, text: &str) -> Tab {
+        let mut tab = Tab::new(id);
+        tab.path = path.map(PathBuf::from);
+        tab.name = name.map(str::to_owned);
+        tab.text = text.to_owned();
+        tab.edited();
+        tab
+    }
+
+    fn write_legacy(dir: &Path, entries: &[(u64, &str, &str, &str)]) {
+        fs::create_dir_all(dir).unwrap();
+        let mut index = String::new();
+        for (id, path, name, text) in entries {
+            fs::write(dir.join(format!("{id}.md")), text).unwrap();
+            index.push_str(&format!("{id}\t{path}\t{name}\n"));
+        }
+        fs::write(dir.join(RECOVERY_INDEX), index).unwrap();
+    }
 
     #[test]
     fn a_crlf_file_is_edited_with_lf_and_written_back_with_crlf() {
@@ -363,7 +500,7 @@ mod tests {
 
     #[test]
     fn dirty_buffers_survive_in_the_recovery_folder() {
-        let dir = std::env::temp_dir().join("colamd-recovery-test");
+        let dir = scratch("dirty-buffers");
         let mut saved = Tab::new(1);
         saved.text = "saved\n".to_owned();
         let mut unsaved = Tab::new(2);
@@ -372,7 +509,7 @@ mod tests {
         unsaved.edited();
 
         backup(&dir, &[saved, unsaved]).unwrap();
-        let recovered = recover(&dir);
+        let recovered = recover(&dir).unwrap();
         assert_eq!(recovered.len(), 1);
         assert_eq!(recovered[0].id, 2);
         assert_eq!(recovered[0].text, "unsaved\n");
@@ -383,8 +520,196 @@ mod tests {
 
         // Nothing dirty clears the folder.
         backup(&dir, &[]).unwrap();
-        assert!(recover(&dir).is_empty());
+        assert!(recover(&dir).unwrap().is_empty());
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn snapshot_roundtrips_unicode_and_delimiters() {
+        let dir = scratch("roundtrip");
+        let tricky = "标题\t第二列\n第二行 🚀\r\n尾随制表符\t\0结束";
+        let mut tabs = vec![
+            dirty_tab(
+                7,
+                Some("D:\\文档\\笔记\t一\n二.md"),
+                Some("笔记\t初稿\n.md"),
+                tricky,
+            ),
+            dirty_tab(9, None, None, "无路径\n\t😀"),
+        ];
+        let mut clean = Tab::new(11);
+        clean.name = Some("saved.md".to_owned());
+        clean.text = "saved\n".to_owned();
+        tabs.push(clean);
+
+        backup(&dir, &tabs).unwrap();
+
+        assert!(dir.join(RECOVERY_SNAPSHOT).is_file());
+        assert!(!dir.join(RECOVERY_INDEX).exists());
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, [std::ffi::OsString::from(RECOVERY_SNAPSHOT)]);
+        assert_eq!(
+            recover(&dir).unwrap(),
+            vec![
+                Recovered {
+                    id: 7,
+                    path: Some(PathBuf::from("D:\\文档\\笔记\t一\n二.md")),
+                    name: "笔记\t初稿\n.md".to_owned(),
+                    text: tricky.to_owned(),
+                },
+                Recovered {
+                    id: 9,
+                    path: None,
+                    name: String::new(),
+                    text: "无路径\n\t😀".to_owned(),
+                },
+            ]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_recovery_loads_and_new_backup_supersedes_it() {
+        let dir = scratch("legacy");
+        write_legacy(
+            &dir,
+            &[
+                (3, "C:\\notes\\旧稿.md", "旧稿.md", "旧文本\t\n😀"),
+                (4, "", "", "未命名\n"),
+            ],
+        );
+
+        assert_eq!(
+            recover(&dir).unwrap(),
+            vec![
+                Recovered {
+                    id: 3,
+                    path: Some(PathBuf::from("C:\\notes\\旧稿.md")),
+                    name: "旧稿.md".to_owned(),
+                    text: "旧文本\t\n😀".to_owned(),
+                },
+                Recovered {
+                    id: 4,
+                    path: None,
+                    name: String::new(),
+                    text: "未命名\n".to_owned(),
+                },
+            ]
+        );
+
+        let fresh = dirty_tab(8, None, Some("新稿"), "新内容\n");
+        backup(&dir, &[fresh]).unwrap();
+
+        assert!(!dir.join(RECOVERY_INDEX).exists());
+        assert!(!dir.join("3.md").exists());
+        assert!(!dir.join("4.md").exists());
+        let recovered = recover(&dir).unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].id, 8);
+        assert_eq!(recovered[0].text, "新内容\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn snapshot_wins_over_stale_legacy_files() {
+        let dir = scratch("stale-legacy");
+        backup(&dir, &[dirty_tab(5, None, Some("当前"), "current\n")]).unwrap();
+        // Legacy files left behind (or recreated) must not override the snapshot.
+        write_legacy(&dir, &[(1, "", "", "stale\n")]);
+
+        let recovered = recover(&dir).unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].id, 5);
+        assert_eq!(recovered[0].text, "current\n");
+
+        backup(&dir, &[]).unwrap();
+        assert!(recover(&dir).unwrap().is_empty());
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn empty_backup_clears_legacy_only_folder() {
+        let dir = scratch("empty-legacy");
+        write_legacy(&dir, &[(2, "", "旧稿", "stale\n")]);
+        assert!(dir.exists());
+
+        backup(&dir, &[]).unwrap();
+
+        assert!(recover(&dir).unwrap().is_empty());
+        assert!(!dir.exists());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn failed_snapshot_write_keeps_previous_snapshot() {
+        let dir = scratch("atomic-failure");
+        backup(&dir, &[dirty_tab(1, None, Some("旧稿"), "old\n")]).unwrap();
+
+        #[cfg(windows)]
+        let locked = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // No delete sharing makes atomic_write's rename over it fail.
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(dir.join(RECOVERY_SNAPSHOT))
+                .unwrap()
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        }
+
+        assert!(backup(&dir, &[dirty_tab(2, None, Some("新稿"), "new\n")]).is_err());
+
+        #[cfg(windows)]
+        drop(locked);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, [std::ffi::OsString::from(RECOVERY_SNAPSHOT)]);
+        assert_eq!(
+            recover(&dir).unwrap(),
+            vec![Recovered {
+                id: 1,
+                path: None,
+                name: "旧稿".to_owned(),
+                text: "old\n".to_owned(),
+            }]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unreadable_snapshot_is_reported_and_left_untouched() {
+        let dir = scratch("unreadable-snapshot");
+        backup(&dir, &[dirty_tab(1, None, Some("旧稿"), "old\n")]).unwrap();
+        let snapshot = dir.join(RECOVERY_SNAPSHOT);
+
+        let mut truncated = fs::read(&snapshot).unwrap();
+        truncated.pop();
+        fs::write(&snapshot, &truncated).unwrap();
+        let error = recover(&dir).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read(&snapshot).unwrap(), truncated);
+
+        let future = b"CLMDREC2\0\0\0\0\0\0\0\0".to_vec();
+        fs::write(&snapshot, &future).unwrap();
+        let error = recover(&dir).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read(&snapshot).unwrap(), future);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
