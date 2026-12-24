@@ -258,6 +258,7 @@ enum Command {
     Subscript,
     Link,
     Image,
+    CleanupAssets,
     Comment,
     // Edit menu
     Cut,
@@ -272,7 +273,7 @@ enum Command {
 
 impl Command {
     /// Every command, in palette order.
-    const ALL: [Command; 72] = [
+    const ALL: [Command; 73] = [
         Command::Undo,
         Command::Redo,
         Command::New,
@@ -336,6 +337,7 @@ impl Command {
         Command::Subscript,
         Command::Link,
         Command::Image,
+        Command::CleanupAssets,
         Command::Comment,
         Command::Cut,
         Command::Copy,
@@ -409,6 +411,7 @@ impl Command {
             Command::Subscript => s.item_subscript.into(),
             Command::Link => s.item_link.into(),
             Command::Image => s.item_image.into(),
+            Command::CleanupAssets => s.item_cleanup_assets.into(),
             Command::Comment => s.item_comment.into(),
             Command::Cut => s.item_cut.into(),
             Command::Copy => s.item_copy.into(),
@@ -510,6 +513,8 @@ struct Shell {
     tree_focus: bool,
     /// A path waiting for the delete confirmation.
     tree_delete: Option<PathBuf>,
+    /// Unreferenced images found for the active document, awaiting confirmation.
+    asset_cleanup: Option<editor::assets::AssetCleanup>,
     about: bool,
     /// Whether the shortcut sheet is open.
     shortcuts_help: bool,
@@ -625,6 +630,7 @@ impl Shell {
             tree_edit: None,
             tree_focus: false,
             tree_delete: None,
+            asset_cleanup: None,
             about: false,
             shortcuts_help: false,
             settings: false,
@@ -774,6 +780,32 @@ impl Shell {
             && !self.source
             && !self.palette.open
             && !self.modal_open()
+    }
+
+    /// Scans the workspace for references to this document's images and offers
+    /// to move the unreferenced ones into the asset folder's quarantine.
+    fn request_asset_cleanup(&mut self) {
+        let Some((path, text)) = self
+            .active_tab()
+            .and_then(|tab| tab.path.clone().map(|path| (path, tab.text.clone())))
+        else {
+            return;
+        };
+        let open: Vec<(Option<&Path>, &str)> = self
+            .tabs
+            .iter()
+            .map(|tab| (tab.path.as_deref(), tab.text.as_str()))
+            .collect();
+        let result = colamd_fs::list_images(&path).and_then(|images| {
+            editor::assets::plan_cleanup(&path, &images, &text, &open, self.folder.as_deref())
+        });
+        match result {
+            Ok(plan) if plan.orphans.is_empty() => {
+                self.export_status = Some(strings(self.lang).asset_cleanup_none.into());
+            }
+            Ok(plan) => self.asset_cleanup = Some(plan),
+            Err(error) => self.error = Some((path, error.to_string())),
+        }
     }
 
     /// Reports an image import failure for `path`.
@@ -2279,6 +2311,7 @@ impl Shell {
         let s = strings(self.lang);
         let muted = style::color(self.tokens().colors.text_tertiary);
         let (active, tabs) = (self.active.is_some(), !self.tabs.is_empty());
+        let can_cleanup = self.active_tab().is_some_and(|tab| tab.path.is_some());
         if ui.add(menu_item(s.item_new_file, "Ctrl+N")).clicked() {
             self.new_file();
         }
@@ -2313,6 +2346,13 @@ impl Shell {
             .clicked()
         {
             self.save_all();
+        }
+        menu_separator(ui);
+        if ui
+            .add_enabled(can_cleanup, menu_item(s.item_cleanup_assets, ""))
+            .clicked()
+        {
+            self.request_asset_cleanup();
         }
         menu_separator(ui);
         if ui
@@ -3597,6 +3637,7 @@ impl Shell {
             || self.search.open
             || self.tree_edit.is_some()
             || self.tree_delete.is_some()
+            || self.asset_cleanup.is_some()
             || !self.recovered.is_empty()
     }
 
@@ -4118,6 +4159,79 @@ impl Shell {
             }
         }
 
+        if let Some(plan) = self.asset_cleanup.clone() {
+            let (mut confirm, mut cancel) = (false, escape);
+            let shown = overlay_dialog(
+                ctx,
+                tokens,
+                "asset cleanup",
+                s.asset_cleanup_title,
+                "",
+                tokens.layout.sidebar_width * 2.0,
+                |ui| {
+                    let body = s.asset_cleanup_body(plan.orphans.len());
+                    dialog_copy(ui, tokens, &body);
+                    ui.add_space(tokens.control.space_sm);
+                    egui::ScrollArea::vertical()
+                        .id_salt("unused images")
+                        .max_height(tokens.layout.sidebar_width * 0.9)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
+                            for path in &plan.orphans {
+                                let name = path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned();
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(name)
+                                            .font(FontId::monospace(tokens.typography.caption))
+                                            .color(style::color(tokens.colors.text_secondary)),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                        });
+                    ui.add_space(tokens.control.space_sm);
+                    dialog_copy(ui, tokens, s.asset_cleanup_hint);
+                    dialog_footer(ui, tokens, |ui| {
+                        if style::primary_button(
+                            ui,
+                            tokens,
+                            s.asset_cleanup_confirm,
+                            egui::Vec2::ZERO,
+                        )
+                        .clicked()
+                        {
+                            confirm = true;
+                        }
+                        if style::secondary_button(ui, tokens, s.cancel, egui::Vec2::ZERO).clicked()
+                        {
+                            cancel = true;
+                        }
+                    });
+                },
+            );
+            if shown.is_some_and(|(_, closed)| closed) {
+                cancel = true;
+            }
+            if confirm {
+                match colamd_fs::quarantine_images(&plan.document, &plan.orphans) {
+                    Ok(done) => {
+                        self.export_status =
+                            Some(strings(self.lang).assets_quarantined(done.moved.len()));
+                    }
+                    Err(error) => {
+                        self.error = Some((plan.document.clone(), error.to_string()));
+                    }
+                }
+                self.asset_cleanup = None;
+            } else if cancel {
+                self.asset_cleanup = None;
+            }
+        }
+
         self.versions(ctx, tokens);
         self.folder_search(ctx, tokens);
 
@@ -4413,6 +4527,7 @@ impl Shell {
             }
             Command::Link => self.apply_command(ctx, TextCommand::Link),
             Command::Image => self.insert_image(ctx),
+            Command::CleanupAssets => self.request_asset_cleanup(),
             Command::Comment => self.apply_command(ctx, TextCommand::Wrap("<!-- ", " -->")),
             Command::Cut => self.copy_selection(ctx, true),
             Command::Copy => self.copy_selection(ctx, false),
