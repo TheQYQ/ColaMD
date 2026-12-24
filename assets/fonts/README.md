@@ -1,7 +1,7 @@
 # Embedded fonts
 
 Every glyph the app draws comes from this directory (`include_bytes!` in
-`crates/app/src/bin/colamd/fonts.rs`); nothing is read from the system.
+`crates/app/src/bin/sodamd/fonts.rs`); nothing is read from the system.
 All files are unmodified upstream TTFs under the SIL Open Font License 1.1;
 each family's license text sits next to it as `OFL-*.txt`.
 

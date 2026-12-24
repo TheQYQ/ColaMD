@@ -1,4 +1,4 @@
-# Contributing to ColaMD
+# Contributing to SodaMD
 
 Thanks for taking the time to contribute. This document covers the practical
 process; [AGENTS.md](AGENTS.md) holds the repository conventions in detail and
@@ -11,7 +11,7 @@ applies to humans and AI agents alike.
 
 ```sh
 cargo build --workspace
-cargo run --bin colamd
+cargo run --bin sodamd
 ```
 
 ## Before you open a pull request
@@ -74,7 +74,7 @@ cargo run --bin colamd
 
 - `cargo fmt` is the only formatter; `clippy -D warnings` is the only linter.
 - UI strings go through `crates/app/src/i18n.rs` (English and Chinese pairs).
-- Colors, font sizes, spacing, and radii come from `colamd_theme::Tokens`.
+- Colors, font sizes, spacing, and radii come from `sodamd_theme::Tokens`.
 - No new dependencies without a reason and a license check; third-party
   licenses must be allowed by `deny.toml` (MIT, Apache-2.0, BSD, MPL-2.0,
   BSL-1.0 and similar; no GPL).

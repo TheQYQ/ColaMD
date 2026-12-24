@@ -2,11 +2,11 @@
 //! size of their own: they read `ui.visuals()`, `ui.spacing()` or the text
 //! styles, all of which are set here.
 
-use colamd_theme::{Rgba8, Tokens};
 use eframe::egui::{
     self, Color32, FontFamily, FontId, Frame, Margin, Response, Rounding, Stroke, Style, TextStyle,
     Theme, Ui, Visuals, WidgetText,
 };
+use sodamd_theme::{Rgba8, Tokens};
 
 use super::fonts::BOLD;
 

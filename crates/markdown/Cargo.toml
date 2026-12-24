@@ -1,5 +1,5 @@
 [package]
-name = "colamd-markdown"
+name = "sodamd-markdown"
 version.workspace = true
 edition.workspace = true
 license-file.workspace = true
@@ -7,7 +7,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-colamd-document = { path = "../document" }
+sodamd-document = { path = "../document" }
 pulldown-cmark.workspace = true
 
 [dev-dependencies]

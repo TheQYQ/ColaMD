@@ -1,4 +1,4 @@
-//! ColaMD's application shell (egui).
+//! SodaMD's application shell (egui).
 //!
 //! The layout follows a paper desk: a menu bar, an independent strip of open
 //! documents, a sidebar with its own tabs and a centered sheet floating over
@@ -31,11 +31,6 @@ use std::{
     sync::Arc,
 };
 
-use colamd_document::{
-    history::{HistoryEntry, VersionHistory},
-    outline::Heading,
-};
-use colamd_theme::Tokens;
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
     self, Align, Align2, Color32, Event, FontFamily, FontId, Key, Layout, Modifiers, Painter, Pos2,
@@ -43,6 +38,11 @@ use eframe::egui::{
     Ui, UiBuilder, ViewportCommand, Widget,
 };
 use i18n::{Lang, strings};
+use sodamd_document::{
+    history::{HistoryEntry, VersionHistory},
+    outline::Heading,
+};
+use sodamd_theme::Tokens;
 use tabs::{Tab, TreeEntry};
 
 /// Hits the folder-wide search stops at.
@@ -113,7 +113,7 @@ enum TextCommand {
 }
 
 fn main() -> eframe::Result<()> {
-    let mut prefs = colamd_config::load();
+    let mut prefs = sodamd_config::load();
     prefs.zoom_factor = clamp_zoom_factor(prefs.zoom_factor);
     let (width, height) = prefs.window_size.unwrap_or((1040.0, 807.0));
     let zoom = prefs.zoom_factor;
@@ -131,7 +131,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "ColaMD",
+        "SodaMD",
         options,
         Box::new(move |cc| {
             fonts::install(&cc.egui_ctx);
@@ -476,7 +476,7 @@ struct Shell {
     /// Name of the theme whose egui style is installed, so a switch
     /// reinstalls it exactly once.
     applied_theme: Option<&'static str>,
-    prefs: colamd_config::Preferences,
+    prefs: sodamd_config::Preferences,
     tabs: Vec<Tab>,
     active: Option<usize>,
     next_id: u64,
@@ -566,7 +566,7 @@ struct Shell {
 }
 
 impl Shell {
-    fn new(prefs: colamd_config::Preferences) -> Self {
+    fn new(prefs: sodamd_config::Preferences) -> Self {
         let mut shell = Self::blank(prefs);
         let recovery_error = match tabs::recover(&recovery_root()) {
             Ok(entries) => {
@@ -592,7 +592,7 @@ impl Shell {
     }
 
     /// A fresh shell with no documents; [`Shell::new`] restores the session.
-    fn blank(mut prefs: colamd_config::Preferences) -> Self {
+    fn blank(mut prefs: sodamd_config::Preferences) -> Self {
         prefs.zoom_factor = clamp_zoom_factor(prefs.zoom_factor);
         let tokens = Tokens::preset(&prefs.theme).unwrap_or_else(Tokens::light);
         let window_size = prefs
@@ -690,7 +690,7 @@ impl Shell {
     }
 
     fn persist(&self) {
-        colamd_config::save(&self.prefs);
+        sodamd_config::save(&self.prefs);
     }
 
     // ── Text commands ────────────────────────────────────────────────
@@ -797,7 +797,7 @@ impl Shell {
             .iter()
             .map(|tab| (tab.path.as_deref(), tab.text.as_str()))
             .collect();
-        let result = colamd_fs::list_images(&path).and_then(|images| {
+        let result = sodamd_fs::list_images(&path).and_then(|images| {
             editor::assets::plan_cleanup(&path, &images, &text, &open, self.folder.as_deref())
         });
         match result {
@@ -833,7 +833,7 @@ impl Shell {
             return;
         }
         let Some(image) = rfd::FileDialog::new()
-            .add_filter(strings(self.lang).image_filter, colamd_fs::IMAGE_EXTENSIONS)
+            .add_filter(strings(self.lang).image_filter, sodamd_fs::IMAGE_EXTENSIONS)
             .pick_file()
         else {
             return;
@@ -864,7 +864,7 @@ impl Shell {
             self.image_error(source.to_path_buf(), message);
             return;
         };
-        let saved = match colamd_fs::import_image(&document, source) {
+        let saved = match sodamd_fs::import_image(&document, source) {
             Ok(saved) => saved,
             Err(error) => {
                 self.image_error(source.to_path_buf(), error.to_string());
@@ -966,7 +966,7 @@ impl Shell {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_secs())
             .unwrap_or(0);
-        match colamd_fs::save_image(&document, &format!("pasted-{stamp}.png"), png.get_ref()) {
+        match sodamd_fs::save_image(&document, &format!("pasted-{stamp}.png"), png.get_ref()) {
             Ok(saved) => self.insert_local_image(ctx, id, &document, &saved),
             Err(error) => self.image_error(document, error.to_string()),
         }
@@ -1026,7 +1026,7 @@ impl Shell {
 
     // ── Documents ─────────────────────────────────────────────────────
 
-    /// `colamd [folder] [file…]` lists the folder in the sidebar and
+    /// `sodamd [folder] [file…]` lists the folder in the sidebar and
     /// opens the files.
     fn open_arguments(&mut self) {
         for arg in std::env::args_os().skip(1) {
@@ -1178,7 +1178,7 @@ impl Shell {
         let Some(path) = self.active_tab().and_then(|tab| tab.path.clone()) else {
             return;
         };
-        if let Err(error) = colamd_fs::reveal_in_explorer(&path) {
+        if let Err(error) = sodamd_fs::reveal_in_explorer(&path) {
             self.error = Some((path, error.to_string()));
         }
     }
@@ -1210,7 +1210,7 @@ impl Shell {
         let result = std::env::current_exe()
             .and_then(|exe| std::process::Command::new(&exe).spawn().map(|_| exe));
         if let Err(error) = result {
-            self.error = Some((PathBuf::from("colamd"), error.to_string()));
+            self.error = Some((PathBuf::from("sodamd"), error.to_string()));
         }
     }
 
@@ -1300,8 +1300,8 @@ impl Shell {
         };
         let base = document.as_deref().and_then(Path::parent);
         let (html, images) =
-            colamd_markdown::export::to_html_document_with_local_images(&markdown, &title, base);
-        if let Err(error) = colamd_fs::atomic_write(&path, html.as_bytes()) {
+            sodamd_markdown::export::to_html_document_with_local_images(&markdown, &title, base);
+        if let Err(error) = sodamd_fs::atomic_write(&path, html.as_bytes()) {
             self.image_error(path, error.to_string());
             return;
         }
@@ -1347,7 +1347,7 @@ impl Shell {
         let markdown = tab.text.clone();
         let source = tab.path.clone();
         let path = std::env::temp_dir().join(format!(
-            "colamd-print-{}-{}-{}.pdf",
+            "sodamd-print-{}-{}-{}.pdf",
             std::process::id(),
             self.active.unwrap_or(0),
             std::time::SystemTime::now()
@@ -1408,7 +1408,7 @@ impl Shell {
         match edit {
             TreeEdit::NewFile { dir, .. } => {
                 let path = dir.join(name);
-                match colamd_fs::create_file(&path) {
+                match sodamd_fs::create_file(&path) {
                     Ok(()) => {
                         self.refresh_tree();
                         self.open_file(path);
@@ -1418,7 +1418,7 @@ impl Shell {
             }
             TreeEdit::NewFolder { dir, .. } => {
                 let path = dir.join(name);
-                if let Err(error) = colamd_fs::create_dir(&path) {
+                if let Err(error) = sodamd_fs::create_dir(&path) {
                     self.error = Some((path, error.to_string()));
                 }
                 self.refresh_tree();
@@ -1431,7 +1431,7 @@ impl Shell {
                 if to == path {
                     return;
                 }
-                match colamd_fs::rename_path(&path, &to) {
+                match sodamd_fs::rename_path(&path, &to) {
                     Ok(()) => {
                         for tab in &mut self.tabs {
                             if tab.path.as_deref() == Some(path.as_path()) {
@@ -1456,7 +1456,7 @@ impl Shell {
     /// Deletes a path from the folder tree and closes the tabs it held.
     fn delete_tree_path(&mut self, path: PathBuf) {
         self.tree_delete = None;
-        match colamd_fs::delete_path(&path) {
+        match sodamd_fs::delete_path(&path) {
             Ok(()) => {
                 for index in (0..self.tabs.len()).rev() {
                     if self.tabs[index]
@@ -1963,7 +1963,7 @@ impl Shell {
             };
             if path.is_dir() {
                 self.list_folder(path);
-            } else if colamd_fs::is_image_file(&path) {
+            } else if sodamd_fs::is_image_file(&path) {
                 let Some((id, document)) = self
                     .active_tab()
                     .map(|tab| (editor::edit_id(tab.id), tab.path.clone()))
@@ -2051,7 +2051,7 @@ impl Shell {
             if !text_file {
                 continue;
             }
-            let Ok(file) = colamd_fs::read_text_file(&path) else {
+            let Ok(file) = sodamd_fs::read_text_file(&path) else {
                 continue;
             };
             for (number, line) in file.text.lines().enumerate() {
@@ -2283,8 +2283,8 @@ impl Shell {
         }
         self.titled = id;
         let title = match self.active_tab() {
-            Some(tab) => format!("{} - ColaMD", tab.name(self.untitled())),
-            None => "ColaMD".to_owned(),
+            Some(tab) => format!("{} - SodaMD", tab.name(self.untitled())),
+            None => "SodaMD".to_owned(),
         };
         ctx.send_viewport_cmd(ViewportCommand::Title(title));
     }
@@ -2791,7 +2791,7 @@ impl Shell {
         }
         menu_separator(ui);
         // The menu frame already scrolls, so the preset catalog just flows.
-        for theme in colamd_theme::Theme::presets().into_iter().skip(2) {
+        for theme in sodamd_theme::Theme::presets().into_iter().skip(2) {
             if check_item(ui, current == theme.name, theme.name, "") {
                 chosen = Some(theme.name);
             }
@@ -3058,7 +3058,7 @@ impl Shell {
                 }
             }
             Some(TreeMenu::Reveal(path)) => {
-                if let Err(error) = colamd_fs::reveal_in_explorer(&path) {
+                if let Err(error) = sodamd_fs::reveal_in_explorer(&path) {
                     self.error = Some((path, error.to_string()));
                 }
             }
@@ -4306,7 +4306,7 @@ impl Shell {
                 cancel = true;
             }
             if confirm {
-                match colamd_fs::quarantine_images(&plan.document, &plan.orphans) {
+                match sodamd_fs::quarantine_images(&plan.document, &plan.orphans) {
                     Ok(done) => {
                         self.export_status =
                             Some(strings(self.lang).assets_quarantined(done.moved.len()));
@@ -5447,14 +5447,14 @@ fn toggle_fullscreen(ctx: &egui::Context) {
 
 /// Root of the per-document version history, next to the preferences.
 fn history_root() -> PathBuf {
-    colamd_config::config_path()
+    sodamd_config::config_path()
         .and_then(|path| path.parent().map(|dir| dir.join("history")))
         .unwrap_or_else(|| PathBuf::from("history"))
 }
 
 /// Where unsaved buffers are kept between runs.
 fn recovery_root() -> PathBuf {
-    colamd_config::config_path()
+    sodamd_config::config_path()
         .and_then(|path| path.parent().map(|dir| dir.join("recovery")))
         .unwrap_or_else(|| PathBuf::from("recovery"))
 }
@@ -6494,7 +6494,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!(
-            "colamd-image-insert-{}-{unique}",
+            "sodamd-image-insert-{}-{unique}",
             std::process::id()
         ));
         std::fs::create_dir_all(dir.join("notes.assets")).unwrap();
@@ -6647,7 +6647,7 @@ mod tests {
     }
 
     fn shell_with_tab(id: u64, text: &str) -> (Shell, egui::Id) {
-        let mut shell = Shell::blank(colamd_config::Preferences::default());
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
         let mut tab = Tab::new(id);
         tab.text = text.to_owned();
         shell.tabs.push(tab);
@@ -6754,7 +6754,7 @@ mod tests {
         events: Vec<egui::Event>,
         prepare: impl Fn(&egui::Context),
     ) {
-        let tokens = colamd_theme::Tokens::light();
+        let tokens = sodamd_theme::Tokens::light();
         let mut input = raw_input(events);
         shell.filter_ime_input(&mut input.events, input.focused);
         let _ = ctx.run(input, |ctx| {
@@ -6774,7 +6774,7 @@ mod tests {
     }
 
     fn palette_frame(ctx: &egui::Context, shell: &mut Shell, events: Vec<egui::Event>) {
-        let tokens = colamd_theme::Tokens::light();
+        let tokens = sodamd_theme::Tokens::light();
         let mut input = raw_input(events);
         shell.filter_ime_input(&mut input.events, input.focused);
         let _ = ctx.run(input, |ctx| {
@@ -6996,10 +6996,10 @@ mod tests {
     #[test]
     fn ime_escape_cancels_the_composition_before_the_rename_dialog_closes() {
         let ctx = ime_test_ctx();
-        let tokens = colamd_theme::Tokens::light();
+        let tokens = sodamd_theme::Tokens::light();
         let (mut shell, _) = shell_with_tab(15, "hello");
         shell.tree_edit = Some(TreeEdit::Rename {
-            path: std::env::temp_dir().join("colamd-ime-rename-test.md"),
+            path: std::env::temp_dir().join("sodamd-ime-rename-test.md"),
             name: "old".into(),
         });
         shell.tree_focus = true;
@@ -7040,10 +7040,10 @@ mod tests {
     #[test]
     fn ime_enter_accepts_the_candidate_in_the_rename_dialog() {
         let ctx = ime_test_ctx();
-        let tokens = colamd_theme::Tokens::light();
+        let tokens = sodamd_theme::Tokens::light();
         let (mut shell, _) = shell_with_tab(16, "hello");
         shell.tree_edit = Some(TreeEdit::Rename {
-            path: std::env::temp_dir().join("colamd-ime-rename-test.md"),
+            path: std::env::temp_dir().join("sodamd-ime-rename-test.md"),
             name: "old".into(),
         });
         shell.tree_focus = true;
@@ -7099,7 +7099,7 @@ mod tests {
         assert!(shell.ime_composing);
         // The window loses focus mid-composition: the candidate window is
         // gone, so the next keys are ordinary editor keys again.
-        let tokens = colamd_theme::Tokens::light();
+        let tokens = sodamd_theme::Tokens::light();
         let mut input = raw_input(vec![]);
         input.focused = false;
         shell.filter_ime_input(&mut input.events, input.focused);

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// When set it overrides the platform default entirely, which is handy for
 /// tests and portable installs.
-pub const CONFIG_DIR_ENV: &str = "COLAMD_CONFIG_DIR";
+pub const CONFIG_DIR_ENV: &str = "SODAMD_CONFIG_DIR";
 
 /// Name of the preferences file inside the config directory.
 const CONFIG_FILE_NAME: &str = "preferences.json";
@@ -82,8 +82,8 @@ impl Default for Preferences {
 /// Directory holding the preferences file, or `None` if none can be resolved.
 ///
 /// [`CONFIG_DIR_ENV`] wins when set; otherwise the platform default is used:
-/// `%APPDATA%\colamd-rs` on Windows, then `$XDG_CONFIG_HOME/colamd-rs`, then
-/// `~/.config/colamd-rs`. The `-rs` suffix keeps the Rust rewrite away from
+/// `%APPDATA%\sodamd` on Windows, then `$XDG_CONFIG_HOME/sodamd`, then
+/// `~/.config/sodamd`. The `-rs` suffix keeps the Rust rewrite away from
 /// the original Electron app's own preferences file in `%APPDATA%\colamd`.
 fn config_dir() -> Option<PathBuf> {
     resolve_config_dir(
@@ -106,11 +106,11 @@ fn resolve_config_dir(
         return Some(PathBuf::from(dir));
     }
     platform
-        .or_else(|| xdg.map(|base| PathBuf::from(base).join("colamd-rs")))
-        .or_else(|| home.map(|home| PathBuf::from(home).join(".config").join("colamd-rs")))
+        .or_else(|| xdg.map(|base| PathBuf::from(base).join("sodamd")))
+        .or_else(|| home.map(|home| PathBuf::from(home).join(".config").join("sodamd")))
 }
 
-/// An empty variable (e.g. `COLAMD_CONFIG_DIR=`) would resolve to the current
+/// An empty variable (e.g. `SODAMD_CONFIG_DIR=`) would resolve to the current
 /// directory, so it counts as unset.
 fn non_empty(value: Option<OsString>) -> Option<OsString> {
     value.filter(|value| !value.is_empty())
@@ -118,7 +118,7 @@ fn non_empty(value: Option<OsString>) -> Option<OsString> {
 
 #[cfg(windows)]
 fn platform_config_dir() -> Option<PathBuf> {
-    non_empty(std::env::var_os("APPDATA")).map(|base| PathBuf::from(base).join("colamd-rs"))
+    non_empty(std::env::var_os("APPDATA")).map(|base| PathBuf::from(base).join("sodamd"))
 }
 
 #[cfg(not(windows))]
@@ -211,7 +211,7 @@ mod tests {
     impl TempDir {
         fn new(name: &str) -> Self {
             let path =
-                std::env::temp_dir().join(format!("colamd-config-{name}-{}", std::process::id()));
+                std::env::temp_dir().join(format!("sodamd-config-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).expect("create scratch dir");
             Self(path)
@@ -406,11 +406,7 @@ mod tests {
         assert_eq!(xdg, None);
         assert_eq!(
             resolve_config_dir(None, None, xdg, Some(home.clone())),
-            Some(
-                PathBuf::from(home.clone())
-                    .join(".config")
-                    .join("colamd-rs")
-            )
+            Some(PathBuf::from(home.clone()).join(".config").join("sodamd"))
         );
         assert_eq!(
             resolve_config_dir(Some(OsString::from("/portable")), None, Some(home), None),

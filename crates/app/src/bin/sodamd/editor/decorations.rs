@@ -6,9 +6,9 @@
 
 use std::ops::Range;
 
-use colamd_theme::Tokens;
 use eframe::egui::text::CCursor;
 use eframe::egui::{Align2, Color32, FontId, Galley, Pos2, Rect, Rounding, Stroke, Ui, Vec2, vec2};
+use sodamd_theme::Tokens;
 
 use super::layout::TableColumns;
 use super::markdown::{Span, Style};

@@ -6,9 +6,9 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use colamd_theme::Tokens;
 use eframe::egui::text::{LayoutJob, LayoutSection, TextFormat};
 use eframe::egui::{Align, Color32, FontFamily, FontId, Galley, Rect, Stroke, Vec2};
+use sodamd_theme::Tokens;
 
 use super::markdown::{CodeToken, Span, Style};
 use crate::fonts::BOLD;
@@ -1000,7 +1000,7 @@ pub fn heading_size(tokens: &Tokens, font_size: f32, level: u8) -> f32 {
 
 /// The colour of a code token: the accent marks keywords and numbers, the
 /// rest is graded neutral, so the editor keeps its one hue.
-fn code_color(colors: &colamd_theme::Colors, token: CodeToken) -> Color32 {
+fn code_color(colors: &sodamd_theme::Colors, token: CodeToken) -> Color32 {
     match token {
         CodeToken::Keyword | CodeToken::Number => style::color(colors.accent_text),
         CodeToken::String | CodeToken::Function | CodeToken::Type => {

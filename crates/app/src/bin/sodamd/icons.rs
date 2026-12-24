@@ -1,8 +1,8 @@
 //! Unified linear vector icons drawn on a 16px / 20px grid with a consistent
 //! 1.5px stroke (crisp at every DPI scale, zero external image dependencies).
 
-use colamd_theme::Tokens;
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Rounding, Stroke};
+use sodamd_theme::Tokens;
 
 use crate::style;
 
@@ -220,7 +220,7 @@ pub fn outline_empty(painter: &Painter, center: Pos2, color: Color32) {
 }
 
 /// Folded-corner document glyph on a 16px grid. When `markdown_accent` is
-/// supplied, adds a crisp brand-red bottom accent bar echoing the `.md` icon.
+/// supplied, adds a crisp brand accent bottom bar echoing the `.md` icon.
 pub fn file(painter: &Painter, center: Pos2, color: Color32, markdown_accent: Option<Color32>) {
     let stroke = pen(color);
     let rect = Rect::from_center_size(center, egui::vec2(10.0, 12.0));
@@ -353,42 +353,77 @@ pub fn restore(painter: &Painter, center: Pos2, color: Color32, fill: Color32) {
     painter.rect_stroke(front, Rounding::same(1.5), stroke);
 }
 
-/// Minimal geometric ColaMD brand mark matching `assets/icons/app.svg`:
-/// paper squircle, cola-red `C` arc, and charcoal writing cursor pill.
+/// Minimal geometric SodaMD brand mark matching `assets/icons/app.svg`:
+/// paper squircle, fresh ice-blue `S` curve, and three rising soda bubbles.
 pub fn brand_mark(painter: &Painter, rect: Rect, tokens: &Tokens) {
     let s = rect.width().min(rect.height());
-    let rounding = Rounding::same(s * 0.24);
+    let rounding = Rounding::same(s * 0.22);
     let paper = style::color(tokens.colors.bg);
     let border = style::color(tokens.colors.paper_border);
     let accent = style::color(tokens.colors.accent);
-    let ink = style::color(tokens.colors.text);
+    let bubble_mid = accent.linear_multiply(0.8);
+    let bubble_light = accent.linear_multiply(0.5);
 
     painter.rect_filled(rect, rounding, paper);
     painter.rect_stroke(rect, rounding, Stroke::new(1.0_f32, border));
 
-    let center = rect.center() + egui::vec2(-s * 0.03, 0.0);
-    let radius = s * 0.22;
-    let stroke = Stroke::new(s * 0.11, accent);
-    let start_deg = 42.0_f32;
-    let end_deg = 318.0_f32;
-    let steps = 28;
-    let points: Vec<Pos2> = (0..=steps)
-        .map(|i| {
-            let t = i as f32 / steps as f32;
-            let angle = (start_deg + (end_deg - start_deg) * t).to_radians();
-            center + egui::vec2(angle.cos(), angle.sin()) * radius
-        })
-        .collect();
-    polyline(painter, &points, stroke);
-    let cap_r = s * 0.055;
+    let map = |x: f32, y: f32| egui::pos2(rect.left() + x * s / 256.0, rect.top() + y * s / 256.0);
+    let cubic =
+        |p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), out: &mut Vec<Pos2>| {
+            let steps = 16;
+            let start = if out.is_empty() { 0 } else { 1 };
+            for i in start..=steps {
+                let t = i as f32 / steps as f32;
+                let mt = 1.0 - t;
+                let x = mt.powi(3) * p0.0
+                    + 3.0 * mt.powi(2) * t * p1.0
+                    + 3.0 * mt * t.powi(2) * p2.0
+                    + t.powi(3) * p3.0;
+                let y = mt.powi(3) * p0.1
+                    + 3.0 * mt.powi(2) * t * p1.1
+                    + 3.0 * mt * t.powi(2) * p2.1
+                    + t.powi(3) * p3.1;
+                out.push(map(x, y));
+            }
+        };
+
+    let mut points = Vec::with_capacity(49);
+    cubic(
+        (154.0, 84.0),
+        (138.0, 64.0),
+        (72.0, 64.0),
+        (74.0, 104.0),
+        &mut points,
+    );
+    cubic(
+        (74.0, 104.0),
+        (76.0, 138.0),
+        (158.0, 134.0),
+        (160.0, 170.0),
+        &mut points,
+    );
+    cubic(
+        (160.0, 170.0),
+        (162.0, 212.0),
+        (90.0, 212.0),
+        (74.0, 188.0),
+        &mut points,
+    );
+
+    let stroke_w = s * (27.0 / 256.0);
+    polyline(painter, &points, Stroke::new(stroke_w, accent));
+    let cap_r = stroke_w * 0.5;
     painter.circle_filled(points[0], cap_r, accent);
     painter.circle_filled(points[points.len() - 1], cap_r, accent);
 
-    let cursor_rect = Rect::from_center_size(
-        egui::pos2(rect.center().x + s * 0.19, rect.center().y),
-        egui::vec2(s * 0.068, s * 0.19),
+    // Three rising soda bubbles in the top-right negative space.
+    painter.circle_filled(map(186.0, 96.0), s * (11.5 / 256.0), bubble_mid);
+    painter.circle_filled(map(204.0, 64.0), s * (7.5 / 256.0), bubble_light);
+    painter.circle_stroke(
+        map(176.0, 52.0),
+        s * (5.5 / 256.0),
+        Stroke::new((s * (2.2 / 256.0)).max(1.0), accent),
     );
-    painter.rect_filled(cursor_rect, Rounding::same(s * 0.034), ink);
 }
 
 #[cfg(test)]

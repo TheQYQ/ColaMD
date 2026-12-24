@@ -1,5 +1,5 @@
 [package]
-name = "colamd-app"
+name = "sodamd-app"
 version.workspace = true
 edition.workspace = true
 license-file.workspace = true
@@ -9,11 +9,11 @@ publish.workspace = true
 [dependencies]
 arboard = "3.7"
 eframe.workspace = true
-colamd-config = { path = "../config" }
-colamd-document = { path = "../document" }
-colamd-fs = { path = "../fs" }
-colamd-markdown = { path = "../markdown" }
-colamd-theme = { path = "../theme" }
+sodamd-config = { path = "../config" }
+sodamd-document = { path = "../document" }
+sodamd-fs = { path = "../fs" }
+sodamd-markdown = { path = "../markdown" }
+sodamd-theme = { path = "../theme" }
 encoding_rs.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 pulldown-cmark.workspace = true

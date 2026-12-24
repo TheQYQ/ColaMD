@@ -2,9 +2,9 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ExePath,
 
-    [string]$CorpusDir = (Join-Path $env:TEMP 'colamd-bench\corpus'),
+    [string]$CorpusDir = (Join-Path $env:TEMP 'sodamd-bench\corpus'),
 
-    [string]$ResultsDir = (Join-Path $env:TEMP 'colamd-bench\results'),
+    [string]$ResultsDir = (Join-Path $env:TEMP 'sodamd-bench\results'),
 
     [ValidateRange(1, 100)]
     [int]$Samples = 7,
@@ -24,7 +24,7 @@ param(
     [string]$ExpectedSha256 = ''
 )
 
-# Measures fresh-process startup to the first visible ColaMD top-level window and
+# Measures fresh-process startup to the first visible SodaMD top-level window and
 # process memory at that point and after SettleMs. Never builds, never edits the
 # binary, and only closes/kills the child process created by this script.
 
@@ -36,7 +36,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace ColamdBench
+namespace SodamdBench
 {
     public class MemSample
     {
@@ -112,7 +112,7 @@ namespace ColamdBench
                 StringBuilder sb = new StringBuilder(len + 2);
                 GetWindowText(h, sb, sb.Capacity);
                 string title = sb.ToString();
-                if (title.IndexOf("ColaMD", StringComparison.OrdinalIgnoreCase) < 0) return true;
+                if (title.IndexOf("SodaMD", StringComparison.OrdinalIgnoreCase) < 0) return true;
                 found = h;
                 return false;
             }, IntPtr.Zero);
@@ -158,7 +158,7 @@ function Get-Sha256([string]$Path) {
 }
 
 function Read-Mem([int]$ProcessId) {
-    $m = [ColamdBench.Native]::ReadMemory($ProcessId)
+    $m = [SodamdBench.Native]::ReadMemory($ProcessId)
     if ($null -eq $m) { return $null }
     return [pscustomobject]@{
         WorkingSet     = [uint64]$m.WorkingSet
@@ -173,7 +173,7 @@ function Quote-Arg([string]$Value) {
     return '"' + ($Value -replace '"', '\"') + '"'
 }
 
-function Invoke-ColamdRun {
+function Invoke-SodamdRun {
     param(
         [string]$Exe,
         [string]$Scenario,
@@ -221,7 +221,7 @@ function Invoke-ColamdRun {
     $psi.Arguments = $ArgumentText
     $psi.UseShellExecute = $false
     $psi.WorkingDirectory = Split-Path -Parent $Exe
-    $psi.EnvironmentVariables['COLAMD_CONFIG_DIR'] = $ConfigDir
+    $psi.EnvironmentVariables['SODAMD_CONFIG_DIR'] = $ConfigDir
     $psi.EnvironmentVariables['RUST_BACKTRACE'] = '0'
 
     $proc = $null
@@ -241,12 +241,12 @@ function Invoke-ColamdRun {
                 $exitCode = $proc.ExitCode
                 break
             }
-            $hwnd = [ColamdBench.Native]::FindVisibleWindow($pidValue)
+            $hwnd = [SodamdBench.Native]::FindVisibleWindow($pidValue)
             if ($hwnd -ne [IntPtr]::Zero) {
                 $startupMs = $sw.Elapsed.TotalMilliseconds
                 $readySeen = $true
                 $row.startup_ms = $startupMs.ToString('F3', [System.Globalization.CultureInfo]::InvariantCulture)
-                $row.window_title = [ColamdBench.Native]::GetTitle($hwnd)
+                $row.window_title = [SodamdBench.Native]::GetTitle($hwnd)
                 $mem = Read-Mem -ProcessId $pidValue
                 if ($null -ne $mem) {
                     $row.ready_ws_bytes = $mem.WorkingSet
@@ -274,7 +274,7 @@ function Invoke-ColamdRun {
                 if ($row.error -eq '') { $row.error = 'process exited during settle window' }
             } else {
                 $row.exited_during_settle = $false
-                $row.window_title_settled = [ColamdBench.Native]::GetTitle($hwnd)
+                $row.window_title_settled = [SodamdBench.Native]::GetTitle($hwnd)
                 $mem = Read-Mem -ProcessId $proc.Id
                 if ($null -ne $mem) {
                     $row.settled_ws_bytes = $mem.WorkingSet
@@ -297,7 +297,7 @@ function Invoke-ColamdRun {
             if (-not $proc.HasExited) {
                 $posted = $false
                 if ($hwnd -ne [IntPtr]::Zero) {
-                    $posted = [ColamdBench.Native]::PostMessage($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+                    $posted = [SodamdBench.Native]::PostMessage($hwnd, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
                 }
                 if ($posted) {
                     if ($proc.WaitForExit($CloseTimeout)) {
@@ -365,10 +365,10 @@ if ($ExpectedSha256 -ne '' -and $exeHash -ne $ExpectedSha256.ToLowerInvariant())
     throw "Exe SHA256 mismatch: expected $ExpectedSha256, actual $exeHash"
 }
 
-$existing = @(Get-Process -Name colamd -ErrorAction SilentlyContinue)
+$existing = @(Get-Process -Name sodamd -ErrorAction SilentlyContinue)
 if ($existing.Count -gt 0) {
     $existingDesc = ($existing | ForEach-Object { "PID $($_.Id) $(try { $_.Path } catch { '?' })" }) -join '; '
-    Write-Warning "Another colamd process is already running ($existingDesc). It will NOT be touched; measurements may be noisier. Close it yourself for an isolated desktop."
+    Write-Warning "Another sodamd process is already running ($existingDesc). It will NOT be touched; measurements may be noisier. Close it yourself for an isolated desktop."
 }
 
 $corpusFiles = @(
@@ -392,7 +392,7 @@ if ($workspaceCount -ne 1000) { throw "Expected 1000 note-*.md files in $workspa
 $resultsFull = (Resolve-Path -LiteralPath $ResultsDir).Path
 $csvPath = Join-Path $resultsFull 'startup-samples.csv'
 $runId = (Get-Date).ToString('yyyyMMdd-HHmmss') + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 6))
-$runTemp = Join-Path ([System.IO.Path]::GetTempPath()) ("colamd-bench-run-" + $runId)
+$runTemp = Join-Path ([System.IO.Path]::GetTempPath()) ("sodamd-bench-run-" + $runId)
 [void](New-Item -ItemType Directory -Path $runTemp -Force)
 
 $scenarios = @(
@@ -404,7 +404,7 @@ $scenarios = @(
     [pscustomobject]@{ Name = 'dir-1000';   Args = @($workspaceDir) }
 )
 
-Write-Host "=== ColaMD startup baseline (fresh process, visible main window) ==="
+Write-Host "=== SodaMD startup baseline (fresh process, visible main window) ==="
 Write-Host ("RunId       : {0}" -f $runId)
 Write-Host ("Exe         : {0}" -f $exeFull)
 Write-Host ("Exe bytes   : {0}" -f $exeInfo.Length)
@@ -418,7 +418,7 @@ Write-Host ("{0,-12} {1,10} {2,11} {3,13} {4,17} {5,14} {6}" -f 'scenario', 'sta
 $rows = New-Object System.Collections.ArrayList
 $timerRaised = $false
 try {
-    if ([ColamdBench.Native]::timeBeginPeriod(1) -eq 0) { $timerRaised = $true }
+    if ([SodamdBench.Native]::timeBeginPeriod(1) -eq 0) { $timerRaised = $true }
     foreach ($scenario in $scenarios) {
         $argText = ($scenario.Args | ForEach-Object { Quote-Arg $_ }) -join ' '
         $total = $Warmup + $Samples
@@ -427,7 +427,7 @@ try {
             $phase = if ($isWarmup) { 'warmup' } else { 'measured' }
             $sampleNo = if ($isWarmup) { $i } else { $i - $Warmup }
             $cfgDir = Join-Path $runTemp ("cfg-" + $scenario.Name + "-" + $phase + "-" + $sampleNo)
-            $row = Invoke-ColamdRun -Exe $exeFull -Scenario $scenario.Name -ArgumentText $argText -Phase $phase -Sample $sampleNo -ConfigDir $cfgDir -Timeout $TimeoutMs -Settle $SettleMs -CloseTimeout $CloseTimeoutMs -RunId $runId
+            $row = Invoke-SodamdRun -Exe $exeFull -Scenario $scenario.Name -ArgumentText $argText -Phase $phase -Sample $sampleNo -ConfigDir $cfgDir -Timeout $TimeoutMs -Settle $SettleMs -CloseTimeout $CloseTimeoutMs -RunId $runId
             if (-not $isWarmup) { [void]$rows.Add($row) }
             $peakWs = if ($row.settled_peak_ws_bytes -ne '') { $row.settled_peak_ws_bytes } else { $row.ready_peak_ws_bytes }
             $commit = if ($row.settled_pagefile_bytes -ne '') { $row.settled_pagefile_bytes } else { $row.ready_pagefile_bytes }
@@ -445,7 +445,7 @@ finally {
             }
         } catch { }
     }
-    if ($timerRaised) { [void][ColamdBench.Native]::timeEndPeriod(1) }
+    if ($timerRaised) { [void][SodamdBench.Native]::timeEndPeriod(1) }
     try {
         if (Test-Path -LiteralPath $runTemp) { Remove-Item -LiteralPath $runTemp -Recurse -Force }
     } catch { Write-Warning "Could not remove temp config root ${runTemp}: $($_.Exception.Message)" }

@@ -1,13 +1,13 @@
-# ColaMD 性能基线脚本（`scripts/bench`）
+# SodaMD 性能基线脚本（`scripts/bench`）
 
-本目录只包含本地性能基线工具，不参与产品构建，也不被任何 crate 依赖。脚本不会调用 `cargo build`、不会修改产品源码或用户配置目录；默认把语料和测量输出写到 `%TEMP%\colamd-bench\`，不会在仓库留下大文件。仓库内只提交脚本、方法文档和体积很小的 CSV/JSON 证据。
+本目录只包含本地性能基线工具，不参与产品构建，也不被任何 crate 依赖。脚本不会调用 `cargo build`、不会修改产品源码或用户配置目录；默认把语料和测量输出写到 `%TEMP%\sodamd-bench\`，不会在仓库留下大文件。仓库内只提交脚本、方法文档和体积很小的 CSV/JSON 证据。
 
 ## 文件
 
 | 文件 | 作用 |
 |---|---|
 | [New-BenchCorpus.ps1](New-BenchCorpus.ps1) | 确定性生成 100KB/1MB/2.5MB/5MB Markdown 文件和 1000 文件目录，写 `manifest.csv`（大小 + SHA-256）。 |
-| [Measure-ColamdStartup.ps1](Measure-ColamdStartup.ps1) | 在 Windows 上实测新进程到首个可见 ColaMD 主窗口的耗时与工作集内存；只关闭/清理自己启动的子进程。 |
+| [Measure-SodamdStartup.ps1](Measure-SodamdStartup.ps1) | 在 Windows 上实测新进程到首个可见 SodaMD 主窗口的耗时与工作集内存；只关闭/清理自己启动的子进程。 |
 | [Summarize-Bench.py](Summarize-Bench.py) | 只用标准库读取原始 CSV，输出各场景中位数/最小/最大和机器可读 JSON。 |
 
 首次基线报告见 [../../docs/benchmarks/2026-12-23-baseline.md](../../docs/benchmarks/2026-12-23-baseline.md)，原始数据在 [../../docs/benchmarks/data/2026-12-23-startup-samples.csv](../../docs/benchmarks/data/2026-12-23-startup-samples.csv)。
@@ -17,8 +17,8 @@
 - 实测环境：Windows 11 专业版（10.0.26300）、Windows PowerShell 5.1.26100.10068、Python 3.9.25（仅摘要脚本使用标准库）。
 - 测量需要一个可交互桌面会话：窗口必须真实可见，且启动过程会短暂抢占前台。不要同时进行 GUI 自动化、重编译或其他重负载任务，否则读数会受干扰。
 - 被测二进制必须先由其他人/流程独立构建好。先复制到临时目录并记录大小、SHA-256、构建 profile 与源码版本，再开始测量；之后重建 `target/` 不会影响副本。
-- 脚本检测到其他 `colamd` 进程时只打印警告，**不会关闭或杀死任何非本脚本启动的进程**。为获得较干净的环境，运行前请自行关闭无关的 ColaMD/GUI 任务。
-- 每次子进程使用独立的临时 `COLAMD_CONFIG_DIR`，不读写用户的 `%APPDATA%\colamd-rs`，也不恢复上次会话，因此不会混入历史标签页状态。临时配置目录在每次运行结束后删除。
+- 脚本检测到其他 `sodamd` 进程时只打印警告，**不会关闭或杀死任何非本脚本启动的进程**。为获得较干净的环境，运行前请自行关闭无关的 SodaMD/GUI 任务。
+- 每次子进程使用独立的临时 `SODAMD_CONFIG_DIR`，不读写用户的 `%APPDATA%\sodamd`，也不恢复上次会话，因此不会混入历史标签页状态。临时配置目录在每次运行结束后删除。
 - `New-BenchCorpus.ps1` 含中文字面量，文件为 **UTF-8 with BOM**；这是 Windows PowerShell 5.1 正确解析它的必要条件。编辑/格式化后若丢失 BOM，请恢复（文件头字节 `EF BB BF`）再运行。
 
 ## 复现步骤
@@ -26,20 +26,20 @@
 以下在仓库根目录执行；`New-BenchCorpus.ps1` 拒绝把输出目录设为仓库内或盘符根目录。
 
 ```powershell
-$root = Join-Path $env:TEMP 'colamd-bench-20261223'
+$root = Join-Path $env:TEMP 'sodamd-bench-20261223'
 New-Item -ItemType Directory -Force (Join-Path $root 'bin') | Out-Null
 
 # 1. 复制已构建的 debug 二进制并录制指纹（不运行 cargo）
-Copy-Item -LiteralPath 'D:\code\VibeCoding_Self\ColaMD\target\debug\colamd.exe' -Destination (Join-Path $root 'bin\colamd.exe')
-Get-Item (Join-Path $root 'bin\colamd.exe') | Select-Object FullName, Length, LastWriteTimeUtc
-Get-FileHash (Join-Path $root 'bin\colamd.exe') -Algorithm SHA256
+Copy-Item -LiteralPath 'D:\code\VibeCoding_Self\SodaMD\target\debug\sodamd.exe' -Destination (Join-Path $root 'bin\sodamd.exe')
+Get-Item (Join-Path $root 'bin\sodamd.exe') | Select-Object FullName, Length, LastWriteTimeUtc
+Get-FileHash (Join-Path $root 'bin\sodamd.exe') -Algorithm SHA256
 
 # 2. 生成语料到临时目录
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/bench/New-BenchCorpus.ps1 -OutputDir "$root\corpus"
 
 # 3. 测量（7 个有效样本/场景，1 次预热丢弃，窗口出现后等 1000 ms 再采样内存）
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/bench/Measure-ColamdStartup.ps1 `
-  -ExePath "$root\bin\colamd.exe" -CorpusDir "$root\corpus" -ResultsDir "$root\results" `
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/bench/Measure-SodamdStartup.ps1 `
+  -ExePath "$root\bin\sodamd.exe" -CorpusDir "$root\corpus" -ResultsDir "$root\results" `
   -Samples 7 -Warmup 1 -SettleMs 1000 -TimeoutMs 30000 -CloseTimeoutMs 20000 `
   -ExpectedSha256 '6960000a7cd9a9eb6b95c405e88c07fa76e578bb6834c6338279350c177153ed'
 
@@ -48,13 +48,13 @@ python scripts/bench/Summarize-Bench.py "$root\results\startup-samples.csv" `
   --json "$root\results\summary.json" --markdown "$root\results\summary.md"
 ```
 
-以上完整命令是本次基线所用的等价流程；本次实际运行把 `-ExePath`/`-CorpusDir`/`-ResultsDir` 指向 `%TEMP%\colamd-bench-20261223` 下对应的 `bin`/`corpus`/`results`。`-ExpectedSha256` 可选，但比较基线时建议传入，以免误测了被覆盖的二进制。
+以上完整命令是本次基线所用的等价流程；本次实际运行把 `-ExePath`/`-CorpusDir`/`-ResultsDir` 指向 `%TEMP%\sodamd-bench-20261223` 下对应的 `bin`/`corpus`/`results`。`-ExpectedSha256` 可选，但比较基线时建议传入，以免误测了被覆盖的二进制。
 
 ### 生成器参数
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
-| `-OutputDir` | `%TEMP%\colamd-bench\corpus` | 输出根目录；不能是仓库内路径或盘符根。 |
+| `-OutputDir` | `%TEMP%\sodamd-bench\corpus` | 输出根目录；不能是仓库内路径或盘符根。 |
 | `-Seed` | `20261223` | 决定章节数值/文本变体；同一 seed 输出逐字节确定。 |
 | `-WorkspaceFiles` | `1000` | `workspace-1000/note-*.md` 的数量；测量脚本要求恰为 1000 个。 |
 
@@ -64,9 +64,9 @@ python scripts/bench/Summarize-Bench.py "$root\results\startup-samples.csv" `
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
-| `-ExePath`（必填） | — | 被测 `colamd.exe`；不会被修改。 |
-| `-CorpusDir` | `%TEMP%\colamd-bench\corpus` | 由生成器产生的语料目录；脚本先校验四个文件的大小和 1000 个 note 文件数量。 |
-| `-ResultsDir` | `%TEMP%\colamd-bench\results` | 输出 `startup-samples.csv` 的目录。 |
+| `-ExePath`（必填） | — | 被测 `sodamd.exe`；不会被修改。 |
+| `-CorpusDir` | `%TEMP%\sodamd-bench\corpus` | 由生成器产生的语料目录；脚本先校验四个文件的大小和 1000 个 note 文件数量。 |
+| `-ResultsDir` | `%TEMP%\sodamd-bench\results` | 输出 `startup-samples.csv` 的目录。 |
 | `-Samples` | `7` | 每个场景保留的有效样本数。 |
 | `-Warmup` | `1` | 每个场景开始时丢弃的预热进程数（不写入 CSV）。 |
 | `-TimeoutMs` | `30000` | 等待主窗口可见的超时。超时的样本会标记 `startup_ok=false`。 |
@@ -77,8 +77,8 @@ python scripts/bench/Summarize-Bench.py "$root\results\startup-samples.csv" `
 退出码：`0` 表示所有被测样本有效且脚本正常结束。有效样本必须 `startup_ok=true`、`error` 为空、`exit_code=0`，且关闭方式不是 `force-killed*`（正常路径应为 `WM_CLOSE`）；`2` 表示至少一个被测样本无效（CSV 仍会写出）；其他非零表示前置检查/脚本异常。汇总脚本 `Summarize-Bench.py` 使用同一有效口径，遇到无效样本返回 `2` 并把原因写入 `failures`。CSV 位于 `%ResultsDir%\startup-samples.csv`，每行是一个被测样本，列含义：
 
 - `run_id`、`timestamp`、`phase`（`measured`）、`scenario`、`sample`、`arguments`；
-- `startup_ms`：从调用 `Process.Start` 前到首次观察到属于该子进程 PID、可见且标题含 `ColaMD` 的顶层窗口；`startup_ok` 只表示启动阶段是否有效，完整样本有效性还需结合 `close_mode`、`exit_code`、`error`；
-- `window_title`（首次可见瞬间捕获）与 `window_title_settled`（settle 后）；文件场景 settle 后应出现 `<文件名> - ColaMD`，这是输入参数确实被打开的证据；
+- `startup_ms`：从调用 `Process.Start` 前到首次观察到属于该子进程 PID、可见且标题含 `SodaMD` 的顶层窗口；`startup_ok` 只表示启动阶段是否有效，完整样本有效性还需结合 `close_mode`、`exit_code`、`error`；
+- `window_title`（首次可见瞬间捕获）与 `window_title_settled`（settle 后）；文件场景 settle 后应出现 `<文件名> - SodaMD`，这是输入参数确实被打开的证据；
 - `ready_ws_bytes`、`ready_peak_ws_bytes`、`ready_pagefile_bytes`：窗口首次可见后立即读取的 Working Set、生命周期峰值 Working Set、Pagefile 用量（字节）；
 - `settled_ws_bytes`、`settled_peak_ws_bytes`、`settled_pagefile_bytes`：等待 `SettleMs` 后读取的对应值（字节）；
 - `exited_during_settle`、`close_mode`、`close_ms`、`exit_code`、`error`。

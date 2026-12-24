@@ -841,65 +841,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "colamd-app"
-version = "0.3.1"
-dependencies = [
- "arboard",
- "colamd-config",
- "colamd-document",
- "colamd-fs",
- "colamd-markdown",
- "colamd-theme",
- "eframe",
- "encoding_rs",
- "image",
- "printpdf",
- "pulldown-cmark",
- "rfd",
- "syntect",
- "winresource",
-]
-
-[[package]]
-name = "colamd-config"
-version = "0.3.1"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "colamd-document"
-version = "0.3.1"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "colamd-fs"
-version = "0.3.1"
-dependencies = [
- "chardetng",
- "encoding_rs",
- "notify",
-]
-
-[[package]]
-name = "colamd-markdown"
-version = "0.3.1"
-dependencies = [
- "colamd-document",
- "pulldown-cmark",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "colamd-theme"
-version = "0.3.1"
-
-[[package]]
 name = "color_quant"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3678,6 +3619,65 @@ checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
 ]
+
+[[package]]
+name = "sodamd-app"
+version = "0.3.1"
+dependencies = [
+ "arboard",
+ "eframe",
+ "encoding_rs",
+ "image",
+ "printpdf",
+ "pulldown-cmark",
+ "rfd",
+ "sodamd-config",
+ "sodamd-document",
+ "sodamd-fs",
+ "sodamd-markdown",
+ "sodamd-theme",
+ "syntect",
+ "winresource",
+]
+
+[[package]]
+name = "sodamd-config"
+version = "0.3.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "sodamd-document"
+version = "0.3.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "sodamd-fs"
+version = "0.3.1"
+dependencies = [
+ "chardetng",
+ "encoding_rs",
+ "notify",
+]
+
+[[package]]
+name = "sodamd-markdown"
+version = "0.3.1"
+dependencies = [
+ "pulldown-cmark",
+ "serde",
+ "serde_json",
+ "sodamd-document",
+]
+
+[[package]]
+name = "sodamd-theme"
+version = "0.3.1"
 
 [[package]]
 name = "spirv"

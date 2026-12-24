@@ -6,7 +6,6 @@
 
 use std::ops::Range;
 
-use colamd_theme::Tokens;
 use eframe::egui::TextBuffer;
 use eframe::egui::text::{CCursor, LayoutJob, LayoutSection};
 use eframe::egui::text_selection::CCursorRange;
@@ -15,6 +14,7 @@ use eframe::egui::{
     self, Align, Color32, FontFamily, FontId, Id, Key, Margin, Modifiers, Rect, Sense, Stroke,
     TextEdit, Ui, Vec2,
 };
+use sodamd_theme::Tokens;
 
 use crate::commands::table_model::{
     CellLocation, TableBlock, TableCell, TableRow, escape_cell_input, tables,
@@ -1111,8 +1111,8 @@ mod tests {
     use super::{CellText, cell_job, cell_link, cell_text, decode};
     use crate::commands::table_model::tables;
     use crate::editor::view::char_index;
-    use colamd_theme::Tokens;
     use eframe::egui::{self, FontFamily};
+    use sodamd_theme::Tokens;
     use std::ops::Range;
     use std::sync::Arc;
 

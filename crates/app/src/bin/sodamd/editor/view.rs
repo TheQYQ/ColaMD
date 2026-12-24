@@ -8,7 +8,6 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use colamd_theme::Tokens;
 use eframe::egui::TextBuffer;
 use eframe::egui::text::{CCursor, LayoutJob};
 use eframe::egui::text_selection::CCursorRange;
@@ -17,6 +16,7 @@ use eframe::egui::{
     self, Align, Color32, FontFamily, FontId, Frame, Galley, Layout, Margin, Pos2, Rect, Stroke,
     TextEdit, Ui, UiBuilder, Vec2,
 };
+use sodamd_theme::Tokens;
 
 use super::images::Images;
 use super::table_grid::{self, GridState};
@@ -784,7 +784,7 @@ fn estimate_segment_height(
     font_size: f32,
     width: f32,
     tokens: &Tokens,
-    tokens_typography: &colamd_theme::Typography,
+    tokens_typography: &sodamd_theme::Typography,
 ) -> f32 {
     let scale = font_size / tokens_typography.body;
     let usable = (width - 8.0).max(32.0);
@@ -2047,8 +2047,8 @@ mod tests {
         resolve, segment_link, segments, virtual_cache_id, virtual_item_visible, virtual_items,
     };
     use crate::commands::table_model;
-    use colamd_theme::Tokens;
     use eframe::egui::Vec2;
+    use sodamd_theme::Tokens;
     use std::path::{Path, PathBuf};
 
     fn formulas_in(text: &str, reveal: &std::ops::Range<usize>) -> super::Formulas {
@@ -3741,7 +3741,7 @@ mod tests {
 
     fn temp_png(name: &str, width: u32, height: u32) -> PathBuf {
         let path =
-            std::env::temp_dir().join(format!("colamd-view-{}-{name}.png", std::process::id()));
+            std::env::temp_dir().join(format!("sodamd-view-{}-{name}.png", std::process::id()));
         image::RgbaImage::from_fn(width, height, |x, y| {
             image::Rgba([x as u8, y as u8, 128, 255])
         })

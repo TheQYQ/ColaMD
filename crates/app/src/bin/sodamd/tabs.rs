@@ -7,9 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use colamd_document::outline::{Heading, outline};
-use colamd_fs::FileWatcher;
 use encoding_rs::Encoding;
+use sodamd_document::outline::{Heading, outline};
+use sodamd_fs::FileWatcher;
 
 /// One open document.
 pub struct Tab {
@@ -56,7 +56,7 @@ impl Tab {
     /// Reads `path`, keeping its encoding and BOM so that a save writes the
     /// file back the way it was found.
     pub fn open(id: u64, path: PathBuf) -> io::Result<Self> {
-        let file = colamd_fs::read_text_file(&path)?;
+        let file = sodamd_fs::read_text_file(&path)?;
         // A binary file decodes to mojibake with NULs in it: refuse it rather
         // than show garbage in a text editor. A UTF-16 file is decoded, so its
         // NULs are gone by now and it passes.
@@ -134,8 +134,8 @@ impl Tab {
         } else {
             std::borrow::Cow::Borrowed(self.text.as_str())
         };
-        let bytes = colamd_fs::encode_text(&text, self.encoding, self.had_bom);
-        colamd_fs::atomic_write(&path, &bytes)?;
+        let bytes = sodamd_fs::encode_text(&text, self.encoding, self.had_bom);
+        sodamd_fs::atomic_write(&path, &bytes)?;
         self.name = file_name(&path);
         self.path = Some(path);
         self.dirty = false;
@@ -292,7 +292,7 @@ const RECOVERY_INDEX: &str = "recovery.txt";
 /// Integers are little-endian; strings are UTF-8 with a u64 byte length, so
 /// tabs, newlines, NULs, and arbitrary Unicode survive unchanged.
 const RECOVERY_SNAPSHOT: &str = "recovery.snapshot";
-const RECOVERY_MAGIC: &[u8] = b"CLMDREC1";
+const RECOVERY_MAGIC: &[u8] = b"SDMDREC1";
 
 /// An unsaved buffer written to the recovery folder, waiting for the next run.
 #[derive(Debug, Clone, PartialEq)]
@@ -397,7 +397,7 @@ pub fn backup(dir: &Path, tabs: &[Tab]) -> io::Result<()> {
             return Ok(());
         }
         fs::create_dir_all(dir)?;
-        colamd_fs::atomic_write(&dir.join(RECOVERY_SNAPSHOT), &encode_snapshot(&[]))?;
+        sodamd_fs::atomic_write(&dir.join(RECOVERY_SNAPSHOT), &encode_snapshot(&[]))?;
         // Commit an empty snapshot before deleting anything, so a crash during
         // cleanup cannot expose stale legacy files again.
         if remove_legacy_files(dir) {
@@ -406,7 +406,7 @@ pub fn backup(dir: &Path, tabs: &[Tab]) -> io::Result<()> {
         return Ok(());
     }
     fs::create_dir_all(dir)?;
-    colamd_fs::atomic_write(&dir.join(RECOVERY_SNAPSHOT), &encode_snapshot(&unsaved))?;
+    sodamd_fs::atomic_write(&dir.join(RECOVERY_SNAPSHOT), &encode_snapshot(&unsaved))?;
     // Cleanup is best effort and only starts after the new snapshot is in
     // place; recover prefers the snapshot over any legacy files left behind.
     let _ = remove_legacy_files(dir);
@@ -459,7 +459,7 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("colamd-tabs-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("sodamd-tabs-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }
@@ -485,7 +485,7 @@ mod tests {
 
     #[test]
     fn a_crlf_file_is_edited_with_lf_and_written_back_with_crlf() {
-        let dir = std::env::temp_dir().join("colamd-tabs-test");
+        let dir = std::env::temp_dir().join("sodamd-tabs-test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("crlf.md");
         std::fs::write(&path, b"one\r\ntwo\r\n").unwrap();
@@ -704,7 +704,7 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read(&snapshot).unwrap(), truncated);
 
-        let future = b"CLMDREC2\0\0\0\0\0\0\0\0".to_vec();
+        let future = b"SDMDREC2\0\0\0\0\0\0\0\0".to_vec();
         fs::write(&snapshot, &future).unwrap();
         let error = recover(&dir).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);

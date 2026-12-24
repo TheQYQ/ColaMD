@@ -22,7 +22,7 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
     let filename = path.file_name().unwrap_or_default();
 
     // Temp file in the same directory (rename across filesystems fails).
-    // A pid + counter suffix keeps concurrent writers (other ColaMD windows,
+    // A pid + counter suffix keeps concurrent writers (other SodaMD windows,
     // another app's sibling temp file) from clobbering each other's temp.
     let mut temp_path = parent.to_path_buf();
     temp_path.push(format!(
@@ -54,7 +54,7 @@ mod tests {
 
     #[test]
     fn atomic_write_and_read() {
-        let dir = std::env::temp_dir().join("colamd-fs-test");
+        let dir = std::env::temp_dir().join("sodamd-fs-test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("test.md");
 
@@ -72,7 +72,7 @@ mod tests {
 
     #[test]
     fn atomic_write_no_temp_left() {
-        let dir = std::env::temp_dir().join("colamd-fs-test2");
+        let dir = std::env::temp_dir().join("sodamd-fs-test2");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("test.md");
 
@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn failed_atomic_write_leaves_no_temp_file() {
-        let dir = std::env::temp_dir().join(format!("colamd-fs-fail-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("sodamd-fs-fail-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // Renaming a file over an existing directory fails.
@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn atomic_write_leaves_similar_named_file_alone() {
-        let dir = std::env::temp_dir().join(format!("colamd-fs-near-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("sodamd-fs-near-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("note.md");
@@ -125,7 +125,7 @@ mod tests {
     fn atomic_write_preserves_permissions() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!("colamd-fs-perm-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("sodamd-fs-perm-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("private.md");

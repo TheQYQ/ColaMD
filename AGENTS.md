@@ -1,12 +1,12 @@
 # AGENTS.md
 
 面向人类贡献者与 AI 编码代理的动手须知：只记录"不知道就会做错"的事实、规矩和路径。
-本文件覆盖整个 ColaMD 仓库；项目状态（已完成功能、已知限制、技术备忘）见 `docs/HANDOFF.md`，
+本文件覆盖整个 SodaMD 仓库；项目状态（已完成功能、已知限制、技术备忘）见 `docs/HANDOFF.md`，
 交接提示词见 `docs/HANDOFF_PROMPT.md`。
 
 ## 1. 项目是什么
 
-ColaMD 是一个 Typora 式所见即所得 Markdown 桌面编辑器，界面支持中文/英文切换。
+SodaMD 是一个 Typora 式所见即所得 Markdown 桌面编辑器，界面支持中文/英文切换。
 
 - 仓库根目录就是**当前产品**：单 Cargo workspace（`Cargo.toml` + `crates/*`），纯 Rust 重写，GUI 用 egui 0.29 + eframe，可构建、可运行。
 - 原版参考实现在 `D:\code\VibeCoding_Self\tmp\acrhive\`（Electron + Vue 3 + Pinia + CodeMirror 5 + 自研 muya 引擎），已归档到仓库外。只读：不要修改、不要删除；行为不确定时对照它。
@@ -14,7 +14,7 @@ ColaMD 是一个 Typora 式所见即所得 Markdown 桌面编辑器，界面支�
 
 **硬约束（不可协商）**
 
-- 不引入 Chromium / Electron：GUI 必须是纯 Rust（egui 0.29 + eframe，`crates/app/src/bin/colamd/`）。
+- 不引入 Chromium / Electron：GUI 必须是纯 Rust（egui 0.29 + eframe，`crates/app/src/bin/sodamd/`）。
 - 不引入 GPL 依赖：第三方依赖只用 `deny.toml` 允许的宽松许可（MIT、Apache-2.0、BSD、MPL-2.0、BSL-1.0 等）；项目自身采用 MITNC-1.0（非 OSI 开源许可，见 `LICENSE`）。
 - GFM 一致性只升不降：块树往返锁 672/672（100%），GFM HTML 导出断言下限 664/672（98.81%）。
 - 四道门禁（fmt / clippy / test / build）必须全绿才能交付。
@@ -39,22 +39,22 @@ serde/serde_json · chardetng/encoding_rs · notify · rfd。字体全部内嵌�
 
 ## 3. 技术架构
 
-仓库根目录是单 workspace（`crates/*`），产品二进制 `colamd` 在 `colamd-app`：
+仓库根目录是单 workspace（`crates/*`），产品二进制 `sodamd` 在 `sodamd-app`：
 
 | crate | 职责 |
 |---|---|
-| `app` | 应用壳：窗口、菜单栏、标签页、侧栏、面板、快捷键、i18n、消息分派；egui 界面在 `src/bin/colamd/` |
+| `app` | 应用壳：窗口、菜单栏、标签页、侧栏、面板、快捷键、i18n、消息分派；egui 界面在 `src/bin/sodamd/` |
 | `document` | 文档模型：块树、undo/redo、大纲（heading 提取）、版本历史 |
 | `markdown` | pulldown-cmark 解析/序列化、HTML 导出、GFM 一致性语料 |
 | `fs` | 编码检测、原子写、文件监听（notify）、目录树操作 |
 | `theme` | 设计 token `Tokens`（亮暗两套基础外观，界面所有颜色/字号/间距的来源）；`Theme` 是各预设的编辑器调色板，由 build.rs 从 `assets/themes/*.theme.css` 生成 65 个，并经 `Theme::tokens()` 派生对应的 `Tokens` |
-| `config` | 设置持久化（`%APPDATA%\colamd-rs\preferences.json`） |
+| `config` | 设置持久化（`%APPDATA%\sodamd\preferences.json`） |
 
 - 依赖方向保持单向：`app` → 其余全部；`markdown` → `document`；`fs`/`config` 尽量只依赖 std 与 serde。不要制造环。
 - 数据流：磁盘文件 → `fs`（检测/读取）→ `markdown`（解析）→ `document`（模型/历史）→ `app`（绘制、编辑与消息）。
-- 所有 UI 状态集中在 `Shell` 结构体，`update()` 是唯一的帧入口；面板按职责拆在 `crates/app/src/bin/colamd/` 的模块里。
+- 所有 UI 状态集中在 `Shell` 结构体，`update()` 是唯一的帧入口；面板按职责拆在 `crates/app/src/bin/sodamd/` 的模块里。
 - 浮层（下拉菜单、对话框、命令面板）叠在正文之上，**不挤压**正文布局。
-- 零 `unsafe`（整个 workspace），唯一例外是 `crates/app/src/bin/colamd/chrome.rs` 里的 Win32 调用
+- 零 `unsafe`（整个 workspace），唯一例外是 `crates/app/src/bin/sodamd/chrome.rs` 里的 Win32 调用
   （用户授权的平台边界，用于无边框窗口的原生圆角与系统 PDF 打印）。
 
 ## 4. 环境与命令
@@ -69,9 +69,9 @@ export PATH="/d/develop/rust-tool/cargo/bin:$PATH"   # cargo 不在默认 PATH
 **常用命令**（在仓库根目录下）：
 
 ```bash
-cargo run --bin colamd               # 空编辑器
-cargo run --bin colamd -- README.md  # 启动即打开文件
-cargo run --bin colamd -- docs/      # 启动即打开目录作为工作区
+cargo run --bin sodamd               # 空编辑器
+cargo run --bin sodamd -- README.md  # 启动即打开文件
+cargo run --bin sodamd -- docs/      # 启动即打开目录作为工作区
 cargo build --workspace
 cargo test --workspace
 ```
@@ -87,7 +87,7 @@ cargo test --workspace
 
 - 有 warning 就修，不要用 `#[allow]` 绕过（除非附注释说明理由）。
 - 报告门禁时必须给退出码，也要明说哪一门没跑。
-- 构建前先关掉正在运行的 `colamd.exe`，否则 Windows 文件锁会报 `拒绝访问 (os error 5)`。
+- 构建前先关掉正在运行的 `sodamd.exe`，否则 Windows 文件锁会报 `拒绝访问 (os error 5)`。
 - CI（`.github/workflows/ci.yml`）在 ubuntu 上跑 fmt，在 ubuntu 与 windows 上跑 clippy / test / build，并额外运行 `--locked` 的 release 测试、rustdoc（`-D warnings`）、MSRV 1.98、未使用依赖、actionlint、行覆盖率（≥75%）、依赖审计/许可证检查与 Windows 安装包干跑；`main` 的必需检查是聚合的 `CI gate`。CI 红与本地门禁红同等对待。
 - 依赖审计基线在 `deny.toml` 与 `.cargo/audit.toml`；新增漏洞忽略项必须写明原因并同步两处，unmaintained 忽略项只记入 `deny.toml`。
 
@@ -113,7 +113,7 @@ cargo test --workspace
 - 公开 API 有文档注释；crate 内 `#![deny(missing_docs)]` 类的守卫不要移除。
 - 测试：单元测试与代码同 crate（`#[cfg(test)]`），集成测试放 `tests/`；新行为带最小回归测试。
 - UI 字符串**一律**走 `crates/app/src/i18n.rs`（EN/ZH 成对），不要硬编码。
-- 颜色、字号、间距、圆角一律取自 `colamd_theme::Tokens`，不要硬编码。
+- 颜色、字号、间距、圆角一律取自 `sodamd_theme::Tokens`，不要硬编码。
 - 文件写盘用原子写（临时文件 + rename）；不要覆盖别的应用的数据目录。
 - Markdown 语义以 CommonMark/GFM 为准，改动后必须确认一致性分数不降。
 - 不新增依赖：先 std，再已有依赖；确实需要时说明理由并检查许可证。
@@ -122,7 +122,7 @@ cargo test --workspace
 
 改动类型 → 先看哪里（路径相对仓库根目录）：
 
-- 应用壳各模块 → `crates/app/src/bin/colamd/`；内嵌字体在 `fonts.rs`，token 到 egui 样式的映射在 `style.rs`，编辑器在 `editor/`（绘制 `view.rs`、装饰 `decorations.rs`、列布局 `layout.rs`）
+- 应用壳各模块 → `crates/app/src/bin/sodamd/`；内嵌字体在 `fonts.rs`，token 到 egui 样式的映射在 `style.rs`，编辑器在 `editor/`（绘制 `view.rs`、装饰 `decorations.rs`、列布局 `layout.rs`）
 - 设计 token（亮暗两套的颜色/字号/间距）→ `crates/theme/src/lib.rs` 的 `Tokens`
 - 界面文案、中英文 → `crates/app/src/i18n.rs`（字段 + `EN`/`ZH` 两份静态表）
 - 块树、undo/redo → `crates/document/src/`；大纲 → `outline.rs`；版本历史 → `history.rs`
@@ -135,7 +135,7 @@ cargo test --workspace
 
 - **下拉不挤压正文**：菜单/对话框叠在正文之上；下拉项有自己的内边距，自动化点击要落在按钮中心而不是菜单边框上。
 - **丢数据路径**：关标签、关窗口、删除文件、重载被外部修改的标签都必须过未保存对话框（`Pending` 统一处理）；打开文件会新开或切到已有标签，不替换当前标签。
-- **配置目录**：Rust 版是 `%APPDATA%\colamd-rs`；`%APPDATA%\colamd` 属于原版 Electron 应用，绝不能覆盖。
+- **配置目录**：Rust 版是 `%APPDATA%\sodamd`；`%APPDATA%\colamd` 属于原版 Electron 应用，绝不能覆盖。
 - **主题数量**：65 个预设由 `build.rs` 从 `assets/themes/` 生成（另有手写 Light/Dark）；移动/删除该目录会让生成的预设减少或归零，普通构建只发 `cargo:warning`，但 `cargo test` 会因 65 个预设的断言失败。
 - **GUI 自动化（本机）**：窗口坐标每次启动都变（先 `GetWindowRect`）；中文 IME 激活时 `SendKeys` 输入不可靠（用剪贴板粘贴）；截图用 Pillow `ImageGrab` 按窗口矩形；bash 单行命令里的 `$` 会被吞，PowerShell 脚本要写成 `.ps1` 文件执行。
 - **构建前关程序**：见第 4 节，Windows 会锁住 exe。
