@@ -211,7 +211,7 @@ jobs:
         run: |
           mkdir -p coverage
           cargo llvm-cov --workspace --locked --all-targets --fail-under-lines 75 --lcov --output-path coverage/lcov.info
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: coverage-lcov
@@ -267,7 +267,7 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe.FullName).Hash.ToLowerInvariant()
           "$hash  $($exe.Name)" | Set-Content -LiteralPath 'dist\SHA256SUMS.txt' -Encoding ascii
           Get-Content dist\SHA256SUMS.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: SodaMD-windows-installer-dry-run
           path: |
