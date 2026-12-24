@@ -13,14 +13,15 @@ no GPL dependencies.
 - **WYSIWYG Markdown editing**: hidden inline markers, syntax-colored code
   blocks, grid-based table editing, clickable task-list checkboxes, inline
   image previews (local images from the menu, Ctrl+V, or drag-and-drop are
-  stored in a sibling `<document>.assets/` folder), and typeset math for inline
-  and display formulas with a TeX subset (including matrices, `cases`, `aligned`,
-  and similar environments).
+  stored in a sibling `<document>.assets/` folder), cleanup that moves
+  unreferenced images into `<document>.assets/.colamd-trash/` without deleting
+  them, and typeset math for inline and display formulas with a TeX subset
+  (including matrices, `cases`, `aligned`, and similar environments).
 - **Focused writing**: source, focus, typewriter, and read-only modes; undo and
   redo, find and replace, and Enter continuation with hanging indents for
   lists, tasks, and blockquotes.
 - **Workspaces and navigation**: multiple tabs and windows, a file tree, a
-  document outline, command palette (72 commands), folder search, version
+  document outline, command palette (73 commands), folder search, version
   history, recent files, and drag-and-drop opening.
 - **Export and printing**: GFM HTML export with local images inlined as data
   URIs; A4 PDF export with embedded Inter, Noto Sans SC, JetBrains Mono, and

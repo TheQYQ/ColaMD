@@ -3,13 +3,24 @@
 > **日期**：2026-12-24
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.3.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（500 项测试）。
+> workspace 版本 0.3.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（524 项测试）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-24）
 
+- **2026-12-24：素材清理与分段预览收尾。**
+  - 新增“清理未引用图片”：`colamd-fs` 提供 `assets_dir`、`list_images` 与 `quarantine_images`；`editor/assets.rs` 汇总磁盘、
+    打开标签与当前缓冲区，按文件名保守匹配引用，当前文档缓冲区优先于旧磁盘文本。文件菜单与命令面板均可触发，确认后把未引用图片
+    移入 `<文档名>.assets/.colamd-trash/quarantine-…/`，不直接删除；校验失败或移动失败会回滚并保留原文件，隔离目录可手动恢复。
+    当前文档未保存时不开放清理；扫描工作区与当前文档所在目录内的 `.md` / `.markdown` / `.txt`，跳过隐藏目录、依赖目录、
+    `.assets` 与符号链接目录；没有路径的未保存标签文本也会参与引用保护。
+  - 修复含表格分段视图的预览回退：图片与公式块仅在真实编辑焦点下显示源码，失焦后不再沿用残留的 `TextEdit` 光标，
+    恢复渲染预览。新增 2 个 app 回归测试。
+  - 新增 12 个 app（`editor/assets.rs`，其中 2 个 Unix 专用）、12 个 fs 测试；Windows 下 workspace 524 项测试通过
+    （app 344、config 12、document 48、fs 53、markdown 50、conformance 3、theme 14），四道门禁与 `cargo deny` 通过。
+    实机验证了未引用图片清理、隔离落盘与图片失焦预览恢复。
 - **2026-12-24：媒体写作闭环。**
   - 新增本地图片资产目录 `<文档名>.assets/`：菜单/命令面板插图、拖入图片与 Ctrl+V 图片剪贴板统一保存到文档同级目录，
     并以相对路径插入 Markdown；同名文件自动加数字后缀，未保存文档、路径穿越与非图片扩展名会被拒绝。拖入非图片文件
@@ -133,7 +144,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（465 个）
+**测试**：`cargo test --workspace` 全绿（524 个）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 75`）、security
@@ -195,8 +206,9 @@ ColaMD/
 - ✅ 表格 widget（`editor/table_grid.rs` + `commands/table_model.rs`）：列对齐、列线、Tab/Shift+Tab 跳格、末行 Tab 续行、
   增删行列、失焦提交；单元格内链接 Ctrl+Click
 - ✅ 图片：行内与独占图片（`editor/images.rs` 缓存纹理）；菜单、Ctrl+V 与拖入的本地图片保存到同级
-  `<文档名>.assets/` 并插入相对引用；HTML 导出可把本地图片内嵌为 data URI
-- ✅ 分段视图按文档修订号缓存语义分段（`Tab::revision` 失效），文本改写后用新 spans 重排
+  `<文档名>.assets/` 并插入相对引用；HTML 导出可把本地图片内嵌为 data URI；文件菜单与命令面板提供
+  “清理未引用图片”，把未被工作区文本引用的图片移入 `<文档名>.assets/.colamd-trash/`，不直接删除
+- ✅ 分段视图按文档修订号缓存语义分段（`Tab::revision` 失效），文本改写后用新 spans 重排；图片/公式块仅在真实编辑焦点下显示源码，失焦恢复预览
 - ✅ PDF 导出/打印（`pdf_export.rs`，printpdf 0.14）：A4，内嵌 Inter / Noto Sans SC / JetBrains Mono / Noto Emoji，
   文本可选中可搜索，表格/代码/图片/页码齐备，原子写盘；“打印”把临时 PDF 交给系统处理器
 
@@ -210,7 +222,7 @@ ColaMD/
 - ✅ 菜单栏（文件/编辑/段落/格式/视图/主题/帮助下拉，快捷键标注）
 - ✅ 标签页（多文件 + 切换 + 关闭 + 脏标记；关到空显示空状态）
 - ✅ 侧栏文件树与大纲（整行可点；打开文件夹、点击打开文件、Open File 按钮）
-- ✅ 命令面板（Ctrl+Shift+P，72 条命令）、查找替换（Ctrl+F / Ctrl+H）、跨文件搜索（Ctrl+Shift+F）、快捷键速查表
+- ✅ 命令面板（Ctrl+Shift+P，73 条命令）、查找替换（Ctrl+F / Ctrl+H）、跨文件搜索（Ctrl+Shift+F）、快捷键速查表
 - ✅ 设置面板（Ctrl+,：语言/主题、字号、行高、页面宽度、侧边栏、自动保存；持久化到 `%APPDATA%\colamd-rs\preferences.json`）
 - ✅ 全局界面缩放（Ctrl+滚轮 / Ctrl+= / Ctrl+- / Ctrl+0，50%–200%，重启保持）
 - ✅ 主题系统（build.rs 解析 `assets/themes/**/*.theme.css` 生成 65 个预设，主题菜单可切换并记忆；手写 Light/Dark 兜底）
@@ -230,8 +242,9 @@ ColaMD/
   块树往返 672/672 = 100%，两项断言下限均不可降低。
 - **数学公式**：内嵌 TeX 子集，完整 LaTeX 宏包/环境不在范围内；嵌套环境、非法定界符与未知环境保留源码显示。
   表格单元格里的展示公式仅支持单行，跨行、图片/多行 TeX 或解析失败保留源码。
-- **图片与分段视图**：表格分段模式下，插入的图片在正文中保留 Markdown 源码而不会像整篇视图那样渲染为预览
-  （文件已保存、引用正确）；不支持 `Shift+Insert` 图片粘贴；撤销插入不会删除已写入 `.assets/` 的副本。
+- **图片**：不支持 `Shift+Insert` 图片粘贴；撤销插入不会删除已写入 `.assets/` 的副本。
+- **素材清理**：只扫描已打开标签、工作区与当前文档所在目录中的 `.md` / `.markdown` / `.txt` 引用，按归一化文件名保守匹配，
+  不解析远程资源或复杂嵌入语法；当前文档未保存时不开放入口。未引用图片只移动到 `.colamd-trash/quarantine-…/`，不会自动删除或清空隔离区。
 - **悬挂缩进**：由排版层完成，表格单元格内部的续行缩进仍受独立 widget 限制；极窄窗口（可用宽度 `< 24px`
   或重排后小于该值）与单个字形宽于可用宽度时可能右溢出。
 - **IME**：组合输入守卫已有自动化状态机测试（见 `main.rs` 末尾测试），尚未在真实微软拼音下完成实机回归。

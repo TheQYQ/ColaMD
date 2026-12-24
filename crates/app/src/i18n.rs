@@ -124,6 +124,15 @@ pub struct Strings {
     pub image_requires_save: &'static str,
     /// Shown when the clipboard image cannot be read as RGBA pixels.
     pub image_read_failed: &'static str,
+    /// File menu entry and palette label for moving unused local images aside.
+    pub item_cleanup_assets: &'static str,
+    pub asset_cleanup_title: &'static str,
+    /// Shown when scanning finds no unreferenced image.
+    pub asset_cleanup_none: &'static str,
+    /// Explains where quarantined images go and how to recover them.
+    pub asset_cleanup_hint: &'static str,
+    /// Confirm button of the unused-image cleanup dialog.
+    pub asset_cleanup_confirm: &'static str,
 
     // ── View menu ─────────────────────────────────────────────────────
     pub item_toggle_sidebar: &'static str,
@@ -306,6 +315,28 @@ impl Strings {
             ),
         }
     }
+
+    /// Preview body for the unused-image cleanup dialog.
+    pub fn asset_cleanup_body(&self, count: usize) -> String {
+        match (self.lang, count) {
+            (Lang::En, 1) => "1 image in this document's asset folder is not referenced by the scanned workspace documents. It will be moved, not deleted:".to_string(),
+            (Lang::En, n) => format!(
+                "{n} images in this document's asset folder are not referenced by the scanned workspace documents. They will be moved, not deleted:"
+            ),
+            (Lang::Zh, n) => format!(
+                "当前文档素材目录中有 {n} 张图片未被已扫描的工作区文档引用。它们将移到隔离目录，不会直接删除："
+            ),
+        }
+    }
+
+    /// Status bar after unused images were moved into the quarantine folder.
+    pub fn assets_quarantined(&self, count: usize) -> String {
+        match (self.lang, count) {
+            (Lang::En, 1) => "Moved 1 unused image to .colamd-trash".to_string(),
+            (Lang::En, n) => format!("Moved {n} unused images to .colamd-trash"),
+            (Lang::Zh, n) => format!("已将 {n} 张未引用图片移到 .colamd-trash"),
+        }
+    }
 }
 
 /// English strings.
@@ -391,6 +422,11 @@ pub static EN: Strings = Strings {
     image_filter: "Images",
     image_requires_save: "Save the document before inserting images.",
     image_read_failed: "The clipboard image could not be read.",
+    item_cleanup_assets: "Clean Up Unused Images",
+    asset_cleanup_title: "Clean Up Unused Images",
+    asset_cleanup_none: "No unused images found.",
+    asset_cleanup_hint: "They are moved to the .colamd-trash folder inside the asset folder and can be restored manually. No files are deleted.",
+    asset_cleanup_confirm: "Move to Trash",
 
     item_toggle_sidebar: "Toggle Sidebar",
     show_sidebar: "Show sidebar",
@@ -557,6 +593,11 @@ pub static ZH: Strings = Strings {
     image_filter: "图片",
     image_requires_save: "请先保存文档，再插入图片。",
     image_read_failed: "无法读取剪贴板中的图片。",
+    item_cleanup_assets: "清理未引用图片",
+    asset_cleanup_title: "清理未引用图片",
+    asset_cleanup_none: "没有发现未引用的图片。",
+    asset_cleanup_hint: "它们会被移到素材目录内的 .colamd-trash 文件夹，可手动找回，不会直接删除任何文件。",
+    asset_cleanup_confirm: "移入隔离区",
 
     item_toggle_sidebar: "切换侧边栏",
     show_sidebar: "显示侧边栏",
@@ -717,5 +758,22 @@ mod tests {
         );
         assert_ne!(en.image_requires_save, zh.image_requires_save);
         assert_ne!(en.image_read_failed, zh.image_read_failed);
+        assert_eq!(
+            en.asset_cleanup_body(1),
+            "1 image in this document's asset folder is not referenced by the scanned workspace documents. It will be moved, not deleted:"
+        );
+        assert!(en.asset_cleanup_body(2).starts_with("2 images "));
+        assert!(zh.asset_cleanup_body(1).contains("1 张"));
+        assert_eq!(
+            en.assets_quarantined(1),
+            "Moved 1 unused image to .colamd-trash"
+        );
+        assert_eq!(
+            en.assets_quarantined(3),
+            "Moved 3 unused images to .colamd-trash"
+        );
+        assert!(zh.assets_quarantined(2).contains("2 张"));
+        assert_ne!(en.item_cleanup_assets, zh.item_cleanup_assets);
+        assert_ne!(en.asset_cleanup_hint, zh.asset_cleanup_hint);
     }
 }
