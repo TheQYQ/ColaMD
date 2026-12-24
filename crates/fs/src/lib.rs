@@ -9,6 +9,9 @@ pub mod watcher;
 
 pub use encoding::{DetectedEncoding, decode_file, encode_text};
 pub use io::{atomic_write, read_text_file};
-pub use media::{IMAGE_EXTENSIONS, import_image, is_image_file, save_image};
+pub use media::{
+    IMAGE_EXTENSIONS, Quarantine, assets_dir, import_image, is_image_file, list_images,
+    quarantine_images, save_image,
+};
 pub use tree_ops::{create_dir, create_file, delete_path, rename_path, reveal_in_explorer};
 pub use watcher::FileWatcher;

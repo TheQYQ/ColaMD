@@ -1129,10 +1129,20 @@ fn segment_editor(
             })
         })
         .collect();
-    let reveal = state
-        .cursor
-        .char_range()
-        .map_or(0..0, |range| line_at(original, range.primary.index));
+    // Only the segment holding the caret may reveal its Markdown source. A
+    // segment's stored cursor survives blur, so reading it unconditionally
+    // would keep media on that old line in source mode.
+    let pending_focus =
+        target.is_some() && grid.pending.as_ref().is_some_and(|pending| pending.focus);
+    let focused = pending_focus || ui.memory(|memory| memory.has_focus(widget_id));
+    let reveal = if focused {
+        state
+            .cursor
+            .char_range()
+            .map_or(0..0, |range| line_at(original, range.primary.index))
+    } else {
+        original.len()..original.len()
+    };
     let pictures = pictures(
         ui.ctx(),
         original,
@@ -3625,6 +3635,159 @@ mod tests {
         let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &source, 0.04, vec![]);
         let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, 0.06, vec![]);
         assert!(virtual_scroll(&ctx, edit_id(tab.id)).is_none());
+    }
+
+    fn for_each_painted_shape(output: &egui::FullOutput, mut visit: impl FnMut(&egui::Shape)) {
+        fn walk(shape: &egui::Shape, visit: &mut impl FnMut(&egui::Shape)) {
+            visit(shape);
+            if let egui::Shape::Vec(shapes) = shape {
+                for shape in shapes {
+                    walk(shape, visit);
+                }
+            }
+        }
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut visit);
+        }
+    }
+
+    fn painted_text(output: &egui::FullOutput, text: &str) -> bool {
+        let mut found = false;
+        for_each_painted_shape(output, |shape| {
+            if let egui::Shape::Text(it) = shape {
+                found |= it.galley.text() == text;
+            }
+        });
+        found
+    }
+
+    fn painted_texture(output: &egui::FullOutput, texture: egui::TextureId) -> bool {
+        let mut found = false;
+        for_each_painted_shape(output, |shape| {
+            if let egui::Shape::Mesh(mesh) = shape {
+                found |= mesh.texture_id == texture;
+            }
+        });
+        found
+    }
+
+    fn source_is_hidden(output: &egui::FullOutput, source: &str) -> bool {
+        let mut found = false;
+        let mut hidden = true;
+        for_each_painted_shape(output, |shape| {
+            let egui::Shape::Text(text) = shape else {
+                return;
+            };
+            let Some(at) = text.galley.text().find(source) else {
+                return;
+            };
+            let end = at + source.len();
+            for section in &text.galley.job.sections {
+                if section.byte_range.end <= at || end <= section.byte_range.start {
+                    continue;
+                }
+                found = true;
+                hidden &= section.format.font_id.size <= 1.0
+                    && section.format.color == egui::Color32::TRANSPARENT;
+            }
+        });
+        found && hidden
+    }
+
+    fn temp_png(name: &str, width: u32, height: u32) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("colamd-view-{}-{name}.png", std::process::id()));
+        image::RgbaImage::from_fn(width, height, |x, y| {
+            image::Rgba([x as u8, y as u8, 128, 255])
+        })
+        .save(&path)
+        .expect("the temp directory is writable");
+        path
+    }
+
+    #[test]
+    fn a_blurred_segment_with_an_image_draws_the_preview() {
+        let path = temp_png("blurred-image", 24, 16);
+        let name = path.file_name().unwrap().to_string_lossy();
+        let image_source = format!("![preview]({name})");
+        let text = format!(
+            "intro paragraph\n\n{image_source}\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\ntail paragraph\n"
+        );
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(110);
+        tab.text = text.clone();
+        tab.path = Some(path.clone());
+        let page = Page::default();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
+        let texture = images.texture(&path).expect("the test image loads").id();
+        let start = text.find(&image_source).unwrap();
+        let range = start..start + image_source.chars().count();
+        table_grid::request_selection(&ctx, edit_id(tab.id), range, true);
+
+        let focused = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
+        assert!(super::has_editor_focus(&ctx, edit_id(tab.id)));
+        assert!(
+            !painted_texture(&focused, texture),
+            "the focused image line should reveal its Markdown source"
+        );
+        assert!(!source_is_hidden(&focused, &image_source));
+
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("another-widget")));
+        let blurred = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.04, vec![]);
+        assert!(!super::has_editor_focus(&ctx, edit_id(tab.id)));
+        assert!(
+            painted_texture(&blurred, texture),
+            "a blurred segment should draw the image preview, not its Markdown source"
+        );
+        assert!(
+            source_is_hidden(&blurred, &image_source),
+            "a blurred segment should reserve the image's rows and hide its source"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_blurred_segment_with_a_formula_draws_the_preview() {
+        let formula = "$$\\frac{p}{q}$$";
+        let text = format!(
+            "intro paragraph\n\n{formula}\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\ntail paragraph\n"
+        );
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(111);
+        tab.text = text.clone();
+        let page = Page::default();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
+        let start = text.find(formula).unwrap();
+        let range = start..start + formula.chars().count();
+        table_grid::request_selection(&ctx, edit_id(tab.id), range, true);
+
+        let focused = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
+        assert!(super::has_editor_focus(&ctx, edit_id(tab.id)));
+        assert!(
+            !painted_text(&focused, "p") && !painted_text(&focused, "q"),
+            "the focused formula line should reveal its Markdown source"
+        );
+        assert!(!source_is_hidden(&focused, formula));
+
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("another-widget")));
+        let blurred = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.04, vec![]);
+        assert!(!super::has_editor_focus(&ctx, edit_id(tab.id)));
+        assert!(
+            painted_text(&blurred, "p") && painted_text(&blurred, "q"),
+            "a blurred segment should paint the formula preview, not its Markdown source"
+        );
+        assert!(
+            source_is_hidden(&blurred, formula),
+            "a blurred segment should reserve the formula's row and hide its source"
+        );
     }
 
     #[test]
