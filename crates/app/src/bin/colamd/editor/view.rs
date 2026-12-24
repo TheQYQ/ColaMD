@@ -205,6 +205,7 @@ fn link_under_pointer(
 
 /// Opens the link under a Ctrl/Cmd+click on a `TextEdit` output, on read-only
 /// pages too. Plain clicks are left to the widget's caret and selection.
+/// Hovering a link draws a subtle underline beneath its rendered characters.
 fn open_clicked_link(
     ui: &Ui,
     response: &egui::Response,
@@ -212,6 +213,50 @@ fn open_clicked_link(
     galley_pos: Pos2,
     at: impl Fn(usize) -> Option<markdown::Link>,
 ) {
+    if let Some(pointer) = ui.ctx().pointer_hover_pos()
+        && let Some(link) = link_under_pointer(pointer, galley, galley_pos, &at)
+    {
+        let color = ui.visuals().hyperlink_color;
+        let stroke = Stroke::new(1.0_f32, color);
+        let total = galley.text().chars().count();
+        let hit = galley.cursor_from_pos(pointer - galley_pos).ccursor.index;
+        let matches = |index: usize| at(index).is_some_and(|item| item.source == link.source);
+        let seed = if matches(hit) {
+            hit
+        } else {
+            hit.saturating_sub(1)
+        };
+        let mut start = seed;
+        while start > 0 && matches(start - 1) {
+            start -= 1;
+        }
+        let mut end = (seed + 1).min(total);
+        while end < total && matches(end) {
+            end += 1;
+        }
+        let painter = ui.painter();
+        let mut row_start = 0usize;
+        for row in &galley.rows {
+            let row_glyph_end = row_start + row.glyphs.len();
+            let ov_start = start.max(row_start);
+            let ov_end = end.min(row_glyph_end);
+            if ov_start < ov_end {
+                let first = &row.glyphs[ov_start - row_start];
+                let last = &row.glyphs[ov_end - row_start - 1];
+                let x0 = galley_pos.x + first.pos.x;
+                let x1 = galley_pos.x + last.pos.x + last.advance_width;
+                let y = galley_pos.y + row.rect.bottom() - 2.0;
+                painter.hline(x0..=x1, y, stroke);
+            }
+            row_start = row_glyph_end + usize::from(row.ends_with_newline);
+            if row_start >= end {
+                break;
+            }
+        }
+        if ui.input(|input| input.modifiers.command) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
     if response.clicked()
         && ui.input(|input| input.modifiers.command)
         && let Some(pointer) = ui.ctx().pointer_interact_pos()
