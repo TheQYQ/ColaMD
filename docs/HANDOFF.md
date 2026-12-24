@@ -1,19 +1,27 @@
-# ColaMD Rust 重写 — 交接文档
+# SodaMD Rust 重写 — 交接文档
 
 > **日期**：2026-12-24
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.3.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（524 项测试）。
+> workspace 版本 0.4.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（528 项测试）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-24）
 
+- **2026-12-24：SodaMD 品牌重塑与 UI 视觉升级（v0.4.0）。**
+  - 全量改名为 **SodaMD**：workspace crate 改为 `sodamd-{app,config,document,fs,markdown,theme}`，二进制改为 `sodamd` / `SodaMD.exe`，
+    配置目录改为 `%APPDATA%\sodamd`（环境变量 `SODAMD_CONFIG_DIR`），隔离目录改为 `.sodamd-trash`，恢复快照魔数改为 `SDMDREC1`，
+    安装包脚本改为 `packaging/windows/SodaMD.iss`（`SodaMD-0.4.0-setup.exe`），CI/Release 与活跃文档同步更新。GitHub 仓库 URL 暂保留 `TheQYQ/ColaMD`。
+  - 默认主题强调色切换为清爽冰蓝（浅色 `#1E78D6` / 深色 `#5BA4F5`，满足 WCAG AA 对比度与中性色守卫），错误红仅留给错误态；
+    重绘原创 SodaMD 主图标（白纸圆角方 + 冰蓝渐变 `S` + 气泡）、`.md` 文件图标（折角白纸 + 冰蓝底条 `M↓`）与应用内 `brand_mark`。
+  - 完成阶段 1–3 UI 美化：集中式 Design Tokens、顶部菜单/胶囊页签与居中短指示条、侧栏分段控件与空状态引导、融合式状态栏、
+    Markdown 排版/块装饰/横线表格、统一 1.5px 线性矢量图标模块 `icons.rs` 与状态栏主题切换按钮。
 - **2026-12-24：素材清理与分段预览收尾。**
-  - 新增“清理未引用图片”：`colamd-fs` 提供 `assets_dir`、`list_images` 与 `quarantine_images`；`editor/assets.rs` 汇总磁盘、
+  - 新增“清理未引用图片”：`sodamd-fs` 提供 `assets_dir`、`list_images` 与 `quarantine_images`；`editor/assets.rs` 汇总磁盘、
     打开标签与当前缓冲区，按文件名保守匹配引用，当前文档缓冲区优先于旧磁盘文本。文件菜单与命令面板均可触发，确认后把未引用图片
-    移入 `<文档名>.assets/.colamd-trash/quarantine-…/`，不直接删除；校验失败或移动失败会回滚并保留原文件，隔离目录可手动恢复。
+    移入 `<文档名>.assets/.sodamd-trash/quarantine-…/`，不直接删除；校验失败或移动失败会回滚并保留原文件，隔离目录可手动恢复。
     当前文档未保存时不开放清理；扫描工作区与当前文档所在目录内的 `.md` / `.markdown` / `.txt`，跳过隐藏目录、依赖目录、
     `.assets` 与符号链接目录；没有路径的未保存标签文本也会参与引用保护。
   - 修复含表格分段视图的预览回退：图片与公式块仅在真实编辑焦点下显示源码，失焦后不再沿用残留的 `TextEdit` 光标，
@@ -51,7 +59,7 @@
   - 新增 debug 启动基线（Windows，0.3.1 / `2075f58`，每场景 7 个样本）：空编辑器启动中位数 256.7 ms、稳定工作集 72.3 MiB；5MB 文档 3802.4 ms、836.8 MiB；附带观测 5MB 正常关闭中位数 11.503 s。仅为 debug 单机基线，不是 release 门槛；测量脚本与完整口径见 [benchmarks/2026-12-23-baseline.md](benchmarks/2026-12-23-baseline.md) 和 [scripts/bench/README.md](../scripts/bench/README.md)。
   - QA 复核后补强：恢复快照损坏或不可读时显示错误并保留原快照，不再按“无恢复内容”覆盖或清理（备份循环与退出清理均跳过）；版本历史时间戳在系统时钟回拨时保持单调，避免新快照被挤出；基准报告修正绝对路径口径与峰值数据，两个基准脚本统一把启动失败、强制关闭、非零退出和错误记为无效样本。测试增至 465 项（app 313、config 12、document 48、fs 33、markdown 42、conformance 3、theme 14）。
   - 四道门禁全绿，测试 465 项。
-- **2026-12-20：egui 外壳成为产品。** 外壳在 `crates/app/src/bin/colamd/`（`cargo run --bin colamd [文件夹] [文件…]`），
+- **2026-12-20：egui 外壳成为产品。** 外壳在 `crates/app/src/bin/sodamd/`（`cargo run --bin sodamd [文件夹] [文件…]`），
   iced 旧外壳已删除。设计 token 在 `crates/theme/src/lib.rs` 的 `Tokens`（亮暗两套，带对比度测试），字体全部内嵌在
   `assets/fonts/`（OFL）。纸张桌面式界面：菜单栏只留菜单，窗口按钮自绘在菜单栏右端，文档标签栏只占内容窗格，
   侧栏内自绘文件/大纲页签，居中纸页（上沿紧贴标签栏，仅下角圆角）；菜单栏/标签栏/侧栏/底栏同色，文档画布深一档，纸页最亮，层间 1px 分隔线；
@@ -99,7 +107,7 @@
   `Option::map_or_default` 上失败（该 API 1.98 才稳定，而 crate 未声明 `rust-version`）。四道门禁全绿，当时测试 451 项。
 - **2026-12-22：项目文档同步。** 按当前工作树复核交接文档、交接提示词与文档索引：测试基线统一为 452 项
   （app 305、config 12、document 44、fs 33、markdown 42、conformance 3、theme 13）；架构树移除已删除的 CSS 解析器，
-  补上 `docs/plans/` 与 `assets/fonts/README.md`；安装包说明逐项对照 `packaging/windows/ColaMD.iss` 校正；
+  补上 `docs/plans/` 与 `assets/fonts/README.md`；安装包说明逐项对照 `packaging/windows/SodaMD.iss` 校正；
   交接提示词改用仓库根相对路径并补充分支/提交规范与 README 双语（中文默认）规则；`docs/README.md` 补全全部文档索引。
 - **2026-12-23：全局界面缩放。** `Ctrl+滚轮`沿用 egui 的平滑缩放增量，与 `Ctrl+=`/`Ctrl+-`/`Ctrl+0`、视图菜单及命令面板
   共同缩放整个界面（50%–200%），不再改动编辑器字号。`preferences.json` 新增 `zoom_factor`，窗口逻辑尺寸随缩放同步记录，
@@ -115,13 +123,13 @@
 
 ## 一、项目概况
 
-原版 ColaMD 是 Typora 式 WYSIWYG Markdown 编辑器（Electron + Vue 3 + muya TS 引擎）。
+原版 SodaMD 是 Typora 式 WYSIWYG Markdown 编辑器（Electron + Vue 3 + muya TS 引擎）。
 本项目在仓库根目录用 Rust 完整重写（egui 0.29 + eframe），**无 Chromium、无 GPL**。
 
 | 维度 | 原版 | Rust 重写 |
 |---|---|---|
 | 运行时 | Electron（Chromium + Node） | egui 0.29 + eframe |
-| 编辑引擎 | muya（~30k 行 TS） | colamd-app 的 egui 编辑器（Rust） |
+| 编辑引擎 | muya（~30k 行 TS） | sodamd-app 的 egui 编辑器（Rust） |
 | Markdown 解析 | forked marked | pulldown-cmark 0.13 |
 | 主题 | 65 个主题 CSS | 65 个生成预设（build.rs 自动解析 CSS）+ 手写 Light/Dark 兜底 |
 | 协议 | MIT | MITNC-1.0（MIT + NO CLAUDE 排除条款） |
@@ -135,7 +143,7 @@
 cargo build --workspace
 
 # 运行（打开编辑器窗口）
-cargo run --bin colamd
+cargo run --bin sodamd
 
 # 四道门禁（CI 也跑这些）
 cargo fmt --all -- --check    # 格式
@@ -144,7 +152,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（524 个）
+**测试**：`cargo test --workspace` 全绿（528 个）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 75`）、security
@@ -153,24 +161,23 @@ cargo build --workspace        # 编译
 发布由 `.github/workflows/release.yml` 在完整 CI 通过后执行，tag 版本必须等于 workspace 版本且位于
 `origin/main` 历史，产物附带 `SHA256SUMS.txt`。
 
-**发布注意（截至 2026-12-23）**：`v0.3.0` 已发布；workspace 版本现为 `0.3.1`，修复 Windows 安装包
-无法选择安装位置及未跟随系统显示语言的问题。此前 `v0.2.0` 标签中的 `LICENSE` 仍为 MIT。后续发布前
-仍须先提升 workspace 版本并整理 CHANGELOG，否则 `release.yml` 的 tag 与 workspace 版本一致性检查
-（或已存在的 tag）会阻止发布。
+**发布注意（截至 2026-12-24）**：`v0.3.1` 已发布；workspace 版本现为 `0.4.0`（SodaMD 改名、UI 视觉升级与素材清理收尾）。
+此前 `v0.2.0` 标签中的 `LICENSE` 仍为 MIT。后续发布前仍须先提升 workspace 版本并整理 CHANGELOG，
+否则 `release.yml` 的 tag 与 workspace 版本一致性检查（或已存在的 tag）会阻止发布。
 
 ---
 
 ## 三、crate 架构
 
 ```
-ColaMD/
+SodaMD/
 ├── Cargo.toml           # workspace（6 crate）
 ├── assets/
 │   ├── fonts/           # 内嵌字体（OFL；清单与许可见 README.md）
 │   ├── icons/           # 应用与 Markdown 文档图标（app.svg / icon.ico / icon.png / document.*）
 │   └── themes/          # 65 个 *.theme.css（32 编辑器主题 + 31 Prism 语法主题 + 2 导出样式；build.rs 解析）
 ├── crates/
-│   ├── app/             # 二进制 colamd：egui 外壳 + 编辑器（菜单/侧栏/标签/设置/主题/PDF 导出）
+│   ├── app/             # 二进制 sodamd：egui 外壳 + 编辑器（菜单/侧栏/标签/设置/主题/PDF 导出）
 │   ├── document/        # 块树模型（Block 枚举 + ListItem）
 │   ├── markdown/        # pulldown-cmark 解析 + 序列化 + HTML 导出
 │   ├── fs/              # 编码探测 + 原子写 + 文件监听
@@ -184,21 +191,21 @@ ColaMD/
 
 ## 四、已完成功能
 
-### 编辑内核（`crates/app/src/bin/colamd/editor/`）
+### 编辑内核（`crates/app/src/bin/sodamd/editor/`）
 - ✅ 光标/选区/键盘/鼠标/滚动（egui TextEdit + 自绘装饰）
 - ✅ IME 输入（中文）；组合输入守卫在 `main.rs` 的 `raw_input_hook`
 - ✅ undo/redo（快照式，Ctrl+Z/Y；覆盖整页与表格单元格，剪切进入撤销栈；整页撤销沿用 egui 默认最多 100 步并带回归测试）
 - ✅ 语法高亮（syntect，~200 语言，代码块彩色 token 与语言标签胶囊）
 - ✅ 源码模式、专注模式、打字机模式
 
-### Markdown（colamd-markdown + colamd-document）
+### Markdown（sodamd-markdown + sodamd-document）
 - ✅ 块模型：Paragraph / Heading / CodeBlock / ThematicBreak / BlockQuote / List；表格与脚注定义等保留为 `Raw` 文本
 - ✅ 解析 + 序列化往返；解析器启用 GFM 扩展（表格、删除线、任务列表、GFM 自动链接），表格以规范化的管道表格原文保留在块树里
 - ✅ 块树往返一致性 672/672 = 100%（断言锁在 100%，只升不降）
 - ✅ GFM HTML 导出：表格对齐与 thead/tbody、任务列表复选框、引用与 alert 转义、自动链接字面量与内联 HTML tagfilter；
   一致性 664/672 = 98.81%（断言下限 664，只升不降）
 
-### WYSIWYG 渲染与导出（`crates/app/src/bin/colamd/editor/`）
+### WYSIWYG 渲染与导出（`crates/app/src/bin/sodamd/editor/`）
 - ✅ Markdown 语义着色与定界符隐藏（标题/列表/引用/代码块/表格/图片/脚注/front matter 排版；光标行恢复原文）
 - ✅ 行内格式（粗体/斜体/代码/链接等）；数学公式 `$…$` / `$$…$$`（含多行与矩阵/`cases`/`aligned` 等环境）；
   分式横线与根号用画笔绘制，公式源码留在缓冲区，光标所在行/光标触及的公式恢复原文，解析失败保持源码可见
@@ -207,23 +214,23 @@ ColaMD/
   增删行列、失焦提交；单元格内链接 Ctrl+Click
 - ✅ 图片：行内与独占图片（`editor/images.rs` 缓存纹理）；菜单、Ctrl+V 与拖入的本地图片保存到同级
   `<文档名>.assets/` 并插入相对引用；HTML 导出可把本地图片内嵌为 data URI；文件菜单与命令面板提供
-  “清理未引用图片”，把未被工作区文本引用的图片移入 `<文档名>.assets/.colamd-trash/`，不直接删除
+  “清理未引用图片”，把未被工作区文本引用的图片移入 `<文档名>.assets/.sodamd-trash/`，不直接删除
 - ✅ 分段视图按文档修订号缓存语义分段（`Tab::revision` 失效），文本改写后用新 spans 重排；图片/公式块仅在真实编辑焦点下显示源码，失焦恢复预览
 - ✅ PDF 导出/打印（`pdf_export.rs`，printpdf 0.14）：A4，内嵌 Inter / Noto Sans SC / JetBrains Mono / Noto Emoji，
   文本可选中可搜索，表格/代码/图片/页码齐备，原子写盘；“打印”把临时 PDF 交给系统处理器
 
-### 文件操作（colamd-fs）
+### 文件操作（sodamd-fs）
 - ✅ 编码探测（BOM + chardetng + UTF-8 回退）+ 编码保真写回
 - ✅ 原子写（唯一临时名 + rename，失败清理残留）
 - ✅ rfd 对话框（打开/保存/另存为/打开文件夹）
 - ✅ notify 文件监听（外部变更/原子替换/删除自动重载 + 脏标记保护）
 
-### UI（colamd-app）
+### UI（sodamd-app）
 - ✅ 菜单栏（文件/编辑/段落/格式/视图/主题/帮助下拉，快捷键标注）
 - ✅ 标签页（多文件 + 切换 + 关闭 + 脏标记；关到空显示空状态）
 - ✅ 侧栏文件树与大纲（整行可点；打开文件夹、点击打开文件、Open File 按钮）
 - ✅ 命令面板（Ctrl+Shift+P，73 条命令）、查找替换（Ctrl+F / Ctrl+H）、跨文件搜索（Ctrl+Shift+F）、快捷键速查表
-- ✅ 设置面板（Ctrl+,：语言/主题、字号、行高、页面宽度、侧边栏、自动保存；持久化到 `%APPDATA%\colamd-rs\preferences.json`）
+- ✅ 设置面板（Ctrl+,：语言/主题、字号、行高、页面宽度、侧边栏、自动保存；持久化到 `%APPDATA%\sodamd\preferences.json`）
 - ✅ 全局界面缩放（Ctrl+滚轮 / Ctrl+= / Ctrl+- / Ctrl+0，50%–200%，重启保持）
 - ✅ 主题系统（build.rs 解析 `assets/themes/**/*.theme.css` 生成 65 个预设，主题菜单可切换并记忆；手写 Light/Dark 兜底）
 - ✅ 无边框窗口：自绘窗口按钮、拖动与缩放、Win11 原生圆角（DWM 属性；阴影由系统绘制）；窗口大小与会话恢复
@@ -244,7 +251,7 @@ ColaMD/
   表格单元格里的展示公式仅支持单行，跨行、图片/多行 TeX 或解析失败保留源码。
 - **图片**：不支持 `Shift+Insert` 图片粘贴；撤销插入不会删除已写入 `.assets/` 的副本。
 - **素材清理**：只扫描已打开标签、工作区与当前文档所在目录中的 `.md` / `.markdown` / `.txt` 引用，按归一化文件名保守匹配，
-  不解析远程资源或复杂嵌入语法；当前文档未保存时不开放入口。未引用图片只移动到 `.colamd-trash/quarantine-…/`，不会自动删除或清空隔离区。
+  不解析远程资源或复杂嵌入语法；当前文档未保存时不开放入口。未引用图片只移动到 `.sodamd-trash/quarantine-…/`，不会自动删除或清空隔离区。
 - **悬挂缩进**：由排版层完成，表格单元格内部的续行缩进仍受独立 widget 限制；极窄窗口（可用宽度 `< 24px`
   或重排后小于该值）与单个字形宽于可用宽度时可能右溢出。
 - **IME**：组合输入守卫已有自动化状态机测试（见 `main.rs` 末尾测试），尚未在真实微软拼音下完成实机回归。
@@ -258,7 +265,7 @@ ColaMD/
 
 ## 六、关键约束
 
-- **不打包 Chromium / Electron**（用户明确要求）：GUI 必须是纯 Rust（egui 0.29 + eframe，`crates/app/src/bin/colamd/`）
+- **不打包 Chromium / Electron**（用户明确要求）：GUI 必须是纯 Rust（egui 0.29 + eframe，`crates/app/src/bin/sodamd/`）
 - **不引入 GPL 依赖**（用户拒绝 GPL）：第三方依赖只用 `deny.toml` 允许的宽松许可（MIT、Apache-2.0、BSD、MPL-2.0、BSL-1.0 等）；项目自身许可为 MITNC-1.0（MIT + NO CLAUDE 排除条款）
 - **GFM 一致性只升不降**：块树往返锁 672/672（100%）；GFM HTML 导出断言下限 664/672（98.81%）
 - **四道门禁必须全绿**：fmt / clippy -D warnings / test / build
@@ -267,7 +274,7 @@ ColaMD/
 
 ## 七、原版参考（别删）
 
-> 原版 TypeScript 项目 2026-12-19 起收进 `ColaMD\acrhive\`，2026-12-20 再归档到仓库外的
+> 原版 TypeScript 项目 2026-12-19 起收进 `SodaMD\acrhive\`，2026-12-20 再归档到仓库外的
 > `D:\code\VibeCoding_Self\tmp\acrhive\`（不会删除，构建与测试都不依赖它）。
 > 主题 CSS 与 GFM 语料已复制进本工程，构建不再依赖原版目录。
 
@@ -287,7 +294,7 @@ ColaMD/
 
 1. **继续提高 GFM HTML 一致性**：当前 664/672，剩余 8 例是规范语料中非扩展章节与 GFM 扩展语义的口径差异
    （3 个 Autolinks 示例 #616/#619/#620、5 个 HTML blocks 示例 #140/#141/#142/#145/#147；启用扩展时同一管线
-   可匹配 672/672），不是导出缺陷。`cargo test -p colamd-markdown --test conformance -- --nocapture` 会打印
+   可匹配 672/672），不是导出缺陷。`cargo test -p sodamd-markdown --test conformance -- --nocapture` 会打印
    差异项；如要继续提升应先核对语料口径，断言下限不可降低。
 2. **数学子集**：完整 LaTeX 宏包/环境不在内嵌 TeX 子集范围内；表格单元格的展示公式目前仅支持单行，
    更大的公式尺寸或跨行排版可复用 `editor/math.rs` 的布局结果继续扩展。修改时保持「解析不了就保留
@@ -295,20 +302,20 @@ ColaMD/
 3. **编辑体验**：真实微软拼音下的组合/候选/提交建议做一次实机回归；表格单元格内部的悬挂缩进仍
    属于独立 widget 的排版限制；悬挂缩进的极窄窗口（可用宽度接近 24px）与单个超宽字形仍是边界。
 
-**Windows 安装包**（`packaging/windows/ColaMD.iss` 是 Inno Setup 脚本）
+**Windows 安装包**（`packaging/windows/SodaMD.iss` 是 Inno Setup 脚本）
 
-- 应用名 `ColaMD`，图标 `assets/icons/icon.ico`，版本由 `/DAppVersion=x.y.z` 传入
-- 输出 `dist/ColaMD-<version>-setup.exe`；`DefaultDirName={autopf}\ColaMD`，脚本未设 `PrivilegesRequired=lowest`，
-  按 Inno Setup 默认需管理员权限，实际通常安装到 `Program Files\ColaMD`（不是 `%LOCALAPPDATA%\Programs\ColaMD`）
+- 应用名 `SodaMD`，图标 `assets/icons/icon.ico`，版本由 `/DAppVersion=x.y.z` 传入
+- 输出 `dist/SodaMD-<version>-setup.exe`；`DefaultDirName={autopf}\SodaMD`，脚本未设 `PrivilegesRequired=lowest`，
+  按 Inno Setup 默认需管理员权限，实际通常安装到 `Program Files\SodaMD`（不是 `%LOCALAPPDATA%\Programs\SodaMD`）
 - `[Tasks]` 提供 `desktopicon`（桌面快捷方式）与 `markdownassociation`（`.md` / `.markdown` 文件关联），两项默认都不勾选
-- `[Files]` 只向 `{app}` 复制 `target/release/colamd.exe`（重命名为 `ColaMD.exe`）、`assets/icons/document.ico` 与
+- `[Files]` 只向 `{app}` 复制 `target/release/sodamd.exe`（重命名为 `SodaMD.exe`）、`assets/icons/document.ico` 与
   `LICENSE`（不是整个 `assets/icons` 目录）
-- 勾选文件关联时写注册表：`HKCU\Software\Classes\ColaMD.Markdown`（默认值、`DefaultIcon`、`shell\open\command`），
-  在 `.md` / `.markdown` 的 `OpenWithProgids` 下登记 `ColaMD.Markdown`，并把这两个扩展名的默认值设为
-  `ColaMD.Markdown`；Windows 的每用户 `UserChoice` 优先于这些键，用户仍可在“设置 > 应用”中切换默认程序
+- 勾选文件关联时写注册表：`HKCU\Software\Classes\SodaMD.Markdown`（默认值、`DefaultIcon`、`shell\open\command`），
+  在 `.md` / `.markdown` 的 `OpenWithProgids` 下登记 `SodaMD.Markdown`，并把这两个扩展名的默认值设为
+  `SodaMD.Markdown`；Windows 的每用户 `UserChoice` 优先于这些键，用户仍可在“设置 > 应用”中切换默认程序
 - `.github/workflows/release.yml`：推 `v*` 标签发布，或手动触发只上传 artifact；版本号必须是纯 `x.y.z`，
   tag 必须等于 workspace 版本且提交位于 `origin/main` 历史；先复用完整 CI，再编译 release 的
-  `colamd.exe` 并用 Inno Setup 打包，生成 `dist/SHA256SUMS.txt` 与安装包一起发布
+  `sodamd.exe` 并用 Inno Setup 打包，生成 `dist/SHA256SUMS.txt` 与安装包一起发布
 
 ---
 

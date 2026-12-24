@@ -6,9 +6,9 @@
 
 use std::ops::Range;
 
-use colamd_theme::Tokens;
 use eframe::egui::text::CCursor;
 use eframe::egui::{Align2, Color32, FontId, Galley, Pos2, Rect, Rounding, Stroke, Ui, Vec2, vec2};
+use sodamd_theme::Tokens;
 
 use super::layout::TableColumns;
 use super::markdown::{Span, Style};
@@ -19,6 +19,8 @@ use crate::style;
 pub enum Kind {
     CodeBlock,
     BlockQuote,
+    HeadingRule,
+    InlineCode,
     ThematicBreak,
     TableHeader,
     TableColumn,
@@ -49,6 +51,7 @@ pub fn bands(
     tables: &[TableColumns],
 ) -> Vec<Band> {
     let mut bands = code_bands(galley, spans, width, tokens);
+    bands.extend(quote_bands(galley, spans, width, tokens));
     for span in spans {
         let Some(rect) = span_rect(galley, span.range.clone(), width) else {
             continue;
@@ -64,8 +67,84 @@ pub fn bands(
             }
         }
     }
-    bands.extend(quote_bands(galley, spans, width, tokens));
+    bands.extend(heading_rule_bands(galley, spans, width));
     bands.extend(table(galley, spans, width, tables));
+    bands.extend(inline_code_bands(galley, spans));
+    bands
+}
+
+/// Subtle bottom divider bands for H1 headings, one per heading block.
+fn heading_rule_bands(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
+    let mut rects: Vec<Rect> = spans
+        .iter()
+        .filter(|span| span.style.heading == Some(1) && !span.style.marker)
+        .filter_map(|span| span_rect(galley, span.range.clone(), width))
+        .collect();
+    rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let mut bands: Vec<Band> = Vec::new();
+    for rect in rects {
+        if let Some(last) = bands
+            .last_mut()
+            .filter(|band| rect.top() <= band.rect.bottom() + 0.5)
+        {
+            last.rect.max.y = last.rect.max.y.max(rect.bottom());
+            continue;
+        }
+        bands.push(Band {
+            kind: Kind::HeadingRule,
+            rect,
+        });
+    }
+    bands
+}
+
+/// Rounded pill bands for inline code spans outside code blocks and tables.
+fn inline_code_bands(galley: &Galley, spans: &[Span]) -> Vec<Band> {
+    let text = galley.text();
+    let mut bands = Vec::new();
+    for span in spans.iter().filter(|span| {
+        span.style.inline_code
+            && !span.style.marker
+            && !span.style.table_cell
+            && !span.style.code_block
+    }) {
+        let Some(prefix) = text.get(..span.range.start) else {
+            continue;
+        };
+        let Some(end_prefix) = text.get(..span.range.end) else {
+            continue;
+        };
+        let start = prefix.chars().count();
+        let end = end_prefix.chars().count();
+        if end <= start {
+            continue;
+        }
+        let mut row_start = 0usize;
+        for row in &galley.rows {
+            let row_glyph_end = row_start + row.glyphs.len();
+            let ov_start = start.max(row_start);
+            let ov_end = end.min(row_glyph_end);
+            if ov_start < ov_end {
+                let first = &row.glyphs[ov_start - row_start];
+                let last = &row.glyphs[ov_end - row_start - 1];
+                let x_min = first.pos.x;
+                let x_max = last.pos.x + last.advance_width;
+                if x_max > x_min {
+                    bands.push(Band {
+                        kind: Kind::InlineCode,
+                        rect: Rect::from_min_max(
+                            Pos2::new(x_min - 3.0, row.rect.top() + 2.0),
+                            Pos2::new(x_max + 3.0, row.rect.bottom() - 2.0),
+                        ),
+                    });
+                }
+            }
+            row_start = row_glyph_end + usize::from(row.ends_with_newline);
+            if row_start >= end {
+                break;
+            }
+        }
+    }
     bands
 }
 
@@ -393,25 +472,57 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
         };
         match band.kind {
             Kind::CodeBlock => {
-                // A little breathing room and rounded corners, like Typora's
-                // code blocks; the text's own rows no longer paint a background.
-                let rect = rect.expand2(vec2(0.0, tokens.control.space_xs));
-                painter.rect_filled(
+                // Breathing room, rounded 8px corners and a crisp hairline border.
+                let rect = rect.expand2(vec2(0.0, tokens.control.space_sm));
+                let rounding = Rounding::same(tokens.control.radius_medium);
+                painter.rect_filled(rect, rounding, tint(style::color(colors.code_bg)));
+                painter.rect_stroke(
                     rect,
-                    Rounding::same(tokens.control.radius_small),
-                    tint(style::color(colors.code_bg)),
+                    rounding,
+                    Stroke::new(
+                        tokens.control.border_width,
+                        tint(style::color(colors.border)),
+                    ),
                 );
             }
             Kind::BlockQuote => {
-                let width = tokens.control.border_width * 3.0;
+                let pad = band_padding(tokens);
+                if (band.rect.left() + pad).abs() < 0.5 {
+                    let bg = Rect::from_min_max(
+                        Pos2::new(rect.left(), rect.top() - tokens.control.space_xs),
+                        Pos2::new(rect.right() + pad, rect.bottom() + tokens.control.space_xs),
+                    );
+                    painter.rect_filled(
+                        bg,
+                        Rounding::same(tokens.control.radius_small),
+                        tint(style::color(colors.quote_bg)),
+                    );
+                }
                 let bar = Rect::from_min_max(
-                    rect.left_top(),
-                    Pos2::new(rect.left() + width, rect.bottom()),
+                    Pos2::new(rect.left(), rect.top() - 2.0),
+                    Pos2::new(rect.left() + 3.0, rect.bottom() + 2.0),
                 );
                 painter.rect_filled(
                     bar,
-                    Rounding::ZERO,
+                    Rounding::same(1.5),
                     tint(style::color(colors.border_strong)),
+                );
+            }
+            Kind::HeadingRule => {
+                painter.hline(
+                    rect.x_range(),
+                    rect.bottom() + 6.0,
+                    Stroke::new(
+                        tokens.control.border_width,
+                        tint(style::color(colors.divider)),
+                    ),
+                );
+            }
+            Kind::InlineCode => {
+                painter.rect_filled(
+                    rect,
+                    Rounding::same(4.0),
+                    tint(style::color(colors.inline_code_bg)),
                 );
             }
             Kind::ThematicBreak => {
@@ -420,7 +531,7 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
                     rect.center().y,
                     Stroke::new(
                         tokens.control.border_width,
-                        tint(style::color(colors.border)),
+                        tint(style::color(colors.divider)),
                     ),
                 );
             }
@@ -430,55 +541,57 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
                     Rounding::ZERO,
                     tint(style::color(colors.table_header)),
                 );
-            }
-            Kind::TableColumn => {
-                painter.vline(
-                    rect.left(),
-                    rect.y_range(),
+                painter.hline(
+                    rect.x_range(),
+                    rect.bottom(),
                     Stroke::new(
                         tokens.control.border_width,
                         tint(style::color(colors.border)),
                     ),
                 );
             }
+            Kind::TableColumn => {
+                // Horizontal-only table aesthetic: column bands remain in
+                // `bands()` for alignment geometry tests without heavy grids.
+            }
             Kind::ListBullet => {
                 // The layout reserves `space_lg` for the marker's room; the
                 // dot sits in the middle of it, where the `-` used to be.
-                let radius = tokens.typography.body * 0.15;
+                let radius = tokens.typography.body * 0.135;
                 painter.circle_filled(
                     Pos2::new(
                         rect.left() + tokens.control.space_xs + radius,
                         rect.center().y,
                     ),
                     radius,
-                    tint(style::color(colors.text_secondary)),
+                    tint(style::color(colors.text_muted)),
                 );
             }
             Kind::TaskBox { checked } => {
-                // The layout reserves a bullet's room for the hidden marker;
-                // the box sits centered in it.
-                let size = tokens.typography.body;
+                // Crisp 14px rounded square centered in the marker room, with
+                // breathing room before the item label.
+                let size = (tokens.typography.body * 0.875).round();
                 let room = tokens.control.space_lg + tokens.control.space_xs;
                 let rect = Rect::from_center_size(
-                    Pos2::new(rect.left() + room / 2.0, rect.center().y),
+                    Pos2::new(rect.left() + (room - 3.0) / 2.0, rect.center().y),
                     vec2(size, size),
                 );
-                let rounding = Rounding::same(tokens.control.radius_small);
+                let rounding = Rounding::same(3.5);
                 let width = tokens.control.border_width * 1.5;
                 if checked {
                     painter.rect_filled(rect, rounding, tint(style::color(colors.accent)));
                     // A check mark in the page's own color, on the accent.
-                    let inset = rect.shrink(rect.width() * 0.28);
+                    let inset = rect.shrink(rect.width() * 0.25);
                     let pen = Stroke::new(width, tint(style::color(colors.on_accent)));
-                    let low = Pos2::new(inset.left(), inset.center().y);
-                    let corner = Pos2::new(inset.center().x, inset.bottom());
+                    let low = Pos2::new(inset.left(), inset.center().y + 0.3);
+                    let corner = Pos2::new(inset.center().x - 0.5, inset.bottom());
                     painter.line_segment([low, corner], pen);
                     painter.line_segment([corner, Pos2::new(inset.right(), inset.top())], pen);
                 } else {
                     painter.rect_stroke(
                         rect,
                         rounding,
-                        Stroke::new(width, tint(style::color(colors.text_tertiary))),
+                        Stroke::new(width, tint(style::color(colors.text_muted))),
                     );
                 }
             }
@@ -515,7 +628,7 @@ pub fn language_labels(
     let text = galley.text();
     let painter = ui.painter();
     let font = FontId::monospace(tokens.typography.caption);
-    let color = style::color(tokens.colors.text_secondary);
+    let color = style::color(tokens.colors.text_muted);
     for span in spans {
         if !span.style.code_block {
             continue;
@@ -534,7 +647,7 @@ pub fn language_labels(
         let chip = language_chip(row, width, tokens, size);
         painter.rect_filled(
             chip.translate(origin.to_vec2()),
-            Rounding::same(tokens.control.radius_small),
+            Rounding::same(4.0),
             style::color(tokens.colors.inline_code_bg),
         );
         painter.text(
@@ -1012,5 +1125,51 @@ mod tests {
             style: code_block(),
         };
         assert!(bands(&galley, &[past_the_end], WIDTH, &tokens(), &[]).is_empty());
+    }
+
+    #[test]
+    fn inline_code_gets_rounded_pill_band() {
+        let context = Context::default();
+        crate::fonts::install(&context);
+        let _ = context.run(Default::default(), |_| {});
+        let layout = |text: &str| {
+            let job = LayoutJob::simple(
+                text.to_owned(),
+                FontId::monospace(14.0),
+                Color32::BLACK,
+                WIDTH,
+            );
+            context.fonts(|fonts| fonts.layout_job(job))
+        };
+        let text = "use `foo` here\n";
+        let spans = super::super::markdown::spans(text);
+        let laid_out = layout(text);
+        let found: Vec<Band> = bands(&laid_out, &spans, WIDTH, &tokens(), &[])
+            .into_iter()
+            .filter(|band| band.kind == Kind::InlineCode)
+            .collect();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].rect.width() > 0.0);
+
+        let table_text = "| col |\n| --- |\n| `foo` |\n";
+        let table_spans = super::super::markdown::spans(table_text);
+        let table_galley = layout(table_text);
+        let in_table = bands(&table_galley, &table_spans, WIDTH, &tokens(), &[])
+            .into_iter()
+            .any(|band| band.kind == Kind::InlineCode);
+        assert!(!in_table, "table cells omit inline-code pill bands");
+    }
+
+    #[test]
+    fn h1_emits_a_heading_rule_band() {
+        let text = "# Title\n\n## Subtitle\n";
+        let spans = super::super::markdown::spans(text);
+        let galley = galley(text);
+        let rules: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens(), &[])
+            .into_iter()
+            .filter(|band| band.kind == Kind::HeadingRule)
+            .collect();
+        assert_eq!(rules.len(), 1, "only H1 receives a subtle divider band");
+        assert!(rules[0].rect.top() <= galley.rows[0].rect.bottom());
     }
 }

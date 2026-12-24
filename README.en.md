@@ -1,11 +1,11 @@
-# ColaMD
+# SodaMD
 
 [简体中文](README.md) | **English**
 
-ColaMD is a Typora-style, what-you-see-is-what-you-get Markdown editor for the
+SodaMD is a Typora-style, what-you-see-is-what-you-get Markdown editor for the
 desktop, written entirely in Rust. The GUI is built with
 [egui](https://github.com/emilk/egui) 0.29 + eframe
-(`crates/app/src/bin/colamd/`). It ships no Chromium or Electron and pulls in
+(`crates/app/src/bin/sodamd/`). It ships no Chromium or Electron and pulls in
 no GPL dependencies.
 
 ## Features
@@ -14,7 +14,7 @@ no GPL dependencies.
   blocks, grid-based table editing, clickable task-list checkboxes, inline
   image previews (local images from the menu, Ctrl+V, or drag-and-drop are
   stored in a sibling `<document>.assets/` folder), cleanup that moves
-  unreferenced images into `<document>.assets/.colamd-trash/` without deleting
+  unreferenced images into `<document>.assets/.sodamd-trash/` without deleting
   them, and typeset math for inline and display formulas with a TeX subset
   (including matrices, `cases`, `aligned`, and similar environments).
 - **Focused writing**: source, focus, typewriter, and read-only modes; undo and
@@ -48,25 +48,25 @@ no GPL dependencies.
 
 ```sh
 cargo build --workspace
-cargo run --bin colamd                # empty editor
-cargo run --bin colamd -- README.md    # open a file at startup
-cargo run --bin colamd -- docs/        # open a folder as the workspace
+cargo run --bin sodamd                # empty editor
+cargo run --bin sodamd -- README.md    # open a file at startup
+cargo run --bin sodamd -- docs/        # open a folder as the workspace
 ```
 
 ## Windows installer
 
 The app is packaged with [Inno Setup](https://jrsoftware.org/isinfo.php)
-(`packaging/windows/ColaMD.iss`). After the full CI passes,
-`.github/workflows/release.yml` builds `target/release/colamd.exe` and produces
-`ColaMD-<version>-setup.exe` together with `SHA256SUMS.txt`:
+(`packaging/windows/SodaMD.iss`). After the full CI passes,
+`.github/workflows/release.yml` builds `target/release/sodamd.exe` and produces
+`SodaMD-<version>-setup.exe` together with `SHA256SUMS.txt`:
 
 - Pushing a `v*` tag publishes a GitHub Release with the installer and its
   checksum. The tag version must equal the workspace version, and its commit
   must be in `origin/main` history.
 - Manually running the workflow only uploads the build artifacts under the
-  name `ColaMD-windows-installer`; it does not create a Release.
+  name `SodaMD-windows-installer`; it does not create a Release.
 
-The installer script defaults to `{autopf}\ColaMD` (Inno Setup's standard
+The installer script defaults to `{autopf}\SodaMD` (Inno Setup's standard
 administrator installation). The desktop shortcut and Markdown file
 associations are opt-in; associations are written to the current user's
 registry (`HKCU`). The installer targets x64-compatible Windows and uses an
@@ -104,12 +104,12 @@ The repository root is a single Cargo workspace with six crates under
 
 | Crate | Role |
 |---|---|
-| `colamd-app` | Application shell and egui editor: windows, menus, tabs, sidebar, shortcuts, theme wiring, Chinese/English UI, PDF export |
-| `colamd-document` | Block-tree model, undo/redo, outline, version history |
-| `colamd-markdown` | pulldown-cmark parsing/serialization, HTML export, GFM conformance |
-| `colamd-fs` | Encoding detection, atomic writes, file watching, directory operations |
-| `colamd-theme` | Design-token `Tokens` and build.rs-generated theme presets |
-| `colamd-config` | Settings persistence |
+| `sodamd-app` | Application shell and egui editor: windows, menus, tabs, sidebar, shortcuts, theme wiring, Chinese/English UI, PDF export |
+| `sodamd-document` | Block-tree model, undo/redo, outline, version history |
+| `sodamd-markdown` | pulldown-cmark parsing/serialization, HTML export, GFM conformance |
+| `sodamd-fs` | Encoding detection, atomic writes, file watching, directory operations |
+| `sodamd-theme` | Design-token `Tokens` and build.rs-generated theme presets |
+| `sodamd-config` | Settings persistence |
 
 Dependencies flow one way: `app` → everything; `markdown` → `document`;
 `fs` and `config` stay as close as possible to `std` and `serde`.

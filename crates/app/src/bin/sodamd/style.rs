@@ -2,11 +2,11 @@
 //! size of their own: they read `ui.visuals()`, `ui.spacing()` or the text
 //! styles, all of which are set here.
 
-use colamd_theme::{Rgba8, Tokens};
 use eframe::egui::{
     self, Color32, FontFamily, FontId, Frame, Margin, Response, Rounding, Stroke, Style, TextStyle,
     Theme, Ui, Visuals, WidgetText,
 };
+use sodamd_theme::{Rgba8, Tokens};
 
 use super::fonts::BOLD;
 
@@ -84,17 +84,13 @@ pub fn secondary_button(
     let plain = ui.visuals().clone();
     let widgets = &mut ui.visuals_mut().widgets;
     for (state, fill, stroke) in [
+        (&mut widgets.inactive, color(c.overlay), color(c.border)),
         (
-            &mut widgets.inactive,
+            &mut widgets.hovered,
             color(c.surface_alt),
             color(c.border_strong),
         ),
-        (&mut widgets.hovered, inset(tokens), color(c.text_tertiary)),
-        (
-            &mut widgets.active,
-            color(c.border_strong),
-            color(c.border_strong),
-        ),
+        (&mut widgets.active, color(c.border), color(c.border_strong)),
     ] {
         state.weak_bg_fill = fill;
         state.bg_fill = fill;
@@ -165,7 +161,7 @@ pub fn style(tokens: &Tokens) -> Style {
     style.spacing.button_padding = egui::vec2(k.space_md, k.space_xs);
     // Also the minimum height of buttons, menu entries and inputs.
     style.spacing.interact_size = egui::vec2(k.hit_min, k.menu_item_height);
-    style.spacing.menu_margin = Margin::same(k.space_sm);
+    style.spacing.menu_margin = Margin::same(6.0);
     style.spacing.window_margin = Margin::same(k.space_lg);
     // A thin floating bar in the text color instead of egui's solid gray one.
     style.spacing.scroll = egui::style::ScrollStyle {
@@ -211,20 +207,20 @@ pub fn style(tokens: &Tokens) -> Style {
     w.inactive.rounding = control_rounding;
     w.hovered.weak_bg_fill = color(c.surface_alt);
     w.hovered.bg_fill = color(c.surface_alt);
-    w.hovered.bg_stroke = border();
+    w.hovered.bg_stroke = Stroke::NONE;
     w.hovered.fg_stroke = Stroke::new(1.0_f32, color(c.text));
     w.hovered.rounding = control_rounding;
-    w.active.weak_bg_fill = color(c.border_strong);
-    w.active.bg_fill = color(c.border_strong);
+    w.active.weak_bg_fill = color(c.border);
+    w.active.bg_fill = color(c.border);
     w.active.bg_stroke = Stroke::NONE;
     w.active.fg_stroke = Stroke::new(1.0_f32, color(c.text));
     w.active.rounding = control_rounding;
-    w.open = w.active;
+    w.open = w.hovered;
 
     style
 }
 
-/// Soft, warm elevation shared by popups, dialogs and the document sheet.
+/// Soft, warm elevation shared by popups and dialogs.
 pub fn shadow(tokens: &Tokens) -> egui::Shadow {
     let c = &tokens.colors;
     let mut shadow = egui::Shadow::NONE;
@@ -232,6 +228,22 @@ pub fn shadow(tokens: &Tokens) -> egui::Shadow {
     shadow.blur = c.shadow_blur;
     shadow.color = color(c.shadow);
     shadow
+}
+
+/// Ultra-light ambient shadow for the floating document sheet.
+pub fn paper_shadow(tokens: &Tokens) -> egui::Shadow {
+    let dark = tokens.colors.bg.luminance() < 0.5;
+    let tint = if dark {
+        Rgba8::hex_alpha(0x000000, 56)
+    } else {
+        Rgba8::hex_alpha(0x1F2328, 10)
+    };
+    egui::Shadow {
+        offset: egui::vec2(0.0, 1.0),
+        blur: if dark { 12.0 } else { 6.0 },
+        spread: 0.0,
+        color: color(tint),
+    }
 }
 
 /// The one floating surface used by dialogs, the command palette and the
@@ -243,7 +255,7 @@ pub fn overlay_frame(tokens: &Tokens, padding: f32) -> Frame {
         .fill(color(tokens.colors.overlay))
         .stroke(Stroke::new(
             control.border_width,
-            color(tokens.colors.border_strong),
+            color(tokens.colors.border),
         ))
         .rounding(Rounding::same(control.radius_large))
         .inner_margin(Margin::same(padding))

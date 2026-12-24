@@ -332,9 +332,9 @@ impl Strings {
     /// Status bar after unused images were moved into the quarantine folder.
     pub fn assets_quarantined(&self, count: usize) -> String {
         match (self.lang, count) {
-            (Lang::En, 1) => "Moved 1 unused image to .colamd-trash".to_string(),
-            (Lang::En, n) => format!("Moved {n} unused images to .colamd-trash"),
-            (Lang::Zh, n) => format!("已将 {n} 张未引用图片移到 .colamd-trash"),
+            (Lang::En, 1) => "Moved 1 unused image to .sodamd-trash".to_string(),
+            (Lang::En, n) => format!("Moved {n} unused images to .sodamd-trash"),
+            (Lang::Zh, n) => format!("已将 {n} 张未引用图片移到 .sodamd-trash"),
         }
     }
 }
@@ -425,7 +425,7 @@ pub static EN: Strings = Strings {
     item_cleanup_assets: "Clean Up Unused Images",
     asset_cleanup_title: "Clean Up Unused Images",
     asset_cleanup_none: "No unused images found.",
-    asset_cleanup_hint: "They are moved to the .colamd-trash folder inside the asset folder and can be restored manually. No files are deleted.",
+    asset_cleanup_hint: "They are moved to the .sodamd-trash folder inside the asset folder and can be restored manually. No files are deleted.",
     asset_cleanup_confirm: "Move to Trash",
 
     item_toggle_sidebar: "Toggle Sidebar",
@@ -457,7 +457,7 @@ pub static EN: Strings = Strings {
     recent_files: "RECENT FILES",
     clear_recent: "Clear Recent Files",
 
-    item_about: "About ColaMD",
+    item_about: "About SodaMD",
     item_shortcuts: "Keyboard Shortcuts",
 
     outline: "Outline",
@@ -480,13 +480,13 @@ pub static EN: Strings = Strings {
     dark: "Dark",
     language: "Language",
 
-    about_title: "ColaMD",
+    about_title: "SodaMD",
     about_subtitle: "Pure Rust, no Electron",
     about_tagline: "A calm, focused Markdown editor.",
     error_title: "Error",
     recovery_title: "Recover Unsaved Work",
-    recovery_body: "These buffers were open when ColaMD ended unexpectedly:",
-    recovery_unreadable: "The crash-recovery snapshot could not be read. ColaMD has left it untouched and will not overwrite it. Back it up or move it before restarting ColaMD to resume crash recovery.",
+    recovery_body: "These buffers were open when SodaMD ended unexpectedly:",
+    recovery_unreadable: "The crash-recovery snapshot could not be read. SodaMD has left it untouched and will not overwrite it. Back it up or move it before restarting SodaMD to resume crash recovery.",
     discard: "Discard",
     not_text: "Not a text file",
     close: "Close",
@@ -596,7 +596,7 @@ pub static ZH: Strings = Strings {
     item_cleanup_assets: "清理未引用图片",
     asset_cleanup_title: "清理未引用图片",
     asset_cleanup_none: "没有发现未引用的图片。",
-    asset_cleanup_hint: "它们会被移到素材目录内的 .colamd-trash 文件夹，可手动找回，不会直接删除任何文件。",
+    asset_cleanup_hint: "它们会被移到素材目录内的 .sodamd-trash 文件夹，可手动找回，不会直接删除任何文件。",
     asset_cleanup_confirm: "移入隔离区",
 
     item_toggle_sidebar: "切换侧边栏",
@@ -628,7 +628,7 @@ pub static ZH: Strings = Strings {
     recent_files: "最近文件",
     clear_recent: "清除最近文件",
 
-    item_about: "关于 ColaMD",
+    item_about: "关于 SodaMD",
     item_shortcuts: "快捷键",
 
     outline: "大纲",
@@ -651,13 +651,13 @@ pub static ZH: Strings = Strings {
     dark: "深色",
     language: "语言",
 
-    about_title: "ColaMD",
+    about_title: "SodaMD",
     about_subtitle: "纯 Rust，不含 Electron",
     about_tagline: "安静、专注的 Markdown 编辑器。",
     error_title: "错误",
     recovery_title: "恢复未保存的内容",
-    recovery_body: "上次 ColaMD 意外退出时，这些内容还没保存：",
-    recovery_unreadable: "无法读取崩溃恢复快照。ColaMD 已保留该文件，不会覆盖它；请先备份或移走它，再重启 ColaMD，以恢复崩溃保护。",
+    recovery_body: "上次 SodaMD 意外退出时，这些内容还没保存：",
+    recovery_unreadable: "无法读取崩溃恢复快照。SodaMD 已保留该文件，不会覆盖它；请先备份或移走它，再重启 SodaMD，以恢复崩溃保护。",
     discard: "放弃",
     not_text: "不是文本文件",
     close: "关闭",
@@ -766,11 +766,11 @@ mod tests {
         assert!(zh.asset_cleanup_body(1).contains("1 张"));
         assert_eq!(
             en.assets_quarantined(1),
-            "Moved 1 unused image to .colamd-trash"
+            "Moved 1 unused image to .sodamd-trash"
         );
         assert_eq!(
             en.assets_quarantined(3),
-            "Moved 3 unused images to .colamd-trash"
+            "Moved 3 unused images to .sodamd-trash"
         );
         assert!(zh.assets_quarantined(2).contains("2 张"));
         assert_ne!(en.item_cleanup_assets, zh.item_cleanup_assets);

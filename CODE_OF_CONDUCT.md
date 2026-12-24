@@ -1,6 +1,6 @@
 # Code of conduct
 
-ColaMD is a project for everyone. We want issues, pull requests, discussions,
+SodaMD is a project for everyone. We want issues, pull requests, discussions,
 and every other project space to stay welcoming, technical, and constructive.
 
 ## Expected behavior

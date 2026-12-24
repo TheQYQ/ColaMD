@@ -1,6 +1,6 @@
 ﻿[CmdletBinding()]
 param(
-    [string]$OutputDir = (Join-Path ([IO.Path]::GetTempPath()) 'colamd-bench\corpus'),
+    [string]$OutputDir = (Join-Path ([IO.Path]::GetTempPath()) 'sodamd-bench\corpus'),
     [int]$Seed = 20261223,
     [int]$WorkspaceFiles = 1000
 )
@@ -55,7 +55,7 @@ try {
     $sectionTemplate = @'
 ## {{N}}. 基准章节：编辑器启动与排版 / Benchmark Section {{N}}
 
-第 {{N}} 节用中英文混合段落模拟真实技术文档。编辑器在启动时需要读取文件、识别编码、提取大纲，并在首帧把 Markdown 源码解析为语义片段，再交给排版与绘制。这一段包含**粗体**、*斜体*、`inline_code`、[项目链接](https://example.com/colamd/{{N}}) 与行内公式 $E = mc^2$，用来覆盖常见的行内样式。{{EN_NOTE}}
+第 {{N}} 节用中英文混合段落模拟真实技术文档。编辑器在启动时需要读取文件、识别编码、提取大纲，并在首帧把 Markdown 源码解析为语义片段，再交给排版与绘制。这一段包含**粗体**、*斜体*、`inline_code`、[项目链接](https://example.com/sodamd/{{N}}) 与行内公式 $E = mc^2$，用来覆盖常见的行内样式。{{EN_NOTE}}
 
 Section {{N}} mixes prose, lists, tables, code and math so every prefix of the file looks like a real document. Deterministic seed {{SEED}} selects variants; the byte target is fixed and verified after writing.
 
@@ -136,7 +136,7 @@ $$
         $path = Join-Path $filesDir $spec.Name
         $sb = New-Object System.Text.StringBuilder
         $header = @"
-# ColaMD 合成基准语料：$label
+# SodaMD 合成基准语料：$label
 
 > 本文件由 scripts/bench/New-BenchCorpus.ps1 确定性生成（seed=$Seed），不属于仓库内容；目标大小 $target 字节（$label，1KB=1024 字节）。结构覆盖中英文标题、段落、列表、任务列表、表格、围栏代码块、公式、引用与链接。
 
@@ -214,7 +214,7 @@ $$
 - 记录一：整理{{TOPIC}}的要点与待办。
 - 记录二：检查标题、列表、代码块和行内公式 $a^2 + b^2 = c^2$。
   - 子项：保持 Markdown 源码往返一致。
-- 记录三：链接到 [ColaMD 文档](https://example.com/notes/{{IDX}})。
+- 记录三：链接到 [SodaMD 文档](https://example.com/notes/{{IDX}})。
 
 1. 第一步：阅读并标注。
 2. 第二步：更新表格与结论。

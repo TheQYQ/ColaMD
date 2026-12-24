@@ -6,7 +6,6 @@
 
 use std::ops::Range;
 
-use colamd_theme::Tokens;
 use eframe::egui::TextBuffer;
 use eframe::egui::text::{CCursor, LayoutJob, LayoutSection};
 use eframe::egui::text_selection::CCursorRange;
@@ -15,6 +14,7 @@ use eframe::egui::{
     self, Align, Color32, FontFamily, FontId, Id, Key, Margin, Modifiers, Rect, Sense, Stroke,
     TextEdit, Ui, Vec2,
 };
+use sodamd_theme::Tokens;
 
 use crate::commands::table_model::{
     CellLocation, TableBlock, TableCell, TableRow, escape_cell_input, tables,
@@ -24,7 +24,7 @@ use crate::style;
 use super::view::char_index;
 use super::{layout, markdown, math};
 
-const CELL_PAD_X: f32 = 8.0;
+const CELL_PAD_X: f32 = 10.0;
 const CELL_PAD_Y: f32 = 5.0;
 
 /// A selection in whole-document character offsets.
@@ -346,18 +346,20 @@ pub fn show_table(
         let bottom = rects.iter().map(|rect| rect.bottom()).fold(0.0, f32::max);
         let left = rects.first().map_or(0.0, |rect| rect.left());
         let right = rects.last().map_or(width, |rect| rect.right());
-        let border = Stroke::new(
+        let divider = Stroke::new(
+            tokens.control.border_width,
+            style::color(tokens.colors.divider),
+        );
+        let header_rule = Stroke::new(
             tokens.control.border_width,
             style::color(tokens.colors.border),
         );
         let painter = ui.painter();
-        for rect in &rects {
-            painter.vline(rect.left(), top..=bottom, border);
-        }
-        painter.vline(right, top..=bottom, border);
-        painter.hline(left..=right, bottom, border);
         if header {
-            painter.hline(left..=right, top, border);
+            painter.hline(left..=right, top, divider);
+            painter.hline(left..=right, bottom, header_rule);
+        } else {
+            painter.hline(left..=right, bottom, divider);
         }
     }
     ui.add_space(tokens.control.space_sm);
@@ -418,7 +420,7 @@ fn show_cell(
         _ => Align::LEFT,
     };
     let fill = if header {
-        style::color(tokens.colors.code_bg)
+        style::color(tokens.colors.table_header)
     } else {
         Color32::TRANSPARENT
     };
@@ -1004,7 +1006,7 @@ fn placeholder(ui: &mut Ui, tokens: &Tokens, width: f32, font_size: f32, header:
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     if header {
         ui.painter()
-            .rect_filled(rect, 0.0, style::color(tokens.colors.code_bg));
+            .rect_filled(rect, 0.0, style::color(tokens.colors.table_header));
     }
     if response.hovered() {
         ui.painter().rect_stroke(
@@ -1109,8 +1111,8 @@ mod tests {
     use super::{CellText, cell_job, cell_link, cell_text, decode};
     use crate::commands::table_model::tables;
     use crate::editor::view::char_index;
-    use colamd_theme::Tokens;
     use eframe::egui::{self, FontFamily};
+    use sodamd_theme::Tokens;
     use std::ops::Range;
     use std::sync::Arc;
 

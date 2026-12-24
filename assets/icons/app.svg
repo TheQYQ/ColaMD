@@ -1,10 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <defs>
-    <linearGradient id="cola" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#D84B43"/>
-      <stop offset="1" stop-color="#B92D2D"/>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#F2F6FB"/>
+    </linearGradient>
+    <linearGradient id="soda" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2894F2"/>
+      <stop offset="1" stop-color="#1768CC"/>
     </linearGradient>
   </defs>
-  <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#cola)"/>
-  <path d="M174 76a67 67 0 1 0 0 104" fill="none" stroke="#FFFFFF" stroke-width="27" stroke-linecap="round"/>
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="url(#paper)" stroke="#D4DCE7" stroke-width="3"/>
+  <path d="M154 84C138 64 72 64 74 104C76 138 158 134 160 170C162 212 90 212 74 188" fill="none" stroke="url(#soda)" stroke-width="27" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="186" cy="96" r="11.5" fill="#4AACFB"/>
+  <circle cx="204" cy="64" r="7.5" fill="#8DD0FF"/>
+  <circle cx="176" cy="52" r="5.5" fill="none" stroke="#2894F2" stroke-width="2.2"/>
 </svg>
