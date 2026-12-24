@@ -21,7 +21,7 @@ chardetng = "0.1"
 # Kaspersky (HEUR:Trojan.Win32.Sdum.gen) on Windows; 0.8.35 has no build script.
 encoding_rs = "=0.8.35"
 notify = "8"
-rfd = "0.15"
+rfd = "0.18"
 syntect = "5"
 
 [profile.dev]
