@@ -3,7 +3,7 @@
 //! Uses the GFM 0.29-gfm spec fixture vendored in tests/fixtures/.
 //! Tests round-trip consistency: parse → serialize → parse → compare blocks.
 
-use colamd_document::Block;
+use sodamd_document::Block;
 
 /// A spec example.
 #[derive(serde::Deserialize)]
@@ -42,9 +42,9 @@ fn gfm_roundtrip_consistency() {
     let mut failures: Vec<(u32, &str, String)> = Vec::new();
 
     for ex in &examples {
-        let blocks1 = colamd_markdown::parse(&ex.markdown);
-        let serialized = colamd_markdown::serialize(&blocks1);
-        let blocks2 = colamd_markdown::parse(&serialized);
+        let blocks1 = sodamd_markdown::parse(&ex.markdown);
+        let serialized = sodamd_markdown::serialize(&blocks1);
+        let blocks2 = sodamd_markdown::parse(&serialized);
 
         if blocks1 == blocks2 {
             pass += 1;
@@ -87,7 +87,7 @@ fn gfm_html_conformance_baseline() {
     let mut fail = 0u32;
 
     for ex in &examples {
-        let html_output = colamd_markdown::export::to_html_gfm(&ex.markdown);
+        let html_output = sodamd_markdown::export::to_html_gfm(&ex.markdown);
 
         if html_output == ex.html {
             pass += 1;
@@ -101,7 +101,7 @@ fn gfm_html_conformance_baseline() {
     }
 
     eprintln!(
-        "GFM HTML conformance (ColaMD GFM export): {pass} pass / {fail} fail / {} total",
+        "GFM HTML conformance (SodaMD GFM export): {pass} pass / {fail} fail / {} total",
         examples.len()
     );
     // 664/672. The 8 remaining mismatches are extension-scope differences, not
@@ -131,7 +131,7 @@ fn gfm_block_structure_sanity() {
     let mut checked_hr = false;
 
     for ex in &examples {
-        let blocks = colamd_markdown::parse(&ex.markdown);
+        let blocks = sodamd_markdown::parse(&ex.markdown);
 
         for block in &blocks {
             match block {

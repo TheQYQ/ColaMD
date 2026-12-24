@@ -108,7 +108,7 @@ mod tests {
     /// A tiny PNG in the temp directory, written with the image crate.
     fn png(name: &str, width: u32, height: u32) -> PathBuf {
         let path =
-            std::env::temp_dir().join(format!("colamd-images-{}-{name}.png", std::process::id()));
+            std::env::temp_dir().join(format!("sodamd-images-{}-{name}.png", std::process::id()));
         let image = image::RgbaImage::from_fn(width, height, |x, y| {
             image::Rgba([(x % 256) as u8, (y % 256) as u8, 128, 255])
         });

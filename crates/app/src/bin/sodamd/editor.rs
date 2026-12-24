@@ -23,7 +23,7 @@ pub use view::{
 
 #[cfg(test)]
 mod tests {
-    use colamd_theme::Tokens;
+    use sodamd_theme::Tokens;
 
     use super::{layout, markdown};
 

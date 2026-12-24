@@ -241,13 +241,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build the egui shell (release)
-        run: cargo build --release --locked -p colamd-app --bin colamd
+        run: cargo build --release --locked -p sodamd-app --bin sodamd
       - name: Read workspace version
         id: version
         shell: pwsh
         run: |
           $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
-          $version = ($metadata.packages | Where-Object { $_.name -eq 'colamd-app' }).version
+          $version = ($metadata.packages | Where-Object { $_.name -eq 'sodamd-app' }).version
           if ($version -notmatch '^\d+\.\d+\.\d+$') {
             throw "Workspace version '$version' is not a plain x.y.z number"
           }
@@ -260,16 +260,16 @@ jobs:
           APP_VERSION: ${{ steps.version.outputs.version }}
         run: |
           $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
-          & $iscc "/DAppVersion=$env:APP_VERSION" "packaging\windows\ColaMD.iss"
+          & $iscc "/DAppVersion=$env:APP_VERSION" "packaging\windows\SodaMD.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = Get-ChildItem dist -Filter 'ColaMD-*-setup.exe' | Select-Object -First 1
+          $exe = Get-ChildItem dist -Filter 'SodaMD-*-setup.exe' | Select-Object -First 1
           if (-not $exe) { throw "Installer was not produced in dist" }
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe.FullName).Hash.ToLowerInvariant()
           "$hash  $($exe.Name)" | Set-Content -LiteralPath 'dist\SHA256SUMS.txt' -Encoding ascii
           Get-Content dist\SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: ColaMD-windows-installer-dry-run
+          name: SodaMD-windows-installer-dry-run
           path: |
             dist/*.exe
             dist/SHA256SUMS.txt

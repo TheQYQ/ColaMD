@@ -85,7 +85,7 @@ pub fn write_pdf(
 
     let mut warnings = Vec::new();
     let bytes = document.save(&PdfSaveOptions::default(), &mut warnings);
-    colamd_fs::atomic_write(destination, &bytes).map_err(|error| error.to_string())
+    sodamd_fs::atomic_write(destination, &bytes).map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1294,7 +1294,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     fn destination(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("colamd-pdf-{name}-{}.pdf", std::process::id()))
+        std::env::temp_dir().join(format!("sodamd-pdf-{name}-{}.pdf", std::process::id()))
     }
 
     fn export(markdown: &str, path: &Path) {
@@ -1377,7 +1377,7 @@ mod tests {
     #[test]
     fn relative_local_image_is_embedded_as_xobject() {
         let directory = std::env::temp_dir().join(format!(
-            "colamd-pdf-image-{}-{}",
+            "sodamd-pdf-image-{}-{}",
             std::process::id(),
             line!()
         ));

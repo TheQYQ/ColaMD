@@ -1,8 +1,8 @@
 //! The app's fonts, embedded from `assets/fonts` (all OFL, see the README
 //! there). Nothing is read from the system, so every machine renders alike.
 
-use colamd_theme::Typography;
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
+use sodamd_theme::Typography;
 
 /// Key of the bold family: egui never matches weights, it takes the first
 /// font in a family that has the glyph, so bold needs a family of its own.

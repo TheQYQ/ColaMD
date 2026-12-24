@@ -41,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           workspace_version=$(cargo metadata --locked --no-deps --format-version 1 \
-            | jq -r '.packages[] | select(.name == "colamd-app") | .version')
+            | jq -r '.packages[] | select(.name == "sodamd-app") | .version')
           if [[ ! "$workspace_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Workspace version '$workspace_version' is not a plain x.y.z number"
             exit 1
@@ -88,7 +88,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build the egui shell (release)
-        run: cargo build --release --locked -p colamd-app --bin colamd
+        run: cargo build --release --locked -p sodamd-app --bin sodamd
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
       - name: Package the installer
@@ -97,16 +97,16 @@ jobs:
           APP_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
-          & $iscc "/DAppVersion=$env:APP_VERSION" "packaging\windows\ColaMD.iss"
+          & $iscc "/DAppVersion=$env:APP_VERSION" "packaging\windows\SodaMD.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = Get-ChildItem dist -Filter 'ColaMD-*-setup.exe' | Select-Object -First 1
+          $exe = Get-ChildItem dist -Filter 'SodaMD-*-setup.exe' | Select-Object -First 1
           if (-not $exe) { throw "Installer was not produced in dist" }
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe.FullName).Hash.ToLowerInvariant()
           "$hash  $($exe.Name)" | Set-Content -LiteralPath 'dist\SHA256SUMS.txt' -Encoding ascii
           Get-Content dist\SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: ColaMD-windows-installer
+          name: SodaMD-windows-installer
           path: |
             dist/*.exe
             dist/SHA256SUMS.txt

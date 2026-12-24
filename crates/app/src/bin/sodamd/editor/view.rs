@@ -8,7 +8,6 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use colamd_theme::Tokens;
 use eframe::egui::TextBuffer;
 use eframe::egui::text::{CCursor, LayoutJob};
 use eframe::egui::text_selection::CCursorRange;
@@ -17,6 +16,7 @@ use eframe::egui::{
     self, Align, Color32, FontFamily, FontId, Frame, Galley, Layout, Margin, Pos2, Rect, Stroke,
     TextEdit, Ui, UiBuilder, Vec2,
 };
+use sodamd_theme::Tokens;
 
 use super::images::Images;
 use super::table_grid::{self, GridState};
@@ -205,6 +205,7 @@ fn link_under_pointer(
 
 /// Opens the link under a Ctrl/Cmd+click on a `TextEdit` output, on read-only
 /// pages too. Plain clicks are left to the widget's caret and selection.
+/// Hovering a link draws a subtle underline beneath its rendered characters.
 fn open_clicked_link(
     ui: &Ui,
     response: &egui::Response,
@@ -212,6 +213,50 @@ fn open_clicked_link(
     galley_pos: Pos2,
     at: impl Fn(usize) -> Option<markdown::Link>,
 ) {
+    if let Some(pointer) = ui.ctx().pointer_hover_pos()
+        && let Some(link) = link_under_pointer(pointer, galley, galley_pos, &at)
+    {
+        let color = ui.visuals().hyperlink_color;
+        let stroke = Stroke::new(1.0_f32, color);
+        let total = galley.text().chars().count();
+        let hit = galley.cursor_from_pos(pointer - galley_pos).ccursor.index;
+        let matches = |index: usize| at(index).is_some_and(|item| item.source == link.source);
+        let seed = if matches(hit) {
+            hit
+        } else {
+            hit.saturating_sub(1)
+        };
+        let mut start = seed;
+        while start > 0 && matches(start - 1) {
+            start -= 1;
+        }
+        let mut end = (seed + 1).min(total);
+        while end < total && matches(end) {
+            end += 1;
+        }
+        let painter = ui.painter();
+        let mut row_start = 0usize;
+        for row in &galley.rows {
+            let row_glyph_end = row_start + row.glyphs.len();
+            let ov_start = start.max(row_start);
+            let ov_end = end.min(row_glyph_end);
+            if ov_start < ov_end {
+                let first = &row.glyphs[ov_start - row_start];
+                let last = &row.glyphs[ov_end - row_start - 1];
+                let x0 = galley_pos.x + first.pos.x;
+                let x1 = galley_pos.x + last.pos.x + last.advance_width;
+                let y = galley_pos.y + row.rect.bottom() - 2.0;
+                painter.hline(x0..=x1, y, stroke);
+            }
+            row_start = row_glyph_end + usize::from(row.ends_with_newline);
+            if row_start >= end {
+                break;
+            }
+        }
+        if ui.input(|input| input.modifiers.command) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
     if response.clicked()
         && ui.input(|input| input.modifiers.command)
         && let Some(pointer) = ui.ctx().pointer_interact_pos()
@@ -739,7 +784,7 @@ fn estimate_segment_height(
     font_size: f32,
     width: f32,
     tokens: &Tokens,
-    tokens_typography: &colamd_theme::Typography,
+    tokens_typography: &sodamd_theme::Typography,
 ) -> f32 {
     let scale = font_size / tokens_typography.body;
     let usable = (width - 8.0).max(32.0);
@@ -2002,8 +2047,8 @@ mod tests {
         resolve, segment_link, segments, virtual_cache_id, virtual_item_visible, virtual_items,
     };
     use crate::commands::table_model;
-    use colamd_theme::Tokens;
     use eframe::egui::Vec2;
+    use sodamd_theme::Tokens;
     use std::path::{Path, PathBuf};
 
     fn formulas_in(text: &str, reveal: &std::ops::Range<usize>) -> super::Formulas {
@@ -3696,7 +3741,7 @@ mod tests {
 
     fn temp_png(name: &str, width: u32, height: u32) -> PathBuf {
         let path =
-            std::env::temp_dir().join(format!("colamd-view-{}-{name}.png", std::process::id()));
+            std::env::temp_dir().join(format!("sodamd-view-{}-{name}.png", std::process::id()));
         image::RgbaImage::from_fn(width, height, |x, y| {
             image::Rgba([x as u8, y as u8, 128, 255])
         })

@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-ColaMD is pre-1.0 and moves fast: only the latest commit on `main` is supported.
+SodaMD is pre-1.0 and moves fast: only the latest commit on `main` is supported.
 Please reproduce issues against the newest code before reporting.
 
 ## Reporting a vulnerability
@@ -24,7 +24,7 @@ available. Credit is given in the advisory unless you prefer otherwise.
 
 ## Scope
 
-ColaMD is a local desktop editor. Relevant classes of issues include unsafe
+SodaMD is a local desktop editor. Relevant classes of issues include unsafe
 parsing of untrusted Markdown or files, path traversal in file operations,
 memory-safety problems, and dependency vulnerabilities. Issues that require an
 attacker to already control the user's machine or account are out of scope.

@@ -6,9 +6,9 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use colamd_theme::Tokens;
 use eframe::egui::text::{LayoutJob, LayoutSection, TextFormat};
 use eframe::egui::{Align, Color32, FontFamily, FontId, Galley, Rect, Stroke, Vec2};
+use sodamd_theme::Tokens;
 
 use super::markdown::{CodeToken, Span, Style};
 use crate::fonts::BOLD;
@@ -173,6 +173,7 @@ fn shrink_blank_rows(job: &mut LayoutJob, text: &str, spans: &[Span], tokens: &T
 enum Block {
     Heading(u8),
     Item,
+    Rule,
     Other,
 }
 
@@ -189,6 +190,9 @@ fn block_at(spans: &[Span], line: Range<usize>) -> Block {
         if let Some(level) = span.style.heading {
             return Block::Heading(level);
         }
+        if span.style.thematic_break {
+            return Block::Rule;
+        }
         if span.style.list_marker || span.style.task.is_some() {
             item = true;
         }
@@ -199,16 +203,17 @@ fn block_at(spans: &[Span], line: Range<usize>) -> Block {
 
 /// The gap a run of blank lines leaves between the blocks before and after
 /// it. Headings are set off the text above them by their rank and sit close
-/// to what they introduce; loose list items keep less distance than
-/// paragraphs do.
+/// to what they introduce; rules keep generous breathing room on both sides;
+/// loose list items keep less distance than paragraphs do.
 fn gap_between(prev: Option<Block>, next: Option<Block>, tokens: &Tokens) -> f32 {
     let space = &tokens.control;
     match (prev, next) {
-        (None, _) | (_, None) => space.space_lg,
+        (None, _) | (_, None) => space.space_md,
+        (Some(Block::Rule), _) | (_, Some(Block::Rule)) => space.space_xl,
         (_, Some(Block::Heading(level))) => above_heading(level, tokens),
         (Some(Block::Heading(level)), _) => below_heading(level, tokens),
-        (Some(Block::Item), Some(Block::Item)) => space.space_md,
-        _ => space.space_lg,
+        (Some(Block::Item), Some(Block::Item)) => space.space_sm,
+        _ => space.space_md,
     }
 }
 
@@ -217,23 +222,24 @@ fn gap_between(prev: Option<Block>, next: Option<Block>, tokens: &Tokens) -> f32
 fn above_heading(level: u8, tokens: &Tokens) -> f32 {
     let space = &tokens.control;
     match level {
-        1 => space.space_xl + space.space_lg,
-        2 => space.space_xl + space.space_sm,
-        3 => space.space_xl,
-        4 => space.space_lg + space.space_xs,
-        5 => space.space_lg,
+        1 => space.space_xl + space.space_sm,
+        2 => space.space_xl,
+        3 => space.space_lg + space.space_xs,
+        4 => space.space_lg,
+        5 => space.space_md + 2.0,
         _ => space.space_md,
     }
 }
 
-/// A heading belongs to the text it introduces: h1/h2 keep a short breath,
-/// deeper headings sit tight.
+/// A heading belongs to the text it introduces: h1 keeps room for its subtle
+/// bottom divider, h2 gets a comfortable breath, deeper headings sit tight.
 fn below_heading(level: u8, tokens: &Tokens) -> f32 {
     let space = &tokens.control;
-    if level <= 2 {
-        space.space_sm
-    } else {
-        space.space_xs
+    match level {
+        1 => space.space_lg,
+        2 => space.space_sm + 2.0,
+        3 => space.space_sm,
+        _ => space.space_xs,
     }
 }
 
@@ -917,11 +923,8 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
     if markdown.inline_code {
         let size = heading.unwrap_or(code_size);
         format.font_id = FontId::new(size, FontFamily::Monospace);
-        // In a table cell the background belongs to the decorations: it has
-        // to stay inside the column, and the text layout cannot clip it.
-        if !markdown.table_cell {
-            format.background = style::color(c.inline_code_bg);
-        }
+        // Rounded 4px pills are painted by decorations behind the text so they
+        // stay crisp without altering layout metrics.
     }
     if markdown.code_block {
         format.font_id = FontId::new(code_size, FontFamily::Monospace);
@@ -936,7 +939,7 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
     if markdown.link {
         format.color = style::color(c.accent_text);
     } else if markdown.block_quote {
-        format.color = style::color(c.text_secondary);
+        format.color = style::color(c.quote_text);
     }
     if markdown.footnote {
         // A reference reads as a superscript: small and in the accent.
@@ -947,7 +950,7 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
         format.color = style::color(c.text_secondary);
     }
     if markdown.list_marker {
-        format.color = style::color(c.text_secondary);
+        format.color = style::color(c.text_muted);
     }
     if markdown.thematic_break {
         format.color = style::color(c.text_tertiary);
@@ -997,7 +1000,7 @@ pub fn heading_size(tokens: &Tokens, font_size: f32, level: u8) -> f32 {
 
 /// The colour of a code token: the accent marks keywords and numbers, the
 /// rest is graded neutral, so the editor keeps its one hue.
-fn code_color(colors: &colamd_theme::Colors, token: CodeToken) -> Color32 {
+fn code_color(colors: &sodamd_theme::Colors, token: CodeToken) -> Color32 {
     match token {
         CodeToken::Keyword | CodeToken::Number => style::color(colors.accent_text),
         CodeToken::String | CodeToken::Function | CodeToken::Type => {
@@ -1222,7 +1225,7 @@ mod tests {
             .iter()
             .find(|section| section.byte_range == (6..7))
             .expect("the blank row's newline");
-        assert_eq!(blank.format.line_height, Some(theme.control.space_lg));
+        assert_eq!(blank.format.line_height, Some(theme.control.space_md));
         // A heading after the blank row gets more air.
         let heading = job(
             "first\n\n# head",
@@ -1244,7 +1247,7 @@ mod tests {
             .expect("the blank row before the heading");
         assert_eq!(
             before.format.line_height,
-            Some(theme.control.space_xl + theme.control.space_lg)
+            Some(theme.control.space_xl + theme.control.space_sm)
         );
         let body = laid_out
             .sections
@@ -1275,7 +1278,7 @@ mod tests {
             .iter()
             .find(|section| section.byte_range.contains(&6))
             .expect("the code block's blank row");
-        assert_ne!(inside.format.line_height, Some(theme.control.space_lg));
+        assert_ne!(inside.format.line_height, Some(theme.control.space_md));
     }
 
     fn line_height_at(job: &LayoutJob, at: usize) -> f32 {
@@ -1301,17 +1304,17 @@ mod tests {
         let theme = tokens();
         let space = &theme.control;
         let above = [
-            space.space_xl + space.space_lg,
             space.space_xl + space.space_sm,
             space.space_xl,
             space.space_lg + space.space_xs,
             space.space_lg,
+            space.space_md + 2.0,
             space.space_md,
         ];
         let below = [
+            space.space_lg,
+            space.space_sm + 2.0,
             space.space_sm,
-            space.space_sm,
-            space.space_xs,
             space.space_xs,
             space.space_xs,
             space.space_xs,
@@ -1341,7 +1344,7 @@ mod tests {
         let theme = tokens();
         let space = &theme.control;
         let paragraph = job("one\n\ntwo\n", &[], &theme, 16.0, 600.0);
-        assert_eq!(line_height_at(&paragraph, 4), space.space_lg);
+        assert_eq!(line_height_at(&paragraph, 4), space.space_md);
 
         // Two empty lines share the paragraph gap instead of doubling it.
         let text = "one\n\n\n\ntwo\n";
@@ -1352,7 +1355,7 @@ mod tests {
             .iter()
             .map(|&at| line_height_at(&laid_out, at))
             .collect();
-        assert!((heights.iter().sum::<f32>() - space.space_lg).abs() < 0.01);
+        assert!((heights.iter().sum::<f32>() - space.space_md).abs() < 0.01);
         assert!(heights.iter().all(|&height| height >= space.space_xs));
 
         // Below h1 the heading gap is shared the same way.
@@ -1364,15 +1367,15 @@ mod tests {
             .iter()
             .map(|&at| line_height_at(&laid_out, at))
             .collect();
-        assert!((heights.iter().sum::<f32>() - (space.space_xl + space.space_lg)).abs() < 0.01);
-        assert_eq!(line_height_at(&laid_out, blank[3]), space.space_sm);
+        assert!((heights.iter().sum::<f32>() - (space.space_xl + space.space_sm)).abs() < 0.01);
+        assert_eq!(line_height_at(&laid_out, blank[3]), space.space_lg);
 
         // Leading and trailing blank lines still leave a caret row.
         let leading = job("\n\ntext\n", &[], &theme, 16.0, 600.0);
         let blank = blank_newlines("\n\ntext\n");
         assert_eq!(blank, [0, 1]);
         let sum: f32 = blank.iter().map(|&at| line_height_at(&leading, at)).sum();
-        assert!((sum - space.space_lg).abs() < 0.01);
+        assert!((sum - space.space_md).abs() < 0.01);
         let text = "text\n\n\n";
         let trailing = job(text, &[], &theme, 16.0, 600.0);
         for at in blank_newlines(text) {
@@ -1388,17 +1391,17 @@ mod tests {
         assert_eq!(blank.len(), 3);
         assert_eq!(
             line_height_at(&laid_out, blank[0]),
-            space.space_lg,
+            space.space_md,
             "paragraph to list"
         );
         assert_eq!(
             line_height_at(&laid_out, blank[1]),
-            space.space_md,
+            space.space_sm,
             "item to item"
         );
         assert_eq!(
             line_height_at(&laid_out, blank[2]),
-            space.space_lg,
+            space.space_md,
             "list to paragraph"
         );
     }
@@ -1535,7 +1538,6 @@ mod tests {
 
     #[test]
     fn inline_code_is_monospace_with_a_background() {
-        let theme = tokens();
         let format = one(
             "code",
             Style {
@@ -1544,8 +1546,9 @@ mod tests {
             },
         );
         assert_eq!(format.font_id.family, FontFamily::Monospace);
-        assert_eq!(format.background, style::color(theme.colors.inline_code_bg));
-        assert_ne!(format.background, Color32::TRANSPARENT);
+        // Rounded 4px inline-code pills are painted in decorations.rs instead
+        // of egui's sharp per-glyph background fill.
+        assert_eq!(format.background, Color32::TRANSPARENT);
     }
 
     #[test]
@@ -1658,7 +1661,7 @@ mod tests {
                 ..Style::default()
             },
         );
-        assert_eq!(quote.color, style::color(theme.colors.text_secondary));
+        assert_eq!(quote.color, style::color(theme.colors.quote_text));
         let link = one(
             "l",
             Style {
@@ -1700,7 +1703,7 @@ mod tests {
                 ..Style::default()
             },
         );
-        assert_eq!(marker.color, style::color(theme.colors.text_secondary));
+        assert_eq!(marker.color, style::color(theme.colors.text_muted));
         // A bullet's glyphs are drawn as a dot by the decorations.
         let bullet = one(
             "- ",

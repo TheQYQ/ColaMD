@@ -79,7 +79,7 @@ mod tests {
                 .expect("system clock before UNIX epoch")
                 .as_nanos();
             let dir = std::env::temp_dir().join(format!(
-                "colamd-fs-watcher-{label}-{}-{unique}",
+                "sodamd-fs-watcher-{label}-{}-{unique}",
                 std::process::id()
             ));
             std::fs::create_dir_all(&dir).expect("create temp dir");

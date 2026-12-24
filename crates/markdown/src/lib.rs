@@ -4,8 +4,8 @@
 
 pub mod export;
 
-use colamd_document::{Block, ListItem};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use sodamd_document::{Block, ListItem};
 
 /// The GFM extensions: tables, strikethrough, task lists and blockquote alerts.
 pub(crate) fn gfm_options() -> Options {

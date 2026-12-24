@@ -171,7 +171,7 @@ mod tests {
                 .expect("system clock before UNIX epoch")
                 .as_nanos();
             let dir = std::env::temp_dir().join(format!(
-                "colamd-fs-tree-ops-{label}-{}-{unique}",
+                "sodamd-fs-tree-ops-{label}-{}-{unique}",
                 std::process::id()
             ));
             std::fs::create_dir_all(&dir).expect("create temp dir");
@@ -386,7 +386,7 @@ mod tests {
 
     #[test]
     fn absolute_path_resolves_relative_paths() {
-        let relative = Path::new("colamd-relative-check.md");
+        let relative = Path::new("sodamd-relative-check.md");
 
         let resolved = absolute_path(relative).unwrap();
 
@@ -439,7 +439,7 @@ mod tests {
 
     #[test]
     fn spawn_detached_reports_missing_program() {
-        let command = Command::new("colamd-missing-launcher-for-tests");
+        let command = Command::new("sodamd-missing-launcher-for-tests");
 
         let err = spawn_detached(command).unwrap_err();
 

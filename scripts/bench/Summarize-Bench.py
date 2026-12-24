@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize a ColaMD startup CSV produced by Measure-ColamdStartup.ps1.
+"""Summarize a SodaMD startup CSV produced by Measure-SodamdStartup.ps1.
 
 Standard library only. Medians use statistics.median; ranges are min..max.
 Working-set values are reported in MiB (1024 * 1024 bytes).
@@ -49,7 +49,7 @@ def configure_stdout() -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("csv_path", type=Path, help="startup-samples.csv written by Measure-ColamdStartup.ps1")
+    parser.add_argument("csv_path", type=Path, help="startup-samples.csv written by Measure-SodamdStartup.ps1")
     parser.add_argument("--json", dest="json_path", type=Path, help="optional path for the machine-readable summary")
     parser.add_argument("--markdown", dest="markdown_path", type=Path, help="optional path for the Markdown table")
     return parser.parse_args()
