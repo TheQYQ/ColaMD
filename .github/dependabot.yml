@@ -2,6 +2,7 @@ version: 2
 updates:
   - package-ecosystem: cargo
     directory: "/"
+    target-branch: "develop"
     schedule:
       interval: weekly
       day: monday
@@ -12,17 +13,29 @@ updates:
       cargo-minor-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    ignore:
+      # Hard constraint in AGENTS.md: GUI stays on egui/eframe 0.29.
+      - dependency-name: "eframe"
+      # Pinned to =0.8.35 to avoid rustversion's build script (Kaspersky false positive on Windows).
+      - dependency-name: "encoding_rs"
+      # 1.0 introduces breaking EncodingDetector API changes.
+      - dependency-name: "chardetng"
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: deps
     labels: ["dependencies"]
 
   - package-ecosystem: github-actions
     directory: "/"
+    target-branch: "develop"
     schedule:
       interval: weekly
       day: monday
       time: "04:00"
       timezone: Asia/Shanghai
+    ignore:
+      # MSRV job intentionally stays pinned to the workspace rust-version (1.98.0).
+      - dependency-name: "dtolnay/rust-toolchain"
     commit-message:
       prefix: ci
     labels: ["dependencies"]
