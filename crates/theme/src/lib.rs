@@ -119,13 +119,18 @@ impl Theme {
         colors.overlay = chrome.mix(white, 0.06);
         colors.canvas = chrome.mix(black, if dark { 0.3 } else { 0.06 });
         colors.border = Rgba8::from(self.border);
+        colors.paper_border = colors.border;
         colors.border_strong = colors.border.mix(ink, 0.35);
         colors.divider = colors.border;
-        colors.focus_ring = colors.border_strong;
+        colors.focus_ring = Rgba8 {
+            a: if dark { 175 } else { 150 },
+            ..accent
+        };
 
         colors.text = ink.readable_on(page, 4.5);
         colors.text_secondary = ink.mix(page, 0.25).readable_on(page, 4.5);
         colors.text_tertiary = ink.mix(page, 0.4).readable_on(page, 4.5);
+        colors.text_muted = ink.mix(page, 0.48);
         colors.text_disabled = ink.mix(page, 0.6);
 
         colors.accent = accent;
@@ -150,6 +155,8 @@ impl Theme {
         colors.code_bg = Rgba8::from(self.code_bg);
         colors.inline_code_bg = colors.code_bg.mix(ink, 0.06);
         colors.table_header = colors.surface_alt;
+        colors.quote_bg = page.mix(ink, if dark { 0.04 } else { 0.025 });
+        colors.quote_text = colors.text_secondary;
         colors.selection = Rgba8::from(self.selection);
 
         Tokens {
@@ -300,12 +307,13 @@ pub struct Colors {
     /// The dimmer laid over the editor behind a modal dialog.
     pub scrim: Rgba8,
     pub border: Rgba8,
+    /// Subtle 1px outline around the document paper sheet.
+    pub paper_border: Rgba8,
     /// Blockquote bar and heading rules.
     pub border_strong: Rgba8,
     /// Hairline between the chrome and the canvas.
     pub divider: Rgba8,
-    /// The ring around a focused field. Neutral, so the brand accent keeps
-    /// meaning "this is the app" and red keeps meaning "something is wrong".
+    /// Soft brand ring around a focused input field.
     pub focus_ring: Rgba8,
 
     pub text: Rgba8,
@@ -313,6 +321,8 @@ pub struct Colors {
     pub text_secondary: Rgba8,
     /// Shortcut hints, placeholders, status text.
     pub text_tertiary: Rgba8,
+    /// Status bar copy, weak hints, list markers and quiet icons.
+    pub text_muted: Rgba8,
     pub text_disabled: Rgba8,
 
     /// Accent for graphics: toggles, active icons, the filled primary
@@ -343,6 +353,10 @@ pub struct Colors {
     pub code_bg: Rgba8,
     pub inline_code_bg: Rgba8,
     pub table_header: Rgba8,
+    /// Soft backdrop for blockquotes.
+    pub quote_bg: Rgba8,
+    /// Text color inside blockquotes.
+    pub quote_text: Rgba8,
     /// Text selection, laid over `bg`.
     pub selection: Rgba8,
     /// Search matches, laid over `bg`.
@@ -358,31 +372,33 @@ impl Colors {
     pub const fn light() -> Self {
         Self {
             bg: Rgba8::hex(0xFFFFFF),
-            surface: Rgba8::hex(0xF7F7F8),
-            surface_alt: Rgba8::hex(0xEFEFF1),
+            surface: Rgba8::hex(0xFAFAFC),
+            surface_alt: Rgba8::hex(0xEEF0F3),
             overlay: Rgba8::hex(0xFFFFFF),
-            canvas: Rgba8::hex(0xECEDEF),
-            scrim: Rgba8::hex_alpha(0x202124, 56),
-            border: Rgba8::hex(0xE3E4E6),
-            border_strong: Rgba8::hex(0xCCCCCC),
-            divider: Rgba8::hex(0xE3E4E6),
-            focus_ring: Rgba8::hex(0x6F6F6F),
+            canvas: Rgba8::hex(0xF5F6F8),
+            scrim: Rgba8::hex_alpha(0x1F2328, 48),
+            border: Rgba8::hex(0xE6E8EC),
+            paper_border: Rgba8::hex(0xE8EAED),
+            border_strong: Rgba8::hex(0xD1D5DB),
+            divider: Rgba8::hex(0xE5E7EB),
+            focus_ring: Rgba8::hex_alpha(0xD14B42, 150),
 
-            text: Rgba8::hex(0x202124),
-            text_secondary: Rgba8::hex(0x5F6368),
-            text_tertiary: Rgba8::hex(0x6B6B6B),
-            text_disabled: Rgba8::hex(0xA0A0A0),
+            text: Rgba8::hex(0x1F2328),
+            text_secondary: Rgba8::hex(0x5C6168),
+            text_tertiary: Rgba8::hex(0x656A71),
+            text_muted: Rgba8::hex(0x8A9096),
+            text_disabled: Rgba8::hex(0x9DA2A8),
 
-            // The whole accent family stays on the cola-red hue (~3°).
-            accent: Rgba8::hex(0xCB3A32), // 5.0 / 4.5 / 4.0
-            accent_hover: Rgba8::hex(0xD84A40),
-            accent_active: Rgba8::hex(0xB9322B),
-            accent_text: Rgba8::hex(0xB3261E), // 6.5 / 5.9 / 5.2
-            accent_fill: Rgba8::hex(0xC5352D), // on_accent 5.4
-            accent_fill_hover: Rgba8::hex(0xCE3B33), // on_accent 4.9
-            accent_fill_active: Rgba8::hex(0xB72B25), // on_accent 6.2
-            accent_soft: Rgba8::hex(0xFBEAE7), // accent_text 5.6
-            accent_soft_hover: Rgba8::hex(0xF7DDD8),
+            // The whole accent family stays on the desaturated cola-red hue (~3°).
+            accent: Rgba8::hex(0xD14B42),
+            accent_hover: Rgba8::hex(0xC8433B),
+            accent_active: Rgba8::hex(0xB83A32),
+            accent_text: Rgba8::hex(0xAD322B),
+            accent_fill: Rgba8::hex(0xC8433B),
+            accent_fill_hover: Rgba8::hex(0xBF3D35),
+            accent_fill_active: Rgba8::hex(0xB0352E),
+            accent_soft: Rgba8::hex(0xFCE7E5),
+            accent_soft_hover: Rgba8::hex(0xF9DAD6),
             on_accent: Rgba8::hex(0xFFFFFF),
 
             success: Rgba8::hex(0x1C8648),      // on_accent 4.6
@@ -392,66 +408,72 @@ impl Colors {
             error: Rgba8::hex(0xC94141),        // on_accent 4.9
             error_text: Rgba8::hex(0xBE3838),   // 5.5
 
-            code_bg: Rgba8::hex(0xF3F4F5),
-            inline_code_bg: Rgba8::hex(0xE9EAEB),
-            table_header: Rgba8::hex(0xF6F7F8),
-            selection: Rgba8::hex_alpha(0xCB3A32, 51),
+            code_bg: Rgba8::hex(0xF6F8FA),
+            inline_code_bg: Rgba8::hex(0xF1F3F5),
+            table_header: Rgba8::hex(0xF8F9FB),
+            quote_bg: Rgba8::hex(0xF8F9FA),
+            quote_text: Rgba8::hex(0x545960),
+            selection: Rgba8::hex_alpha(0xD14B42, 44),
             find_highlight: Rgba8::hex_alpha(0xFFC400, 128),
             find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 160),
-            shadow: Rgba8::hex_alpha(0x202124, 28),
-            shadow_blur: 16.0,
-            shadow_offset: 4.0,
+            shadow: Rgba8::hex_alpha(0x1F2328, 16),
+            shadow_blur: 10.0,
+            shadow_offset: 2.0,
         }
     }
 
     /// Dark appearance.
     pub const fn dark() -> Self {
         Self {
-            bg: Rgba8::hex(0x1B1C1E),
-            surface: Rgba8::hex(0x141516),
-            surface_alt: Rgba8::hex(0x242628),
-            overlay: Rgba8::hex(0x26282A),
-            canvas: Rgba8::hex(0x0D0E0F),
+            bg: Rgba8::hex(0x20242A),
+            surface: Rgba8::hex(0x1B1E22),
+            surface_alt: Rgba8::hex(0x262A31),
+            overlay: Rgba8::hex(0x252930),
+            canvas: Rgba8::hex(0x15171A),
             scrim: Rgba8::hex_alpha(0x000000, 112),
-            border: Rgba8::hex(0x3A3D40),
-            border_strong: Rgba8::hex(0x4B4F53),
-            divider: Rgba8::hex(0x303336),
-            focus_ring: Rgba8::hex(0xA8AAAC),
+            border: Rgba8::hex(0x2C3138),
+            paper_border: Rgba8::hex(0x2E333A),
+            border_strong: Rgba8::hex(0x3E434A),
+            divider: Rgba8::hex(0x282D34),
+            focus_ring: Rgba8::hex_alpha(0xDC635B, 175),
 
-            text: Rgba8::hex(0xECEEF0),
-            text_secondary: Rgba8::hex(0xB6BABD),
-            text_tertiary: Rgba8::hex(0x9DA2A6),
-            text_disabled: Rgba8::hex(0x666B70),
+            text: Rgba8::hex(0xE6E8EB),
+            text_secondary: Rgba8::hex(0xA9AEB5),
+            text_tertiary: Rgba8::hex(0x9499A0),
+            text_muted: Rgba8::hex(0x7B8087),
+            text_disabled: Rgba8::hex(0x60656C),
 
-            accent: Rgba8::hex(0xD35149), // 4.0 / 4.4 / 3.7
-            accent_hover: Rgba8::hex(0xE26056),
-            accent_active: Rgba8::hex(0xBE453D),
-            accent_text: Rgba8::hex(0xF49A91), // 7.8 / 8.6 / 7.3
-            accent_fill: Rgba8::hex(0xC94037), // on_accent 4.9
-            accent_fill_hover: Rgba8::hex(0xD1453C), // on_accent 4.5
-            accent_fill_active: Rgba8::hex(0xB93029), // on_accent 6.0
-            // Overlay panels sit at 0x26282A, so the wash needs more than the
+            accent: Rgba8::hex(0xDC635B),
+            accent_hover: Rgba8::hex(0xE5736B),
+            accent_active: Rgba8::hex(0xC84E46),
+            accent_text: Rgba8::hex(0xF49A91),
+            accent_fill: Rgba8::hex(0xCC453D),
+            accent_fill_hover: Rgba8::hex(0xCE4840),
+            accent_fill_active: Rgba8::hex(0xBD3931),
+            // Overlay panels sit at 0x252930, so the wash needs more than the
             // page-based accent mix to read as a selected or hovered row.
-            accent_soft: Rgba8::hex(0x542B27), // accent_text 5.6
-            accent_soft_hover: Rgba8::hex(0x643430), // accent_text 4.8
+            accent_soft: Rgba8::hex(0x542B27),
+            accent_soft_hover: Rgba8::hex(0x643430),
             on_accent: Rgba8::hex(0xFFFFFF),
 
             success: Rgba8::hex(0x1C8648),
             success_text: Rgba8::hex(0x5FC585), // 7.7
             warning: Rgba8::hex(0xA06A00),
             warning_text: Rgba8::hex(0xE3B04B), // 8.3
-            error: Rgba8::hex(0xC94141),
+            error: Rgba8::hex(0xCF4646),
             error_text: Rgba8::hex(0xF2756F), // 5.9
 
-            code_bg: Rgba8::hex(0x202224),
-            inline_code_bg: Rgba8::hex(0x2C2F32),
-            table_header: Rgba8::hex(0x242628),
-            selection: Rgba8::hex_alpha(0xD35149, 90), // text 8.6
-            find_highlight: Rgba8::hex_alpha(0xFFC400, 82), // text 5.9
-            find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 96), // text 6.4
-            shadow: Rgba8::hex_alpha(0x000000, 140),
-            shadow_blur: 24.0,
-            shadow_offset: 6.0,
+            code_bg: Rgba8::hex(0x1B1F24),
+            inline_code_bg: Rgba8::hex(0x2B3037),
+            table_header: Rgba8::hex(0x252930),
+            quote_bg: Rgba8::hex(0x1C2026),
+            quote_text: Rgba8::hex(0xA9AEB5),
+            selection: Rgba8::hex_alpha(0xDC635B, 84),
+            find_highlight: Rgba8::hex_alpha(0xFFC400, 82),
+            find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 96),
+            shadow: Rgba8::hex_alpha(0x000000, 96),
+            shadow_blur: 16.0,
+            shadow_offset: 4.0,
         }
     }
 }
@@ -493,17 +515,17 @@ impl Typography {
         body: 16.0,
         code: 14.0,
         ui: 14.0,
-        caption: 13.0,
-        title: 16.0,
-        h1: 32.0,
-        h2: 24.0,
-        h3: 20.0,
-        h4: 18.0,
+        caption: 12.0,
+        title: 15.0,
+        h1: 30.0,
+        h2: 23.0,
+        h3: 19.0,
+        h4: 17.0,
         h5: 16.0,
-        h6: 16.0,
+        h6: 15.0,
         line_height_body: 1.75,
         line_height_code: 1.6,
-        line_height_heading: 1.3,
+        line_height_heading: 1.35,
         line_height_ui: 1.4,
         // All OFL-licensed; embedded by the app, never read from the system.
         sans: &["Inter", "Noto Sans SC", "Noto Emoji"],
@@ -540,16 +562,16 @@ pub struct Layout {
 impl Layout {
     pub const DEFAULT: Self = Self {
         content_max_width: 820.0,
-        content_pad_x: 40.0,
-        content_pad_top: 48.0,
+        content_pad_x: 48.0,
+        content_pad_top: 56.0,
         content_pad_bottom: 96.0,
         sidebar_width: 252.0,
         sidebar_min_width: 200.0,
         sidebar_max_width: 480.0,
         palette_width: 560.0,
-        menubar_height: 36.0,
-        statusbar_height: 32.0,
-        tab_height: 40.0,
+        menubar_height: 34.0,
+        statusbar_height: 28.0,
+        tab_height: 38.0,
         window_button_width: 46.0,
         resize_edge: 5.0,
         tab_max_width: 240.0,
@@ -571,6 +593,8 @@ pub struct Control {
     pub radius_medium: f32,
     /// Dialogs and cards.
     pub radius_large: f32,
+    /// Document paper sheet.
+    pub radius_paper: f32,
     pub border_width: f32,
     pub focus_ring_width: f32,
     pub caret_width: f32,
@@ -583,16 +607,17 @@ pub struct Control {
 
 impl Control {
     pub const DEFAULT: Self = Self {
-        hit_min: 32.0,
+        hit_min: 28.0,
         button_height: 34.0,
-        button_height_small: 32.0,
+        button_height_small: 30.0,
         input_height: 34.0,
         menu_item_height: 32.0,
-        radius_small: 7.0,
-        radius_medium: 10.0,
-        radius_large: 14.0,
+        radius_small: 6.0,
+        radius_medium: 8.0,
+        radius_large: 10.0,
+        radius_paper: 12.0,
         border_width: 1.0,
-        focus_ring_width: 2.0,
+        focus_ring_width: 1.5,
         caret_width: 2.0,
         space_xs: 4.0,
         space_sm: 8.0,
@@ -859,6 +884,7 @@ mod token_tests {
                 c.accent_fill_active,
                 c.accent_soft,
                 c.accent_soft_hover,
+                c.focus_ring,
             ] {
                 assert!(
                     (hue(color) - accent_hue).abs() <= 15.0,
@@ -873,16 +899,19 @@ mod token_tests {
                 c.overlay,
                 c.canvas,
                 c.border,
+                c.paper_border,
                 c.border_strong,
                 c.divider,
-                c.focus_ring,
                 c.text,
                 c.text_secondary,
                 c.text_tertiary,
+                c.text_muted,
                 c.text_disabled,
                 c.code_bg,
                 c.inline_code_bg,
                 c.table_header,
+                c.quote_bg,
+                c.quote_text,
             ] {
                 let spread = color.r.max(color.g).max(color.b) - color.r.min(color.g).min(color.b);
                 assert!(
