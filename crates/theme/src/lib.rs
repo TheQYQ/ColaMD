@@ -1,6 +1,6 @@
 //! Theme model and presets.
 //!
-//! Key colors extracted from the original ColaMD's *.theme.css files.
+//! Key colors extracted from the original SodaMD's *.theme.css files.
 //!
 //! The app's own chrome and editor are styled from the design tokens
 //! (`Tokens`); `Theme` is the per-preset editor palette.
@@ -381,7 +381,7 @@ impl Colors {
             paper_border: Rgba8::hex(0xE8EAED),
             border_strong: Rgba8::hex(0xD1D5DB),
             divider: Rgba8::hex(0xE5E7EB),
-            focus_ring: Rgba8::hex_alpha(0xD14B42, 150),
+            focus_ring: Rgba8::hex_alpha(0x1E78D6, 150),
 
             text: Rgba8::hex(0x1F2328),
             text_secondary: Rgba8::hex(0x5C6168),
@@ -389,16 +389,16 @@ impl Colors {
             text_muted: Rgba8::hex(0x8A9096),
             text_disabled: Rgba8::hex(0x9DA2A8),
 
-            // The whole accent family stays on the desaturated cola-red hue (~3°).
-            accent: Rgba8::hex(0xD14B42),
-            accent_hover: Rgba8::hex(0xC8433B),
-            accent_active: Rgba8::hex(0xB83A32),
-            accent_text: Rgba8::hex(0xAD322B),
-            accent_fill: Rgba8::hex(0xC8433B),
-            accent_fill_hover: Rgba8::hex(0xBF3D35),
-            accent_fill_active: Rgba8::hex(0xB0352E),
-            accent_soft: Rgba8::hex(0xFCE7E5),
-            accent_soft_hover: Rgba8::hex(0xF9DAD6),
+            // The whole accent family stays on the fresh soda-blue hue (~211°).
+            accent: Rgba8::hex(0x1E78D6),
+            accent_hover: Rgba8::hex(0x196BC2),
+            accent_active: Rgba8::hex(0x145BA8),
+            accent_text: Rgba8::hex(0x1562B5),
+            accent_fill: Rgba8::hex(0x186BC4),
+            accent_fill_hover: Rgba8::hex(0x145FAF),
+            accent_fill_active: Rgba8::hex(0x105299),
+            accent_soft: Rgba8::hex(0xDCEBFF),
+            accent_soft_hover: Rgba8::hex(0xCBE1FC),
             on_accent: Rgba8::hex(0xFFFFFF),
 
             success: Rgba8::hex(0x1C8648),      // on_accent 4.6
@@ -413,7 +413,7 @@ impl Colors {
             table_header: Rgba8::hex(0xF8F9FB),
             quote_bg: Rgba8::hex(0xF8F9FA),
             quote_text: Rgba8::hex(0x545960),
-            selection: Rgba8::hex_alpha(0xD14B42, 44),
+            selection: Rgba8::hex_alpha(0x1E78D6, 48),
             find_highlight: Rgba8::hex_alpha(0xFFC400, 128),
             find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 160),
             shadow: Rgba8::hex_alpha(0x1F2328, 16),
@@ -435,7 +435,7 @@ impl Colors {
             paper_border: Rgba8::hex(0x2E333A),
             border_strong: Rgba8::hex(0x3E434A),
             divider: Rgba8::hex(0x282D34),
-            focus_ring: Rgba8::hex_alpha(0xDC635B, 175),
+            focus_ring: Rgba8::hex_alpha(0x5BA4F5, 175),
 
             text: Rgba8::hex(0xE6E8EB),
             text_secondary: Rgba8::hex(0xA9AEB5),
@@ -443,17 +443,17 @@ impl Colors {
             text_muted: Rgba8::hex(0x7B8087),
             text_disabled: Rgba8::hex(0x60656C),
 
-            accent: Rgba8::hex(0xDC635B),
-            accent_hover: Rgba8::hex(0xE5736B),
-            accent_active: Rgba8::hex(0xC84E46),
-            accent_text: Rgba8::hex(0xF49A91),
-            accent_fill: Rgba8::hex(0xCC453D),
-            accent_fill_hover: Rgba8::hex(0xCE4840),
-            accent_fill_active: Rgba8::hex(0xBD3931),
+            accent: Rgba8::hex(0x5BA4F5),
+            accent_hover: Rgba8::hex(0x74B4FA),
+            accent_active: Rgba8::hex(0x4490E6),
+            accent_text: Rgba8::hex(0x8CC2FC),
+            accent_fill: Rgba8::hex(0x1A73D4),
+            accent_fill_hover: Rgba8::hex(0x1C75D6),
+            accent_fill_active: Rgba8::hex(0x1766BD),
             // Overlay panels sit at 0x252930, so the wash needs more than the
             // page-based accent mix to read as a selected or hovered row.
-            accent_soft: Rgba8::hex(0x542B27),
-            accent_soft_hover: Rgba8::hex(0x643430),
+            accent_soft: Rgba8::hex(0x223B59),
+            accent_soft_hover: Rgba8::hex(0x2A486C),
             on_accent: Rgba8::hex(0xFFFFFF),
 
             success: Rgba8::hex(0x1C8648),
@@ -468,7 +468,7 @@ impl Colors {
             table_header: Rgba8::hex(0x252930),
             quote_bg: Rgba8::hex(0x1C2026),
             quote_text: Rgba8::hex(0xA9AEB5),
-            selection: Rgba8::hex_alpha(0xDC635B, 84),
+            selection: Rgba8::hex_alpha(0x5BA4F5, 84),
             find_highlight: Rgba8::hex_alpha(0xFFC400, 82),
             find_highlight_active: Rgba8::hex_alpha(0xFF8A00, 96),
             shadow: Rgba8::hex_alpha(0x000000, 96),
@@ -871,7 +871,7 @@ mod token_tests {
     /// success/warning/error and the yellow search highlights are exceptions.
     #[test]
     fn only_neutral_and_accent_hues_are_used() {
-        let accent_hue = hue(Rgba8::hex(0xCB3A32));
+        let accent_hue = hue(Rgba8::hex(0x1E78D6));
         for tokens in [Tokens::light(), Tokens::dark()] {
             let c = tokens.colors;
             for color in [
