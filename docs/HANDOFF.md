@@ -3,13 +3,21 @@
 > **日期**：2026-12-24
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.3.1，许可 MITNC-1.0，6 个 crate；四道门禁全绿（524 项测试）。
+> workspace 版本 0.4.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（528 项测试）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-24）
 
+- **2026-12-24：SodaMD 品牌重塑与 UI 视觉升级（v0.4.0）。**
+  - 全量改名为 **SodaMD**：workspace crate 改为 `sodamd-{app,config,document,fs,markdown,theme}`，二进制改为 `sodamd` / `SodaMD.exe`，
+    配置目录改为 `%APPDATA%\sodamd`（环境变量 `SODAMD_CONFIG_DIR`），隔离目录改为 `.sodamd-trash`，恢复快照魔数改为 `SDMDREC1`，
+    安装包脚本改为 `packaging/windows/SodaMD.iss`（`SodaMD-0.4.0-setup.exe`），CI/Release 与活跃文档同步更新。GitHub 仓库 URL 暂保留 `TheQYQ/ColaMD`。
+  - 默认主题强调色切换为清爽冰蓝（浅色 `#1E78D6` / 深色 `#5BA4F5`，满足 WCAG AA 对比度与中性色守卫），错误红仅留给错误态；
+    重绘原创 SodaMD 主图标（白纸圆角方 + 冰蓝渐变 `S` + 气泡）、`.md` 文件图标（折角白纸 + 冰蓝底条 `M↓`）与应用内 `brand_mark`。
+  - 完成阶段 1–3 UI 美化：集中式 Design Tokens、顶部菜单/胶囊页签与居中短指示条、侧栏分段控件与空状态引导、融合式状态栏、
+    Markdown 排版/块装饰/横线表格、统一 1.5px 线性矢量图标模块 `icons.rs` 与状态栏主题切换按钮。
 - **2026-12-24：素材清理与分段预览收尾。**
   - 新增“清理未引用图片”：`sodamd-fs` 提供 `assets_dir`、`list_images` 与 `quarantine_images`；`editor/assets.rs` 汇总磁盘、
     打开标签与当前缓冲区，按文件名保守匹配引用，当前文档缓冲区优先于旧磁盘文本。文件菜单与命令面板均可触发，确认后把未引用图片
@@ -144,7 +152,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（524 个）
+**测试**：`cargo test --workspace` 全绿（528 个）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 75`）、security
@@ -153,10 +161,9 @@ cargo build --workspace        # 编译
 发布由 `.github/workflows/release.yml` 在完整 CI 通过后执行，tag 版本必须等于 workspace 版本且位于
 `origin/main` 历史，产物附带 `SHA256SUMS.txt`。
 
-**发布注意（截至 2026-12-23）**：`v0.3.0` 已发布；workspace 版本现为 `0.3.1`，修复 Windows 安装包
-无法选择安装位置及未跟随系统显示语言的问题。此前 `v0.2.0` 标签中的 `LICENSE` 仍为 MIT。后续发布前
-仍须先提升 workspace 版本并整理 CHANGELOG，否则 `release.yml` 的 tag 与 workspace 版本一致性检查
-（或已存在的 tag）会阻止发布。
+**发布注意（截至 2026-12-24）**：`v0.3.1` 已发布；workspace 版本现为 `0.4.0`（SodaMD 改名、UI 视觉升级与素材清理收尾）。
+此前 `v0.2.0` 标签中的 `LICENSE` 仍为 MIT。后续发布前仍须先提升 workspace 版本并整理 CHANGELOG，
+否则 `release.yml` 的 tag 与 workspace 版本一致性检查（或已存在的 tag）会阻止发布。
 
 ---
 

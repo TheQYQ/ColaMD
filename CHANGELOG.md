@@ -8,14 +8,40 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-24
+
 ### Changed
 
+- Rebranded the project from ColaMD to **SodaMD**: renamed workspace crates to
+  `sodamd-{app,config,document,fs,markdown,theme}`, binary to `sodamd` /
+  `SodaMD.exe`, default config directory to `%APPDATA%\sodamd` /
+  `~/.config/sodamd` (`SODAMD_CONFIG_DIR`), asset quarantine folder to
+  `.sodamd-trash`, recovery snapshot magic to `SDMDREC1`, Windows installer to
+  `SodaMD-0.4.0-setup.exe`, and active documentation/workflows.
+- Switched default Light/Dark brand accent tokens from cola-red to a fresh
+  ice-blue palette (`#1E78D6` light / `#5BA4F5` dark) meeting WCAG AA
+  contrast guards, and replaced the app icon, `.md` file association icon, and
+  in-app `brand_mark` with an original SodaMD geometric `S` and bubbles mark.
+- Redesigned the app chrome and Markdown typography: refined centralized design
+  tokens, top menu bar, rounded pill tabs with short centered brand indicator,
+  segmented `Files / Outline` sidebar toggle, empty-folder state, blended
+  status bar, heading/paragraph/blockquote/code-block/table styling, and
+  unified 1.5px linear in-app vector icons.
 - The README is split into `README.md` (Simplified Chinese) and
   `README.en.md` (English), with clickable language links at the top of each
   file instead of an appended English section and default-language label.
 
+### Added
+
+- Unreferenced image cleanup moves orphaned attachments into
+  `<document>.assets/.sodamd-trash/quarantine-…/` with rollback protection
+  instead of deleting them directly, scanning workspace, document directory,
+  and open tabs (including unsaved pathless buffers).
+
 ### Fixed
 
+- Blurred table segments now restore image and math previews instead of
+  keeping stale `TextEdit` source view when focus leaves the editor.
 - New documents keep the tab strip and paper page in one column: tabs start at
   the page's left edge, and the page meets the strip flush with square top
   corners instead of leaving an offset rounded corner and grey gap.
