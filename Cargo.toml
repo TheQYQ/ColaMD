@@ -12,7 +12,7 @@ publish = false
 [workspace.dependencies]
 # `default_fonts` is off: egui's bundled set includes Ubuntu Light (UFL, not
 # OFL/Apache). Every font the app ships is embedded from assets/fonts instead.
-eframe = { version = "0.29", default-features = false, features = ["accesskit", "glow", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "glow", "wayland", "x11"] }
 pulldown-cmark = "0.13"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
