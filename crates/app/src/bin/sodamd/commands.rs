@@ -412,19 +412,61 @@ pub fn delete_lines(text: &str, selection: Range<usize>) -> Outcome {
 }
 
 /// Flips a task list marker on the touched lines: `[ ]` becomes `[x]` and
-/// `[x]` (or `[X]`) becomes `[ ]`.
+/// `[x]` (or `[X]`) becomes `[ ]`. Only the checkbox that opens a task list
+/// item flips; brackets elsewhere in the line are text.
 pub fn toggle_task(text: &str, selection: Range<usize>) -> Outcome {
     let selection = clamped(text, selection);
     let (first, last) = touched(text, &selection);
-    edit_lines(text, first, last, |line| {
-        if let Some(at) = line.find("[ ]") {
-            format!("{}[x]{}", &line[..at], &line[at + 3..])
-        } else if let Some(at) = line.find("[x]").or_else(|| line.find("[X]")) {
-            format!("{}[ ]{}", &line[..at], &line[at + 3..])
-        } else {
-            line.to_string()
+    edit_lines(text, first, last, |line| match task_box(line) {
+        Some(range) => {
+            let mark = if line[range.clone()].starts_with("[ ]") {
+                "x"
+            } else {
+                " "
+            };
+            format!("{}[{mark}]{}", &line[..range.start], &line[range.end..])
         }
+        None => line.to_string(),
     })
+}
+
+/// The byte range of the task checkbox opening `line`: a bullet and its
+/// space after any indentation and blockquote markers, then `[ ]`/`[x]`/`[X]`.
+fn task_box(line: &str) -> Option<Range<usize>> {
+    let mut at = 0;
+    loop {
+        let spaces = line[at..]
+            .bytes()
+            .take_while(|byte| matches!(byte, b' ' | b'\t'))
+            .count();
+        at += spaces;
+        let Some(after) = line[at..].strip_prefix('>') else {
+            break;
+        };
+        at = line.len() - after.len();
+        if line[at..].starts_with(' ') {
+            at += 1;
+        }
+    }
+    let rest = &line[at..];
+    if !rest.starts_with(['-', '*', '+']) {
+        return None;
+    }
+    let after = skip_marker_space(&rest[1..])?;
+    let box_start = line.len() - after.len();
+    let bytes = after.as_bytes();
+    if bytes.len() < 3
+        || bytes[0] != b'['
+        || !matches!(bytes[1], b' ' | b'x' | b'X')
+        || bytes[2] != b']'
+    {
+        return None;
+    }
+    let after_box = &after[3..];
+    if !(after_box.is_empty() || after_box.starts_with([' ', '\t'])) {
+        return None;
+    }
+    Some(box_start..box_start + 3)
 }
 
 /// Removes up to `width` leading spaces, or one tab, from the touched lines.
@@ -2551,6 +2593,17 @@ mod tests {
         assert_eq!(toggle_task("- [x] done", 6..6).text, "- [ ] done");
         // A line without a marker is left alone.
         assert_eq!(toggle_task("plain", 0..0).text, "plain");
+        // Brackets in the text are not the marker.
+        assert_eq!(
+            toggle_task("- [x] fix [ ] handling", 0..0).text,
+            "- [ ] fix [ ] handling"
+        );
+        assert_eq!(toggle_task("pick [ ] one", 0..0).text, "pick [ ] one");
+        // Nested and quoted task items flip too.
+        assert_eq!(toggle_task("  - [ ] nested", 0..0).text, "  - [x] nested");
+        assert_eq!(toggle_task("> - [x] quoted", 0..0).text, "> - [ ] quoted");
+        // A bare checkbox without a bullet is text.
+        assert_eq!(toggle_task("[ ] box", 0..0).text, "[ ] box");
     }
 
     #[test]
