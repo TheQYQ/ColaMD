@@ -416,7 +416,10 @@ pub fn table_edit(text: &str, selection: Range<usize>, edit: TableEdit) -> Optio
         TableEdit::RowBelow => {
             let columns = cells(line).len().max(1);
             let new_row = format!("|{}", "  |".repeat(columns));
-            let (_, end) = lines[current];
+            // The row below the header is its delimiter; a body row goes
+            // under the delimiter, never between the two.
+            let below = if row == 0 { current + 1 } else { current };
+            let (_, end) = lines[below];
             let mut out = String::with_capacity(text.len() + new_row.len() + 1);
             out.push_str(&text[..end]);
             out.push('\n');
@@ -2265,6 +2268,24 @@ mod tests {
             "intro\n\n| a | b |\n| --- | --- |\n| c | d |\n|  |  |\n"
         );
         assert_eq!(out.selection, 42..42);
+    }
+
+    #[test]
+    fn table_edit_row_below_the_header_inserts_under_the_delimiter() {
+        let text = "| a | b |\n| --- | --- |\n| c | d |\n";
+        let out = table_edit(text, 2..2, TableEdit::RowBelow).expect("in a table");
+        assert_eq!(out.text, "| a | b |\n| --- | --- |\n|  |  |\n| c | d |\n");
+        assert_eq!(out.selection, 25..25);
+        let tables = table_model::tables(&out.text);
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].body.len(), 2);
+        let header: Vec<&str> = tables[0]
+            .header
+            .cells
+            .iter()
+            .map(|cell| &out.text[cell.content.clone()])
+            .collect();
+        assert_eq!(header, ["a", "b"]);
     }
 
     #[test]
