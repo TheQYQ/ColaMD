@@ -7,7 +7,11 @@
 use eframe::egui::{self, Align, FontFamily, FontId, Key, Layout, Modifiers, RichText, Sense, Ui};
 use sodamd_theme::Tokens;
 
-use super::{Decision, FONT_SIZE_RANGE, Shell, TREE_INPUT_ID, TreeEdit, fonts, icons, style};
+use super::{
+    Decision, FONT_SIZE_RANGE, Shell, TREE_INPUT_ID, TextInputOptions, TreeEdit, dialog_copy,
+    dialog_footer, editor, fonts, icons, kbd, overlay_dialog, search_result_row, segmented, size,
+    style, text_input, time_ago, version_row,
+};
 use crate::i18n::{Lang, strings};
 
 /// Draws every open dialog. `escape` is the frame's Escape press, which every
@@ -38,7 +42,7 @@ fn unsaved_prompt(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, _esca
         .input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
         .then_some(Decision::Cancel);
     let name = shell.tabs[index].name(s.untitled).to_owned();
-    let shown = super::overlay_dialog(
+    let shown = overlay_dialog(
         ctx,
         tokens,
         "unsaved changes",
@@ -59,8 +63,8 @@ fn unsaved_prompt(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, _esca
             )
             .on_hover_text(name.clone());
             ui.add_space(tokens.control.space_xs);
-            super::dialog_copy(ui, tokens, s.unsaved_body);
-            super::dialog_footer(ui, tokens, |ui| {
+            dialog_copy(ui, tokens, s.unsaved_body);
+            dialog_footer(ui, tokens, |ui| {
                 if style::primary_button(ui, tokens, s.save, egui::Vec2::ZERO).clicked() {
                     decision = Some(Decision::Save);
                 }
@@ -95,7 +99,7 @@ fn error(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bool) 
     };
     let mut close = escape;
     let path = path.to_string_lossy().into_owned();
-    let shown = super::overlay_dialog(
+    let shown = overlay_dialog(
         ctx,
         tokens,
         "error",
@@ -120,7 +124,7 @@ fn error(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bool) 
                 )
                 .wrap(),
             );
-            super::dialog_footer(ui, tokens, |ui| {
+            dialog_footer(ui, tokens, |ui| {
                 if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
                     close = true;
                 }
@@ -143,7 +147,7 @@ fn conflict(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
     };
     let mut dismiss = escape;
     let (mut reload, mut keep) = (false, false);
-    let shown = super::overlay_dialog(
+    let shown = overlay_dialog(
         ctx,
         tokens,
         "file conflict",
@@ -160,8 +164,8 @@ fn conflict(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
                 .wrap(),
             );
             ui.add_space(tokens.control.space_xs);
-            super::dialog_copy(ui, tokens, s.conflict_body);
-            super::dialog_footer(ui, tokens, |ui| {
+            dialog_copy(ui, tokens, s.conflict_body);
+            dialog_footer(ui, tokens, |ui| {
                 if style::primary_button(ui, tokens, s.reload, egui::Vec2::ZERO).clicked() {
                     reload = true;
                 }
@@ -198,7 +202,7 @@ fn about(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bool) 
         return;
     }
     let mut close = escape;
-    let shown = super::overlay_dialog(
+    let shown = overlay_dialog(
         ctx,
         tokens,
         "about",
@@ -242,7 +246,7 @@ fn about(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bool) 
                         .color(style::color(tokens.colors.text_tertiary)),
                 );
             });
-            super::dialog_footer(ui, tokens, |ui| {
+            dialog_footer(ui, tokens, |ui| {
                 if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
                     close = true;
                 }
@@ -269,7 +273,7 @@ fn shortcuts(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bo
         - tokens.typography.h4 * 2.0
         - tokens.control.button_height)
         .max(tokens.control.space_xl * 6.0);
-    let shown = super::overlay_dialog(
+    let shown = overlay_dialog(
         ctx,
         tokens,
         "shortcuts",
@@ -323,7 +327,7 @@ fn shortcuts(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bo
                         shortcut_grid(ui, tokens, "shortcuts right", &right);
                     });
                 });
-            super::dialog_footer(ui, tokens, |ui| {
+            dialog_footer(ui, tokens, |ui| {
                 if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
                     close = true;
                 }
@@ -349,7 +353,7 @@ fn settings(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
         (shell.font_size, shell.line_height, shell.content_width);
     let mut autosave = shell.prefs.autosave;
     let mut close = escape;
-    let shown = super::overlay_dialog(
+    let shown = overlay_dialog(
         ctx,
         tokens,
         "settings",
@@ -358,7 +362,7 @@ fn settings(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
         tokens.layout.sidebar_width * 1.65,
         |ui| {
             settings_label(ui, tokens, s.language);
-            if let Some(index) = super::segmented(
+            if let Some(index) = segmented(
                 ui,
                 tokens,
                 &[Lang::Zh.native_name(), Lang::En.native_name()],
@@ -368,8 +372,7 @@ fn settings(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
             }
             ui.add_space(tokens.control.space_lg);
             settings_label(ui, tokens, s.theme);
-            if let Some(index) = super::segmented(ui, tokens, &[s.light, s.dark], usize::from(dark))
-            {
+            if let Some(index) = segmented(ui, tokens, &[s.light, s.dark], usize::from(dark)) {
                 dark = index == 1;
             }
             ui.add_space(tokens.control.space_lg);
@@ -406,7 +409,7 @@ fn settings(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
             switch_row(ui, tokens, s.show_sidebar, &mut sidebar);
             ui.add_space(tokens.control.space_lg);
             switch_row(ui, tokens, s.autosave, &mut autosave);
-            super::dialog_footer(ui, tokens, |ui| {
+            dialog_footer(ui, tokens, |ui| {
                 if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
                     close = true;
                 }
@@ -456,7 +459,7 @@ fn tree_edit(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bo
     let mut name = name.clone();
     let (mut commit, mut cancel) = (false, escape);
     let mut focus = shell.tree_focus;
-    let shown = super::overlay_dialog(
+    let shown = overlay_dialog(
         ctx,
         tokens,
         id,
@@ -464,11 +467,11 @@ fn tree_edit(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bo
         s.cancel,
         tokens.layout.sidebar_width * 1.6,
         |ui| {
-            let field = super::text_input(
+            let field = text_input(
                 ui,
                 tokens,
                 &mut name,
-                super::TextInputOptions {
+                TextInputOptions {
                     id: TREE_INPUT_ID,
                     hint: "",
                     width: ui.available_width() - 2.0 * tokens.control.space_md,
@@ -483,7 +486,7 @@ fn tree_edit(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bo
             if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
                 commit = true;
             }
-            super::dialog_footer(ui, tokens, |ui| {
+            dialog_footer(ui, tokens, |ui| {
                 if style::primary_button(ui, tokens, s.confirm, egui::Vec2::ZERO).clicked() {
                     commit = true;
                 }
@@ -525,7 +528,7 @@ fn tree_delete(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: 
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let shown = super::overlay_dialog(
+    let shown = overlay_dialog(
         ctx,
         tokens,
         "delete",
@@ -533,10 +536,10 @@ fn tree_delete(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: 
         s.cancel,
         tokens.layout.sidebar_width * 1.6,
         |ui| {
-            super::dialog_copy(ui, tokens, &name);
+            dialog_copy(ui, tokens, &name);
             ui.add_space(tokens.control.space_xs);
-            super::dialog_copy(ui, tokens, s.delete_body);
-            super::dialog_footer(ui, tokens, |ui| {
+            dialog_copy(ui, tokens, s.delete_body);
+            dialog_footer(ui, tokens, |ui| {
                 if style::primary_button(ui, tokens, s.confirm_delete, egui::Vec2::ZERO).clicked() {
                     confirm = true;
                 }
@@ -563,7 +566,7 @@ fn asset_cleanup(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape
         return;
     };
     let (mut confirm, mut cancel) = (false, escape);
-    let shown = super::overlay_dialog(
+    let shown = overlay_dialog(
         ctx,
         tokens,
         "asset cleanup",
@@ -572,7 +575,7 @@ fn asset_cleanup(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape
         tokens.layout.sidebar_width * 2.0,
         |ui| {
             let body = s.asset_cleanup_body(plan.orphans.len());
-            super::dialog_copy(ui, tokens, &body);
+            dialog_copy(ui, tokens, &body);
             ui.add_space(tokens.control.space_sm);
             egui::ScrollArea::vertical()
                 .id_salt("unused images")
@@ -596,8 +599,8 @@ fn asset_cleanup(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape
                     }
                 });
             ui.add_space(tokens.control.space_sm);
-            super::dialog_copy(ui, tokens, s.asset_cleanup_hint);
-            super::dialog_footer(ui, tokens, |ui| {
+            dialog_copy(ui, tokens, s.asset_cleanup_hint);
+            dialog_footer(ui, tokens, |ui| {
                 if style::primary_button(ui, tokens, s.asset_cleanup_confirm, egui::Vec2::ZERO)
                     .clicked()
                 {
@@ -635,7 +638,7 @@ pub fn recovery(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens) {
         return;
     }
     let (mut restore, mut discard) = (false, false);
-    super::overlay_dialog(
+    overlay_dialog(
         ctx,
         tokens,
         "recovery",
@@ -643,7 +646,7 @@ pub fn recovery(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens) {
         "",
         tokens.layout.sidebar_width * 2.0,
         |ui| {
-            super::dialog_copy(ui, tokens, s.recovery_body);
+            dialog_copy(ui, tokens, s.recovery_body);
             ui.add_space(tokens.control.space_sm);
             egui::ScrollArea::vertical()
                 .id_salt("recovered files")
@@ -665,7 +668,7 @@ pub fn recovery(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens) {
                         );
                     }
                 });
-            super::dialog_footer(ui, tokens, |ui| {
+            dialog_footer(ui, tokens, |ui| {
                 if style::primary_button(ui, tokens, s.restore, egui::Vec2::ZERO).clicked() {
                     restore = true;
                 }
@@ -782,7 +785,7 @@ fn shortcut_grid(ui: &mut Ui, tokens: &Tokens, id: &str, rows: &[(&str, &str)]) 
                     ui.label(RichText::new(*label).font(bold.clone()));
                 } else {
                     ui.label(*label);
-                    super::kbd(ui, tokens, keys);
+                    kbd(ui, tokens, keys);
                 }
                 ui.end_row();
             }
@@ -822,4 +825,184 @@ fn toggle_switch(ui: &mut Ui, tokens: &Tokens, on: bool) -> egui::Response {
         style::color(tokens.colors.on_accent),
     );
     response
+}
+
+// ── Overlay windows ────────────────────────────────────────────────────────
+
+impl Shell {
+    /// The folder-wide search window: query, then the hits.
+    pub(crate) fn folder_search(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        if !self.search.open {
+            return;
+        }
+        let s = strings(self.lang);
+        let (mut run, mut opened, mut close) = (false, None, false);
+        let shown = overlay_dialog(
+            ctx,
+            tokens,
+            "folder search",
+            s.item_search_folder,
+            s.close,
+            tokens.layout.sidebar_width * 2.2,
+            |ui| {
+                let (control, colors, typography) =
+                    (&tokens.control, &tokens.colors, &tokens.typography);
+                ui.horizontal(|ui| {
+                    let gap = ui.spacing().item_spacing.x;
+                    let button_text_width = ui
+                        .painter()
+                        .layout_no_wrap(
+                            s.item_find.to_owned(),
+                            FontId::new(typography.ui, FontFamily::Proportional),
+                            style::color(colors.on_accent),
+                        )
+                        .size()
+                        .x;
+                    let button_width =
+                        (button_text_width + 2.0 * control.space_md).max(control.space_xl * 2.5);
+                    let field_width =
+                        (ui.available_width() - button_width - gap - 2.0 * control.space_md)
+                            .max(control.hit_min * 3.0);
+                    let field = text_input(
+                        ui,
+                        tokens,
+                        &mut self.search.query,
+                        TextInputOptions {
+                            id: "folder search query",
+                            hint: s.search_placeholder,
+                            width: field_width,
+                            font_size: typography.ui,
+                            leading: Some(icons::search),
+                        },
+                    );
+                    if self.search.focus {
+                        field.request_focus();
+                        self.search.focus = false;
+                    }
+                    if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+                        run = true;
+                        field.request_focus();
+                    }
+                    if style::primary_button(
+                        ui,
+                        tokens,
+                        s.item_find,
+                        egui::vec2(button_width, control.button_height),
+                    )
+                    .clicked()
+                    {
+                        run = true;
+                    }
+                });
+                ui.add_space(control.space_sm);
+                if self.search.query.trim().is_empty() {
+                    ui.add_space(control.space_xl);
+                    ui.vertical_centered(|ui| {
+                        dialog_copy(ui, tokens, s.folder_search_prompt);
+                    });
+                    ui.add_space(control.space_xl);
+                } else if self.search.hits.is_empty() {
+                    ui.add_space(control.space_xl);
+                    ui.vertical_centered(|ui| {
+                        dialog_copy(ui, tokens, s.no_results);
+                    });
+                    ui.add_space(control.space_xl);
+                } else {
+                    ui.label(
+                        RichText::new(s.match_count(self.search.hits.len()))
+                            .font(FontId::proportional(typography.caption))
+                            .color(style::color(colors.text_tertiary)),
+                    );
+                    egui::ScrollArea::vertical()
+                        .id_salt("folder search results")
+                        .max_height(tokens.layout.sidebar_width * 1.65)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = control.space_xs;
+                            for (path, line, text) in &self.search.hits {
+                                let name = path.file_name().map_or_else(
+                                    || String::from("?"),
+                                    |name| name.to_string_lossy().into_owned(),
+                                );
+                                if search_result_row(ui, tokens, &name, *line, text).clicked() {
+                                    opened = Some((path.clone(), *line));
+                                }
+                            }
+                        });
+                }
+                dialog_footer(ui, tokens, |ui| {
+                    if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                        close = true;
+                    }
+                });
+            },
+        );
+        if shown.is_some_and(|(_, closed)| closed)
+            || ctx.input(|input| input.key_pressed(Key::Escape))
+        {
+            close = true;
+        }
+        if close {
+            self.search.open = false;
+        }
+        if run {
+            self.run_search();
+        }
+        if let Some((path, line)) = opened {
+            self.search.open = false;
+            self.open_file(path);
+            self.jump = Some(editor::Jump::Line(line));
+        }
+    }
+
+    /// The active document's saved versions, with a way back.
+    pub(crate) fn versions(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        if !self.versions_open {
+            return;
+        }
+        let s = strings(self.lang);
+        let mut restore = None;
+        let mut close = false;
+        let shown = overlay_dialog(
+            ctx,
+            tokens,
+            "version history",
+            s.version_history,
+            s.close,
+            tokens.layout.sidebar_width * 1.8,
+            |ui| {
+                if self.versions.is_empty() {
+                    ui.add_space(tokens.control.space_lg);
+                    ui.vertical_centered(|ui| {
+                        dialog_copy(ui, tokens, s.no_history);
+                    });
+                    ui.add_space(tokens.control.space_lg);
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("version list")
+                        .max_height(tokens.layout.sidebar_width * 1.7)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
+                            for entry in &self.versions {
+                                let when = time_ago(entry.timestamp, self.lang);
+                                if version_row(ui, tokens, &when, &size(entry.bytes), s.restore) {
+                                    restore = Some(entry.id.clone());
+                                }
+                            }
+                        });
+                }
+                dialog_footer(ui, tokens, |ui| {
+                    if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
+                        close = true;
+                    }
+                });
+            },
+        );
+        let header_closed = shown.is_some_and(|(_, closed)| closed);
+        if close || header_closed || ctx.input(|input| input.key_pressed(Key::Escape)) {
+            self.versions_open = false;
+        }
+        if let Some(id) = restore {
+            self.restore_version(&id, ctx);
+        }
+    }
 }

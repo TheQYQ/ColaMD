@@ -2117,130 +2117,6 @@ impl Shell {
         }
     }
 
-    /// The folder-wide search window: query, then the hits.
-    fn folder_search(&mut self, ctx: &egui::Context, tokens: &Tokens) {
-        if !self.search.open {
-            return;
-        }
-        let s = strings(self.lang);
-        let (mut run, mut opened, mut close) = (false, None, false);
-        let shown = overlay_dialog(
-            ctx,
-            tokens,
-            "folder search",
-            s.item_search_folder,
-            s.close,
-            tokens.layout.sidebar_width * 2.2,
-            |ui| {
-                let (control, colors, typography) =
-                    (&tokens.control, &tokens.colors, &tokens.typography);
-                ui.horizontal(|ui| {
-                    let gap = ui.spacing().item_spacing.x;
-                    let button_text_width = ui
-                        .painter()
-                        .layout_no_wrap(
-                            s.item_find.to_owned(),
-                            FontId::new(typography.ui, FontFamily::Proportional),
-                            style::color(colors.on_accent),
-                        )
-                        .size()
-                        .x;
-                    let button_width =
-                        (button_text_width + 2.0 * control.space_md).max(control.space_xl * 2.5);
-                    let field_width =
-                        (ui.available_width() - button_width - gap - 2.0 * control.space_md)
-                            .max(control.hit_min * 3.0);
-                    let field = text_input(
-                        ui,
-                        tokens,
-                        &mut self.search.query,
-                        TextInputOptions {
-                            id: "folder search query",
-                            hint: s.search_placeholder,
-                            width: field_width,
-                            font_size: typography.ui,
-                            leading: Some(icons::search),
-                        },
-                    );
-                    if self.search.focus {
-                        field.request_focus();
-                        self.search.focus = false;
-                    }
-                    if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
-                        run = true;
-                        field.request_focus();
-                    }
-                    if style::primary_button(
-                        ui,
-                        tokens,
-                        s.item_find,
-                        egui::vec2(button_width, control.button_height),
-                    )
-                    .clicked()
-                    {
-                        run = true;
-                    }
-                });
-                ui.add_space(control.space_sm);
-                if self.search.query.trim().is_empty() {
-                    ui.add_space(control.space_xl);
-                    ui.vertical_centered(|ui| {
-                        dialog_copy(ui, tokens, s.folder_search_prompt);
-                    });
-                    ui.add_space(control.space_xl);
-                } else if self.search.hits.is_empty() {
-                    ui.add_space(control.space_xl);
-                    ui.vertical_centered(|ui| {
-                        dialog_copy(ui, tokens, s.no_results);
-                    });
-                    ui.add_space(control.space_xl);
-                } else {
-                    ui.label(
-                        RichText::new(s.match_count(self.search.hits.len()))
-                            .font(FontId::proportional(typography.caption))
-                            .color(style::color(colors.text_tertiary)),
-                    );
-                    egui::ScrollArea::vertical()
-                        .id_salt("folder search results")
-                        .max_height(tokens.layout.sidebar_width * 1.65)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = control.space_xs;
-                            for (path, line, text) in &self.search.hits {
-                                let name = path.file_name().map_or_else(
-                                    || String::from("?"),
-                                    |name| name.to_string_lossy().into_owned(),
-                                );
-                                if search_result_row(ui, tokens, &name, *line, text).clicked() {
-                                    opened = Some((path.clone(), *line));
-                                }
-                            }
-                        });
-                }
-                dialog_footer(ui, tokens, |ui| {
-                    if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
-                        close = true;
-                    }
-                });
-            },
-        );
-        if shown.is_some_and(|(_, closed)| closed)
-            || ctx.input(|input| input.key_pressed(Key::Escape))
-        {
-            close = true;
-        }
-        if close {
-            self.search.open = false;
-        }
-        if run {
-            self.run_search();
-        }
-        if let Some((path, line)) = opened {
-            self.search.open = false;
-            self.open_file(path);
-            self.jump = Some(editor::Jump::Line(line));
-        }
-    }
-
     fn close_find(&mut self, ctx: &egui::Context) {
         self.find.open = false;
         self.find.focus = false;
@@ -3169,58 +3045,6 @@ impl Shell {
     }
 
     // ── Dialogs ───────────────────────────────────────────────────────
-
-    /// The active document's saved versions, with a way back.
-    fn versions(&mut self, ctx: &egui::Context, tokens: &Tokens) {
-        if !self.versions_open {
-            return;
-        }
-        let s = strings(self.lang);
-        let mut restore = None;
-        let mut close = false;
-        let shown = overlay_dialog(
-            ctx,
-            tokens,
-            "version history",
-            s.version_history,
-            s.close,
-            tokens.layout.sidebar_width * 1.8,
-            |ui| {
-                if self.versions.is_empty() {
-                    ui.add_space(tokens.control.space_lg);
-                    ui.vertical_centered(|ui| {
-                        dialog_copy(ui, tokens, s.no_history);
-                    });
-                    ui.add_space(tokens.control.space_lg);
-                } else {
-                    egui::ScrollArea::vertical()
-                        .id_salt("version list")
-                        .max_height(tokens.layout.sidebar_width * 1.7)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
-                            for entry in &self.versions {
-                                let when = time_ago(entry.timestamp, self.lang);
-                                if version_row(ui, tokens, &when, &size(entry.bytes), s.restore) {
-                                    restore = Some(entry.id.clone());
-                                }
-                            }
-                        });
-                }
-                dialog_footer(ui, tokens, |ui| {
-                    if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
-                        close = true;
-                    }
-                });
-            },
-        );
-        let header_closed = shown.is_some_and(|(_, closed)| closed);
-        if close || header_closed || ctx.input(|input| input.key_pressed(Key::Escape)) {
-            self.versions_open = false;
-        }
-        if let Some(id) = restore {
-            self.restore_version(&id, ctx);
-        }
-    }
 
     /// Loads the active document's versions and opens the window on them.
     fn open_versions(&mut self) {
@@ -5043,6 +4867,113 @@ mod tests {
             let direct = DIRECT.contains(&command);
             assert_ne!(mapped, direct, "{command:?} is handled twice or not at all");
         }
+    }
+
+    /// Typing goes through the editor, not through a side channel: the
+    /// characters land in the buffer, the document counts a new revision and
+    /// the tab turns dirty.
+    #[test]
+    fn typed_characters_reach_the_buffer_and_mark_the_tab_dirty() {
+        let ctx = egui::Context::default();
+        let (mut shell, id) = shell_with_tab(21, "abc");
+        let mut images = editor::images::Images::default();
+        let before = shell.tabs[0].revision;
+
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 3..3, true)
+        });
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![egui::Event::Text("你好".into())],
+            |_| {},
+        );
+
+        assert!(
+            shell.tabs[0].text.contains("你好"),
+            "the typed text is missing: {}",
+            shell.tabs[0].text
+        );
+        assert!(
+            shell.tabs[0].revision > before,
+            "the document did not count a new revision"
+        );
+        assert!(shell.tabs[0].is_dirty(), "the tab is not dirty");
+    }
+
+    /// The candidate window's text is committed into the buffer. The IME
+    /// guard in `filter_ime_input` swallows Enter and Tab while a
+    /// composition is live, so the commit has to come from the IME event
+    /// itself.
+    #[test]
+    fn a_committed_candidate_lands_in_the_buffer() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(22, "- item");
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 6..6, true)
+        });
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("ni".into())),
+                ime_event(egui::ImeEvent::Commit("你".into())),
+                ime_event(egui::ImeEvent::Disabled),
+            ],
+            |_| {},
+        );
+
+        assert!(
+            shell.tabs[0].text.contains("你"),
+            "the committed candidate is missing: {}",
+            shell.tabs[0].text
+        );
+        assert!(!shell.ime_composing, "the composition is still live");
+    }
+
+    /// The editor draws through a custom layouter, so it is worth asserting
+    /// that the text still reaches the accessibility tree instead of assuming
+    /// it does.
+    #[test]
+    fn the_editor_text_reaches_the_accessibility_tree() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        ctx.enable_accesskit();
+        let (mut shell, _id) = shell_with_tab(23, "可访问的正文");
+        let mut images = editor::images::Images::default();
+        let tokens = sodamd_theme::Tokens::light();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let page = editor::Page {
+                    jump: Some(editor::Jump::Range(0..0)),
+                    ..editor::Page::default()
+                };
+                editor::show(ui, &mut shell.tabs[0], &tokens, 16.0, &page, &mut images);
+            });
+        });
+        let Some(update) = output.platform_output.accesskit_update else {
+            panic!("no accessibility tree was produced");
+        };
+        let dump = format!("{update:?}");
+        assert!(
+            dump.contains("MultilineTextInput"),
+            "the editor is not in the accessibility tree: {dump}"
+        );
+        assert!(
+            dump.contains("可访问的正文"),
+            "the editor text is not in the accessibility tree: {dump}"
+        );
     }
     #[test]
     fn font_size_is_clamped_to_the_settings_range() {
