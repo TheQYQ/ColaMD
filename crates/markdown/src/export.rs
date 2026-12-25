@@ -263,17 +263,25 @@ fn raw_event<'a>(html: impl Into<String>) -> Event<'a> {
 fn finish_events(events: Vec<Event<'_>>, sanitize_standalone: bool) -> Vec<Event<'_>> {
     // pulldown-cmark splits text at potential delimiters; the reference
     // renderer sees one text node, and autolink boundaries depend on that.
+    // Buffer consecutive `Text` events in a `String` for amortized O(N) merging.
     let mut merged: Vec<Event<'_>> = Vec::with_capacity(events.len());
+    let mut pending_text: Option<String> = None;
     for event in events {
-        if let Event::Text(text) = &event
-            && let Some(Event::Text(previous)) = merged.last_mut()
-        {
-            let mut combined = previous.to_string();
-            combined.push_str(text);
-            *previous = combined.into();
+        if let Event::Text(text) = event {
+            if let Some(buf) = pending_text.as_mut() {
+                buf.push_str(&text);
+            } else {
+                pending_text = Some(text.into_string());
+            }
         } else {
+            if let Some(buf) = pending_text.take() {
+                merged.push(Event::Text(buf.into()));
+            }
             merged.push(event);
         }
+    }
+    if let Some(buf) = pending_text {
+        merged.push(Event::Text(buf.into()));
     }
     let events = merged;
     let mut out = Vec::with_capacity(events.len());
@@ -522,6 +530,8 @@ struct AutoLink {
 
 /// Finds the next autolink literal: `www.`, `http(s)://`, `ftp://` or an email.
 fn next_autolink(text: &str, mut prev: Option<char>) -> Option<AutoLink> {
+    let has_at = text.contains('@');
+    let mut no_email_before = 0usize;
     for (at, c) in text.char_indices() {
         let boundary = prev.is_none_or(|p| p.is_whitespace() || matches!(p, '*' | '_' | '~' | '('));
         prev = Some(c);
@@ -529,17 +539,36 @@ fn next_autolink(text: &str, mut prev: Option<char>) -> Option<AutoLink> {
             continue;
         }
         let rest = &text[at..];
-        let Some(link) = match_url(rest, &["www."], true)
+        if let Some(link) = match_url(rest, &["www."], true)
             .or_else(|| match_url(rest, &["http://", "https://", "ftp://"], false))
-            .or_else(|| email_at(rest))
-        else {
-            continue;
-        };
-        return Some(AutoLink {
-            start: at + link.start,
-            end: at + link.end,
-            href: link.href,
-        });
+        {
+            return Some(AutoLink {
+                start: at + link.start,
+                end: at + link.end,
+                href: link.href,
+            });
+        }
+        if has_at && at >= no_email_before {
+            match email_at(rest) {
+                Some(link) => {
+                    return Some(AutoLink {
+                        start: at + link.start,
+                        end: at + link.end,
+                        href: link.href,
+                    });
+                }
+                None => {
+                    let local_end = rest
+                        .find(|ch: char| {
+                            !matches!(ch, '.' | '-' | '_' | '+') && !ch.is_ascii_alphanumeric()
+                        })
+                        .unwrap_or(rest.len());
+                    if !rest[local_end..].starts_with('@') {
+                        no_email_before = at + local_end;
+                    }
+                }
+            }
+        }
     }
     None
 }
@@ -1542,5 +1571,29 @@ mod tests {
             to_html_gfm("**foo *bar **baz**\nbim* bop**"),
             "<p><strong>foo <em>bar <strong>baz</strong>\nbim</em> bop</strong></p>\n"
         );
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn bench_html_export_punctuation_heavy() {
+        fn bench(label: &str, md: &str) {
+            let _ = std::hint::black_box(to_html(md));
+            let mut samples_us = Vec::with_capacity(5);
+            for _ in 0..5 {
+                let start = std::time::Instant::now();
+                let _ = std::hint::black_box(to_html(md));
+                samples_us.push(start.elapsed().as_micros());
+            }
+            samples_us.sort_unstable();
+            println!(
+                "{label}: median={} us [min={}, max={}]",
+                samples_us[2], samples_us[0], samples_us[4]
+            );
+        }
+
+        let stars = "a*".repeat(15_000);
+        let underscores = "a_".repeat(15_000);
+        bench("html_export_stars_30kb", &stars);
+        bench("html_export_underscores_30kb", &underscores);
     }
 }
