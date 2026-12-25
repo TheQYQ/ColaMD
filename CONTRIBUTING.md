@@ -40,7 +40,7 @@ cargo run --bin sodamd
    build on Ubuntu and Windows with `--locked`, and adds release-mode tests
    plus a release build, rustdoc with `-D warnings`, MSRV 1.98.0, unused
    dependency detection (`cargo machete`), workflow linting (actionlint), line
-   coverage (`--fail-under-lines 75`), `cargo audit` + `cargo deny check`, and
+   coverage (`--fail-under-lines 76`), `cargo audit` + `cargo deny check`, and
    a Windows installer dry run; the aggregated `CI gate` job is the required
    check. The scheduled `Security audit` workflow repeats the dependency audit
    daily. See README.md for details.
@@ -58,7 +58,7 @@ cargo run --bin sodamd
   keep the language-switch links working.
 - Add a `CHANGELOG.md` entry under `[Unreleased]` when behavior changes.
 - Check documentation against the current code and versions before editing
-  (workspace `0.3.1`, MSRV `1.98`, commands, paths, and counts).
+   (workspace `0.4.0`, MSRV `1.98`, commands, paths, and counts).
 - `docs/README.md` is the documentation index; `docs/HANDOFF.md` holds project
   status and technical notes; `docs/plans/` archives design and implementation
   plans. `AGENTS.md` lists the repository conventions.
@@ -69,6 +69,9 @@ cargo run --bin sodamd
 - Work happens on short-lived branches (`feat/...`, `fix/...`, `docs/...`,
   `chore/...`) and merges back into `develop` first.
 - `develop` is merged into `main` only after the four gates pass on `develop`.
+- On GitHub, `main` is a protected branch and rejects direct pushes: open a
+  pull request from `develop` to `main` and merge it once the required
+  `CI gate` check passes. `develop` accepts direct pushes.
 
 ## Code conventions
 
