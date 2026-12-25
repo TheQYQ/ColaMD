@@ -615,6 +615,8 @@ struct Shell {
     chrome_applied: bool,
     /// Closed tab ids whose egui memory entries will be purged on the next frame.
     evicted_tabs: Vec<u64>,
+    /// Cached Edit-menu undo/redo flags keyed by `(tab_id, revision, history_key)`.
+    edit_history_cache: Option<((u64, u64, u64), (bool, bool))>,
 }
 
 impl Shell {
@@ -709,6 +711,7 @@ impl Shell {
             resize: None,
             chrome_applied: false,
             evicted_tabs: Vec::new(),
+            edit_history_cache: None,
         }
     }
 
@@ -3284,6 +3287,32 @@ impl Shell {
         }
     }
 
+    /// Cached undo/redo availability for the Edit menu so hovering it does not
+    /// clone the full `TextEdit` undoer every frame.
+    fn edit_history_available(&mut self, ctx: &egui::Context) -> (bool, bool) {
+        if self.readonly {
+            return (false, false);
+        }
+        let Some(tab_index) = self.active else {
+            self.edit_history_cache = None;
+            return (false, false);
+        };
+        let Some(tab) = self.tabs.get(tab_index) else {
+            self.edit_history_cache = None;
+            return (false, false);
+        };
+        let id = editor::edit_id(tab.id);
+        let key = (tab.id, tab.revision, editor::history_key(ctx, id));
+        if let Some((cached_key, value)) = self.edit_history_cache
+            && cached_key == key
+        {
+            return value;
+        }
+        let value = editor::history_available(ctx, id, &tab.text);
+        self.edit_history_cache = Some((key, value));
+        value
+    }
+
     /// Undoes or redoes one step in the focused editor widget.
     fn history(&mut self, ctx: &egui::Context, redo: bool) {
         if self.readonly {
@@ -3296,6 +3325,7 @@ impl Shell {
         if !editor::history_step(ctx, id, &mut tab.text, redo) {
             return;
         }
+        self.edit_history_cache = None;
         tab.edited();
         let selection = editor::selection(ctx, id);
         self.jump = Some(editor::Jump::Range(byte_range(&tab.text, selection)));
@@ -5981,5 +6011,71 @@ mod tests {
         shell.flush_evicted_tabs(&ctx);
         assert!(shell.evicted_tabs.is_empty());
         assert!(egui::widgets::text_edit::TextEditState::load(&ctx, id).is_none());
+    }
+
+    #[test]
+    fn edit_history_cache_invalidates_on_revision_change() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut tab = Tab::new(90);
+        tab.text = "hello".to_owned();
+        let id = editor::edit_id(tab.id);
+        let mut state = egui::widgets::text_edit::TextEditState::default();
+        let mut undoer = state.undoer();
+        undoer.add_undo(&(
+            egui::text_selection::CCursorRange::one(egui::text::CCursor::new(0)),
+            "old".to_owned(),
+        ));
+        state.set_undoer(undoer);
+        state.store(&ctx, id);
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+
+        assert_eq!(shell.edit_history_available(&ctx), (true, false));
+        // Replace undoer without bumping revision: cache serves the old value.
+        egui::widgets::text_edit::TextEditState::default().store(&ctx, id);
+        assert_eq!(shell.edit_history_available(&ctx), (true, false));
+        // Bumping revision invalidates the cache and reads the new undoer.
+        shell.tabs[0].edited();
+        assert_eq!(shell.edit_history_available(&ctx), (false, false));
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn bench_edit_menu_history_check() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut tab = Tab::new(88);
+        tab.text = "a".repeat(500_000);
+        let id = editor::edit_id(tab.id);
+        let mut state = egui::widgets::text_edit::TextEditState::default();
+        let mut undoer = state.undoer();
+        for i in 0..50 {
+            let mut snapshot = "a".repeat(500_000 - 4);
+            snapshot.push_str(&format!("{i:04}"));
+            undoer.add_undo(&(
+                egui::text_selection::CCursorRange::one(egui::text::CCursor::new(0)),
+                snapshot,
+            ));
+        }
+        state.set_undoer(undoer);
+        state.store(&ctx, id);
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+
+        let _ = std::hint::black_box(shell.edit_history_available(&ctx));
+        let mut samples_us = Vec::with_capacity(5);
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            for _ in 0..60 {
+                let _ = std::hint::black_box(shell.edit_history_available(&ctx));
+            }
+            samples_us.push(start.elapsed().as_micros());
+        }
+        samples_us.sort_unstable();
+        println!(
+            "edit_menu_history_60_frames (bytes=500000, undo_steps=50): median={} us [min={}, max={}]",
+            samples_us[2], samples_us[0], samples_us[4]
+        );
     }
 }

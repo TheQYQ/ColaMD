@@ -1597,6 +1597,12 @@ fn clamp_cursor(range: &CCursorRange, text: &str) -> CCursorRange {
     }
 }
 
+/// Lightweight key identifying the active editor widget whose undo/redo
+/// availability [`history_available`] reports, without cloning its undoer.
+pub fn history_key(ctx: &egui::Context, id: egui::Id) -> u64 {
+    table_grid::history_key(ctx, id)
+}
+
 /// Whether the page's undo and redo histories are non-empty right now.
 pub fn history_available(ctx: &egui::Context, id: egui::Id, text: &str) -> (bool, bool) {
     let Some(edit) = history_edit(ctx, id, text) else {

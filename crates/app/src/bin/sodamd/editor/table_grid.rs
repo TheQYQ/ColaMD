@@ -88,6 +88,19 @@ pub fn load_state(ctx: &egui::Context, id: Id) -> GridState {
         .unwrap_or_default()
 }
 
+pub(super) fn history_key(ctx: &egui::Context, id: Id) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let state = load_state(ctx, id);
+    state.epoch.hash(&mut hasher);
+    state.active_segment.hash(&mut hasher);
+    state
+        .active_cell
+        .map(|cell| (cell.table, cell.row, cell.col))
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
 pub fn store_state(ctx: &egui::Context, id: Id, state: GridState) {
     ctx.data_mut(|data| data.insert_temp(state_id(id), state));
 }

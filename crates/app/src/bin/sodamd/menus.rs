@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Response, RichText, Sense, TextStyle, Ui, Widget};
 
 use super::{
-    Command, HEADING_MARKERS, Shell, SidebarTab, ZOOM_STEP, editor, icons, strings, style,
+    Command, HEADING_MARKERS, Shell, SidebarTab, ZOOM_STEP, icons, strings, style,
     toggle_fullscreen,
 };
 
@@ -348,12 +348,7 @@ impl Shell {
     fn edit_menu(&mut self, ui: &mut Ui) {
         let s = strings(self.lang);
         let active = self.active.is_some();
-        let (undo, redo) = match self.active_tab() {
-            Some(tab) if !self.readonly => {
-                editor::history_available(ui.ctx(), editor::edit_id(tab.id), &tab.text)
-            }
-            _ => (false, false),
-        };
+        let (undo, redo) = self.edit_history_available(ui.ctx());
         if ui
             .add_enabled(undo, menu_item(s.item_undo, "Ctrl+Z"))
             .clicked()
