@@ -441,11 +441,10 @@ fn sanitize_raw_html_events(html: &str) -> String {
     let mut rest = 0;
     while let Some(open) = html[rest..].find('<').map(|at| at + rest) {
         out.push_str(&html[rest..open]);
-        let Some(rel_close) = html[open + 1..].find('>') else {
+        let Some(close) = tag_close(html, open + 1) else {
             out.push_str(&html[open..]);
             return out;
         };
-        let close = open + 1 + rel_close;
         let tag_inner = &html[open + 1..close];
         if tag_has_active_content(tag_inner) {
             out.push_str("&lt;");
@@ -458,9 +457,25 @@ fn sanitize_raw_html_events(html: &str) -> String {
     out
 }
 
+/// The `>` ending the tag whose content starts at `from`, ignoring a `>`
+/// inside a quoted attribute value.
+fn tag_close(html: &str, from: usize) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (offset, byte) in html.as_bytes()[from..].iter().enumerate() {
+        match (quote, *byte) {
+            (None, b'"' | b'\'') => quote = Some(*byte),
+            (None, b'>') => return Some(from + offset),
+            (Some(open), byte) if byte == open => quote = None,
+            _ => {}
+        }
+    }
+    None
+}
+
 fn tag_has_active_content(inner: &str) -> bool {
     let lower = inner.to_ascii_lowercase();
-    if lower.contains("javascript:") || lower.contains("vbscript:") {
+    let scheme = decoded_for_scheme(&lower);
+    if scheme.contains("javascript:") || scheme.contains("vbscript:") {
         return true;
     }
     let bytes = lower.as_bytes();
@@ -490,6 +505,55 @@ fn tag_has_active_content(inner: &str) -> bool {
         i += 1;
     }
     false
+}
+
+/// `lower` the way a browser reads a URL attribute: character references
+/// decoded and ASCII whitespace or control characters dropped, so
+/// `javascript&colon;` and `java&#115;cript:` still read as a script scheme.
+fn decoded_for_scheme(lower: &str) -> String {
+    let mut out = String::with_capacity(lower.len());
+    let mut i = 0;
+    while i < lower.len() {
+        if lower.as_bytes()[i] == b'&'
+            && let Some((ch, len)) = decode_reference(&lower[i..])
+        {
+            if ch.is_ascii() && !ch.is_ascii_whitespace() && !ch.is_ascii_control() {
+                out.push(ch);
+            }
+            i += len;
+            continue;
+        }
+        let Some(ch) = lower[i..].chars().next() else {
+            break;
+        };
+        if !(ch.is_ascii_whitespace() || ch.is_ascii_control()) {
+            out.push(ch);
+        }
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Decodes `&#NN;`, `&#xHH;` and the named references that can hide a URL
+/// scheme; returns the character and the byte length of the reference.
+fn decode_reference(text: &str) -> Option<(char, usize)> {
+    let rest = text.strip_prefix('&')?;
+    let end = rest.find(';')?;
+    let body = &rest[..end];
+    let ch = match body {
+        "colon" => ':',
+        "tab" => '\t',
+        "newline" => '\n',
+        _ => {
+            let value = if let Some(hex) = body.strip_prefix("#x") {
+                u32::from_str_radix(hex, 16).ok()?
+            } else {
+                body.strip_prefix('#')?.parse::<u32>().ok()?
+            };
+            char::from_u32(value)?
+        }
+    };
+    Some((ch, end + 2))
 }
 
 /// Pushes text, escaping quotes the way the reference renderer does.
@@ -1558,6 +1622,32 @@ mod tests {
                 "{doc}"
             );
         }
+    }
+
+    #[test]
+    fn raw_html_handlers_and_script_schemes_hidden_from_the_scanner_are_escaped() {
+        let md = concat!(
+            "<img src=\">\" onerror=alert(1)>\n\n",
+            "<a href=\"javascript&colon;alert(2)\">x</a>\n\n",
+            "<a href=\"java&#115;cript:alert(3)\">y</a>\n\n",
+            "<a href=\"java\tscript:alert(4)\">z</a>\n\n",
+            "<img src=x onerror=alert(5)>\n",
+        );
+        let doc = to_html_document(md, "XSS");
+        assert!(doc.contains("&lt;img src=\">\" onerror=alert(1)>"), "{doc}");
+        assert!(
+            doc.contains("&lt;a href=\"javascript&colon;alert(2)\">"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("&lt;a href=\"java&#115;cript:alert(3)\">"),
+            "{doc}"
+        );
+        assert!(
+            doc.contains("&lt;a href=\"java\tscript:alert(4)\">"),
+            "{doc}"
+        );
+        assert!(doc.contains("&lt;img src=x onerror=alert(5)>"), "{doc}");
     }
 
     #[test]
