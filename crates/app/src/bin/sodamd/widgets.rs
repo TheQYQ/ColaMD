@@ -696,7 +696,7 @@ pub(crate) fn document_tab(
     let text_width = probe.size().x;
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(left_pad + text_width + dot + close_width, layout.tab_height),
-        Sense::click(),
+        Sense::click_and_drag(),
     );
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let mut close = None;

@@ -110,6 +110,10 @@ pub struct Strings {
     pub copy_code: &'static str,
     /// Temporary confirmation label shown after copying a code block.
     pub copied_code: &'static str,
+    /// Label for fenced code blocks without a language tag.
+    pub code_language_plain: &'static str,
+    /// Tooltip for the clickable code-block language chip.
+    pub code_language_hint: &'static str,
     pub item_code_block: &'static str,
     pub item_math_block: &'static str,
     pub item_horizontal_rule: &'static str,
@@ -428,6 +432,8 @@ pub static EN: Strings = Strings {
     item_block_quote: "Block Quote",
     copy_code: "Copy",
     copied_code: "Copied",
+    code_language_plain: "Plain Text",
+    code_language_hint: "Click to change language",
     item_code_block: "Code Block",
     item_math_block: "Math Block",
     item_horizontal_rule: "Horizontal Rule",
@@ -613,6 +619,8 @@ pub static ZH: Strings = Strings {
     item_block_quote: "引用",
     copy_code: "复制",
     copied_code: "已复制",
+    code_language_plain: "纯文本",
+    code_language_hint: "点击切换代码语言",
     item_code_block: "代码块",
     item_math_block: "公式块",
     item_horizontal_rule: "水平分割线",

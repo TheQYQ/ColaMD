@@ -1011,4 +1011,71 @@ impl Shell {
             self.editor_menu = None;
         }
     }
+
+    /// Floating inline-format strip centered above a non-empty text selection.
+    pub(crate) fn selection_toolbar(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        if self.readonly
+            || self.source
+            || self.modal_open()
+            || self.palette.open
+            || self.editor_menu.is_some()
+            || self.find.open
+            || self.ime_composing
+        {
+            return;
+        }
+        if ctx.input(|input| input.pointer.primary_down()) {
+            return;
+        }
+        let Some(sel_rect) = self.active_tab().and_then(|tab| tab.selection_rect) else {
+            return;
+        };
+        let s = strings(self.lang);
+        let bar_w = 216.0_f32;
+        let x = (sel_rect.center().x - bar_w * 0.5).max(8.0);
+        let y = if sel_rect.top() > 96.0 {
+            sel_rect.top() - 36.0
+        } else {
+            sel_rect.bottom() + 6.0
+        };
+        let mut chosen = None;
+        egui::Area::new(egui::Id::new("selection format toolbar"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(x, y))
+            .constrain(true)
+            .show(ctx, |ui| {
+                style::overlay_frame(tokens, tokens.control.space_xs).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for (marker, label, cmd) in [
+                            ("B", s.item_bold, Command::Bold),
+                            ("I", s.item_italic, Command::Italic),
+                            ("S", s.item_strikethrough, Command::Strikethrough),
+                            ("</>", s.item_inline_code, Command::InlineCode),
+                            ("$$", s.item_inline_math, Command::InlineMath),
+                            ("→", s.item_link, Command::Link),
+                        ] {
+                            let btn = egui::Button::new(
+                                RichText::new(marker)
+                                    .small()
+                                    .color(style::color(tokens.colors.text)),
+                            )
+                            .frame(false)
+                            .min_size(egui::vec2(28.0, 22.0));
+                            if ui
+                                .add(btn)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(label)
+                                .clicked()
+                            {
+                                chosen = Some(cmd);
+                            }
+                        }
+                    });
+                });
+            });
+        if let Some(cmd) = chosen {
+            self.run_command(cmd, ctx);
+        }
+    }
 }

@@ -34,6 +34,8 @@ pub struct Tab {
     pub outline: Vec<Heading>,
     /// Line range currently visible in the editor viewport (updated each frame).
     pub visible_lines: Option<std::ops::Range<usize>>,
+    /// Screen-space bounding rect of the current non-empty selection, if focused.
+    pub selection_rect: Option<eframe::egui::Rect>,
     pub lines: usize,
     pub words: usize,
     pub chars: usize,
@@ -56,6 +58,7 @@ impl Tab {
             wake: None,
             outline: Vec::new(),
             visible_lines: None,
+            selection_rect: None,
             lines: 0,
             words: 0,
             chars: 0,

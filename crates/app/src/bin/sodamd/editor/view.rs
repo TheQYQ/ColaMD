@@ -576,7 +576,7 @@ fn text_view(
     );
     if !source {
         let s = crate::strings(page.lang);
-        decorations::code_block_controls(
+        if let Some((block_start, new_lang)) = decorations::code_block_controls(
             ui,
             view.galley_pos,
             &view.galley,
@@ -585,9 +585,40 @@ fn text_view(
             tokens,
             s.copy_code,
             s.copied_code,
-        );
+            s.code_language_plain,
+            s.code_language_hint,
+            page.readonly,
+        ) && let Some(updated) =
+            decorations::rewrite_fence_language(&tab.text, block_start, &new_lang)
+        {
+            tab.text = updated;
+            tab.edited();
+            feed_undo(ui.ctx(), id, &tab.text);
+        }
     }
     let clip = ui.clip_rect();
+    tab.selection_rect = if view.response.has_focus()
+        && let Some(cr) = view.cursor_range
+    {
+        let (lo, hi) = if cr.primary.ccursor.index <= cr.secondary.ccursor.index {
+            (cr.primary, cr.secondary)
+        } else {
+            (cr.secondary, cr.primary)
+        };
+        if lo.ccursor.index < hi.ccursor.index {
+            let rect = view
+                .galley
+                .pos_from_ccursor(lo.ccursor)
+                .union(view.galley.pos_from_ccursor(hi.ccursor))
+                .translate(view.galley_pos.to_vec2())
+                .intersect(clip);
+            (rect.is_positive()).then_some(rect)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let top_char = view
         .galley
         .cursor_from_pos(egui::vec2(0.0, (clip.top() - view.galley_pos.y).max(0.0)))
@@ -1094,6 +1125,7 @@ fn segmented_view(
     let mut target_rect = None;
     let mut table_action: Option<(usize, table_grid::TableToolbarAction)> = None;
     let mut visible_range: Option<(usize, usize)> = None;
+    let mut selection_rect: Option<Rect> = None;
 
     for (index, item) in items.iter().enumerate() {
         let top = ui.cursor().top();
@@ -1144,6 +1176,7 @@ fn segmented_view(
                     page,
                     &mut grid,
                     &mut replacements,
+                    &mut selection_rect,
                 ) {
                     target_rect = Some(rect);
                 }
@@ -1235,6 +1268,7 @@ fn segmented_view(
         let bot_line = line_number_at_byte(&tab.text, end);
         top_line..bot_line + 1
     });
+    tab.selection_rect = selection_rect;
     let mut keep_scrolling = false;
     if let Some(rect) = target_rect
         && let Some(scroll) = cache.scroll.as_mut()
@@ -1282,6 +1316,7 @@ fn segment_editor(
     page: &Page,
     grid: &mut GridState,
     replacements: &mut Vec<(Range<usize>, String)>,
+    selection_rect: &mut Option<Rect>,
 ) -> Option<Rect> {
     let original = &tab.text[global.clone()];
     let global_start = char_index(&tab.text, global.start);
@@ -1459,7 +1494,7 @@ fn segment_editor(
         font_size,
     );
     let s = crate::strings(page.lang);
-    decorations::code_block_controls(
+    let picked_lang = decorations::code_block_controls(
         ui,
         output.galley_pos,
         &output.galley,
@@ -1468,10 +1503,37 @@ fn segment_editor(
         tokens,
         s.copy_code,
         s.copied_code,
+        s.code_language_plain,
+        s.code_language_hint,
+        page.readonly,
     );
     let edited = !page.readonly && output.response.changed();
     if edited {
         replacements.push((global.clone(), local.clone()));
+    } else if let Some((local_start, new_lang)) = picked_lang
+        && let Some(updated) = decorations::rewrite_fence_language(original, local_start, &new_lang)
+    {
+        replacements.push((global.clone(), updated));
+    }
+    if output.response.has_focus()
+        && let Some(cr) = output.cursor_range
+    {
+        let (lo, hi) = if cr.primary.ccursor.index <= cr.secondary.ccursor.index {
+            (cr.primary, cr.secondary)
+        } else {
+            (cr.secondary, cr.primary)
+        };
+        if lo.ccursor.index < hi.ccursor.index {
+            let rect = output
+                .galley
+                .pos_from_ccursor(lo.ccursor)
+                .union(output.galley.pos_from_ccursor(hi.ccursor))
+                .translate(output.galley_pos.to_vec2())
+                .intersect(ui.clip_rect());
+            if rect.is_positive() {
+                *selection_rect = Some(rect);
+            }
+        }
     }
     if output.response.has_focus() {
         grid.active_segment = Some(index);

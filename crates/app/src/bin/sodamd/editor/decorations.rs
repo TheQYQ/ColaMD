@@ -14,11 +14,22 @@ use super::layout::TableColumns;
 use super::markdown::{Span, Style};
 use crate::style;
 
+/// GitHub-flavored alert callout kinds inside blockquotes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertKind {
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+}
+
 /// The kinds of block chrome the editor draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     CodeBlock,
     BlockQuote,
+    Alert(AlertKind),
     HeadingRule,
     InlineCode,
     ThematicBreak,
@@ -298,12 +309,15 @@ fn quote_bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> 
     // The visual rows and the source lines behind them: a wrapped row keeps
     // its line's markers, and a lazy continuation keeps the depth above it.
     let text = galley.text();
+    let source_lines: Vec<&str> = text.split('\n').collect();
     let line_depths = quote_line_depths(text, spans);
     let mut chars = text.chars();
     let mut line = 0usize;
     let mut last = 0usize;
     let mut depths = Vec::with_capacity(galley.rows.len());
+    let mut row_lines = Vec::with_capacity(galley.rows.len());
     for (index, row) in galley.rows.iter().enumerate() {
+        row_lines.push(line);
         let depth = line_depths.get(line).copied().unwrap_or(0);
         let depth = if quoted[index] {
             let depth = if depth == 0 { last.max(1) } else { depth };
@@ -336,29 +350,58 @@ fn quote_bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> 
         if left < -tokens.layout.content_pad_x {
             break;
         }
-        let mut run: Option<(f32, f32)> = None;
+        let kind_for = |start_line: usize| {
+            if level == 0
+                && let Some(alert) = source_lines
+                    .get(start_line)
+                    .and_then(|src| parse_alert_kind(src))
+            {
+                Kind::Alert(alert)
+            } else {
+                Kind::BlockQuote
+            }
+        };
+        let mut run: Option<(f32, f32, usize)> = None;
         for (index, depth) in depths.iter().enumerate() {
             let row = &galley.rows[index].rect;
             if *depth > level {
                 run = Some(match run {
-                    Some((top, _)) => (top, row.bottom()),
-                    None => (row.top(), row.bottom()),
+                    Some((top, _, start_line)) => (top, row.bottom(), start_line),
+                    None => (row.top(), row.bottom(), row_lines[index]),
                 });
-            } else if let Some((top, bottom)) = run.take() {
+            } else if let Some((top, bottom, start_line)) = run.take() {
                 bands.push(Band {
-                    kind: Kind::BlockQuote,
+                    kind: kind_for(start_line),
                     rect: Rect::from_min_max(Pos2::new(left, top), Pos2::new(width, bottom)),
                 });
             }
         }
-        if let Some((top, bottom)) = run {
+        if let Some((top, bottom, start_line)) = run {
             bands.push(Band {
-                kind: Kind::BlockQuote,
+                kind: kind_for(start_line),
                 rect: Rect::from_min_max(Pos2::new(left, top), Pos2::new(width, bottom)),
             });
         }
     }
     bands
+}
+
+/// Parses a GFM alert marker (`> [!NOTE]`, etc.) at the start of a blockquote.
+fn parse_alert_kind(line: &str) -> Option<AlertKind> {
+    let stripped = line.trim_start().strip_prefix('>')?.trim();
+    if stripped.eq_ignore_ascii_case("[!NOTE]") {
+        Some(AlertKind::Note)
+    } else if stripped.eq_ignore_ascii_case("[!TIP]") {
+        Some(AlertKind::Tip)
+    } else if stripped.eq_ignore_ascii_case("[!IMPORTANT]") {
+        Some(AlertKind::Important)
+    } else if stripped.eq_ignore_ascii_case("[!WARNING]") {
+        Some(AlertKind::Warning)
+    } else if stripped.eq_ignore_ascii_case("[!CAUTION]") {
+        Some(AlertKind::Caution)
+    } else {
+        None
+    }
 }
 
 /// How many quote markers open each line of `text`, read from the quote
@@ -609,6 +652,30 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
                     tint(style::color(colors.border_strong)),
                 );
             }
+            Kind::Alert(alert) => {
+                let accent_rgba = match alert {
+                    AlertKind::Note => colors.accent,
+                    AlertKind::Tip => colors.success,
+                    AlertKind::Important => colors.accent_active,
+                    AlertKind::Warning => colors.warning,
+                    AlertKind::Caution => colors.error,
+                };
+                let pad = band_padding(tokens);
+                let bg = Rect::from_min_max(
+                    Pos2::new(rect.left(), rect.top() - tokens.control.space_xs),
+                    Pos2::new(rect.right() + pad, rect.bottom() + tokens.control.space_xs),
+                );
+                painter.rect_filled(
+                    bg,
+                    Rounding::same(tokens.control.radius_small),
+                    tint(style::color(colors.bg.mix(accent_rgba, 0.07))),
+                );
+                let bar = Rect::from_min_max(
+                    Pos2::new(rect.left(), rect.top() - 2.0),
+                    Pos2::new(rect.left() + 3.0, rect.bottom() + 2.0),
+                );
+                painter.rect_filled(bar, Rounding::same(1.5), tint(style::color(accent_rgba)));
+            }
             Kind::HeadingRule => {
                 painter.hline(
                     rect.x_range(),
@@ -813,8 +880,63 @@ pub(crate) fn fenced_code_blocks(text: &str, spans: &[Span]) -> Vec<FencedCodeBl
     blocks
 }
 
-/// Draws top-right controls on each fenced code block: a language chip and a
-/// hover-revealed Copy button that flashes `copied_label` for 1.5s after click.
+const CODE_LANGUAGES: &[&str] = &[
+    "",
+    "rust",
+    "python",
+    "javascript",
+    "typescript",
+    "bash",
+    "powershell",
+    "json",
+    "yaml",
+    "toml",
+    "sql",
+    "html",
+    "css",
+    "c",
+    "cpp",
+    "go",
+    "java",
+    "markdown",
+];
+
+/// Rewrites the language tag on a fenced code block's opening line.
+pub(crate) fn rewrite_fence_language(
+    text: &str,
+    block_start: usize,
+    new_lang: &str,
+) -> Option<String> {
+    if block_start > text.len() || !text.is_char_boundary(block_start) {
+        return None;
+    }
+    let tail = &text[block_start..];
+    let raw_len = tail.find('\n').unwrap_or(tail.len());
+    let line_end = block_start + tail[..raw_len].strip_suffix('\r').map_or(raw_len, str::len);
+    let line = &text[block_start..line_end];
+    let indent_len = line.len() - line.trim_start().len();
+    let after_indent = &line[indent_len..];
+    let fence_ch = after_indent
+        .chars()
+        .next()
+        .filter(|ch| *ch == '`' || *ch == '~')?;
+    let fence_len = after_indent
+        .chars()
+        .take_while(|ch| *ch == fence_ch)
+        .count();
+    if fence_len < 3 {
+        return None;
+    }
+    let indent = &line[..indent_len];
+    let fence: String = std::iter::repeat_n(fence_ch, fence_len).collect();
+    let replacement = format!("{indent}{fence}{}", new_lang.trim());
+    let mut out = text.to_owned();
+    out.replace_range(block_start..line_end, &replacement);
+    Some(out)
+}
+
+/// Draws top-right controls on each fenced code block: a clickable language
+/// picker chip and a hover-revealed Copy button that flashes `copied_label`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn code_block_controls(
     ui: &mut Ui,
@@ -825,7 +947,10 @@ pub(crate) fn code_block_controls(
     tokens: &Tokens,
     copy_label: &str,
     copied_label: &str,
-) {
+    plain_label: &str,
+    lang_hint: &str,
+    readonly: bool,
+) -> Option<(usize, String)> {
     let text = galley.text();
     let mut cursor = ByteCursor::new(text);
     let font = FontId::monospace(tokens.typography.caption);
@@ -834,6 +959,7 @@ pub(crate) fn code_block_controls(
     let padding = tokens.control.space_xs;
     let now = ui.input(|input| input.time);
     let hover_pos = ui.ctx().pointer_hover_pos();
+    let mut chosen = None;
 
     for block in fenced_code_blocks(text, spans) {
         let Some(row) = span_rect_with(galley, &mut cursor, block.range.clone(), width) else {
@@ -900,29 +1026,91 @@ pub(crate) fn code_block_controls(
             cursor_right = copy_rect.left() - tokens.control.space_xs;
         }
 
-        if let Some(language) = block.language.as_deref() {
+        let current_lang = block.language.as_deref().unwrap_or("");
+        if block.language.is_some() || (!readonly && block_hovered) {
+            let display = if current_lang.is_empty() {
+                plain_label
+            } else {
+                current_lang
+            };
             let color = style::color(tokens.colors.text_muted);
             let size = ui.fonts(|fonts| {
                 fonts
-                    .layout_no_wrap(language.to_owned(), font.clone(), color)
+                    .layout_no_wrap(display.to_owned(), font.clone(), color)
                     .size()
             });
             let chip_size = vec2(size.x + padding * 2.0, size.y + padding * 2.0);
             let chip = Rect::from_min_size(Pos2::new(cursor_right - chip_size.x, top), chip_size);
-            ui.painter().rect_filled(
-                chip,
-                Rounding::same(4.0),
-                style::color(tokens.colors.inline_code_bg),
-            );
-            ui.painter().text(
-                chip.center(),
-                Align2::CENTER_CENTER,
-                language,
-                font.clone(),
-                color,
-            );
+            if readonly {
+                ui.painter().rect_filled(
+                    chip,
+                    Rounding::same(4.0),
+                    style::color(tokens.colors.inline_code_bg),
+                );
+                ui.painter().text(
+                    chip.center(),
+                    Align2::CENTER_CENTER,
+                    display,
+                    font.clone(),
+                    color,
+                );
+            } else {
+                let lang_id = ui.id().with(("code-lang", block.range.start));
+                let popup_id = ui.id().with(("code-lang-popup", block.range.start));
+                let lang_resp = ui
+                    .interact(chip, lang_id, eframe::egui::Sense::click())
+                    .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
+                    .on_hover_text(lang_hint);
+                let bg = if lang_resp.hovered() {
+                    style::color(tokens.colors.surface_alt)
+                } else {
+                    style::color(tokens.colors.inline_code_bg)
+                };
+                let fg = if lang_resp.hovered() {
+                    style::color(tokens.colors.text)
+                } else {
+                    color
+                };
+                ui.painter().rect_filled(chip, Rounding::same(4.0), bg);
+                ui.painter().text(
+                    chip.center(),
+                    Align2::CENTER_CENTER,
+                    display,
+                    font.clone(),
+                    fg,
+                );
+                if lang_resp.clicked() {
+                    ui.memory_mut(|memory| memory.toggle_popup(popup_id));
+                }
+                eframe::egui::popup_below_widget(
+                    ui,
+                    popup_id,
+                    &lang_resp,
+                    eframe::egui::PopupCloseBehavior::CloseOnClick,
+                    |ui| {
+                        ui.set_min_width(132.0);
+                        eframe::egui::ScrollArea::vertical()
+                            .max_height(220.0)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                for &candidate in CODE_LANGUAGES {
+                                    let label = if candidate.is_empty() {
+                                        plain_label
+                                    } else {
+                                        candidate
+                                    };
+                                    let selected = current_lang.eq_ignore_ascii_case(candidate);
+                                    if ui.selectable_label(selected, label).clicked() {
+                                        chosen = Some((block.range.start, candidate.to_owned()));
+                                    }
+                                }
+                            });
+                    },
+                );
+            }
         }
     }
+    chosen
 }
 
 /// The chip a code block's language label sits in: a small box in the top
@@ -1535,6 +1723,48 @@ mod tests {
         assert_eq!(blocks[0].code, "fn main() {}");
         assert_eq!(blocks[1].language, None);
         assert_eq!(blocks[1].code, "plain");
+    }
+
+    #[test]
+    fn gfm_alert_blockquotes_emit_alert_bands() {
+        let alert_text = "> [!WARNING]\n> Watch out\n";
+        let alert_spans = super::super::markdown::spans(alert_text);
+        let alert_galley = galley(alert_text);
+        let found = bands(&alert_galley, &alert_spans, WIDTH, &tokens(), &[]);
+        assert!(
+            found
+                .iter()
+                .any(|band| band.kind == Kind::Alert(AlertKind::Warning)),
+            "expected warning alert band, got {found:?}"
+        );
+
+        let plain_text = "> Just a quote\n";
+        let plain_spans = super::super::markdown::spans(plain_text);
+        let plain_galley = galley(plain_text);
+        let found = bands(&plain_galley, &plain_spans, WIDTH, &tokens(), &[]);
+        assert!(found.iter().any(|band| band.kind == Kind::BlockQuote));
+        assert!(
+            !found.iter().any(|band| matches!(band.kind, Kind::Alert(_))),
+            "plain blockquote should not be an alert"
+        );
+    }
+
+    #[test]
+    fn rewrite_fence_language_updates_adds_and_clears_language() {
+        let tagged = "```rust\nfn main() {}\n```\n";
+        assert_eq!(
+            rewrite_fence_language(tagged, 0, "python").as_deref(),
+            Some("```python\nfn main() {}\n```\n")
+        );
+        assert_eq!(
+            rewrite_fence_language(tagged, 0, "").as_deref(),
+            Some("```\nfn main() {}\n```\n")
+        );
+        let untagged = "  ~~~\nhi\n  ~~~\n";
+        assert_eq!(
+            rewrite_fence_language(untagged, 0, "bash").as_deref(),
+            Some("  ~~~bash\nhi\n  ~~~\n")
+        );
     }
 
     #[test]

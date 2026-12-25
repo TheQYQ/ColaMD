@@ -720,6 +720,8 @@ struct Shell {
     zoom_accum: f32,
     /// Open position of the editor right-click context menu, if any.
     editor_menu: Option<egui::Pos2>,
+    /// Index of the tab currently being drag-reordered.
+    dragging_tab: Option<usize>,
     /// Asks for the keyboard focus to move to the editor.
     focus: bool,
     /// Whether an IME composition (preedit) is live.
@@ -873,6 +875,7 @@ impl Shell {
             content_width,
             zoom_accum: 0.0,
             editor_menu: None,
+            dragging_tab: None,
             focus: false,
             ime_composing: false,
             jump: None,
@@ -1770,7 +1773,28 @@ impl Shell {
         self.activate(next);
     }
 
+    /// Reorders the tab at `from` to `to`, keeping the active tab selected.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.active.map(|active| {
+            if active == from {
+                to
+            } else if from < active && active <= to {
+                active - 1
+            } else if to <= active && active < from {
+                active + 1
+            } else {
+                active
+            }
+        });
+    }
+
     fn remove_tab(&mut self, index: usize) {
+        self.dragging_tab = None;
         let removed = self.tabs.remove(index);
         self.evicted_tabs.push(removed.id);
         self.active = self.active.and_then(|active| match active.cmp(&index) {
@@ -2923,6 +2947,8 @@ impl Shell {
         let (mut activated, mut closing, mut new): (Option<usize>, Option<usize>, bool) =
             (None, None, false);
         let mut tab_menu: Option<TabMenu> = None;
+        let mut tab_rects: Vec<Rect> = Vec::with_capacity(tabs.len());
+        let mut drag_start: Option<usize> = None;
         ScrollArea::horizontal()
             .auto_shrink([false; 2])
             .show(&mut strip, |ui| {
@@ -2941,6 +2967,10 @@ impl Shell {
                         } else {
                             tab_chip.response
                         };
+                        tab_rects.push(response.rect);
+                        if response.drag_started_by(egui::PointerButton::Primary) {
+                            drag_start = Some(index);
+                        }
                         let tab_id = tab.id;
                         let tab_path = tab.path.clone();
                         response.context_menu(|ui| {
@@ -2993,6 +3023,25 @@ impl Shell {
                         .clicked();
                 });
             });
+        if let Some(index) = drag_start {
+            self.dragging_tab = Some(index);
+        }
+        if let Some(from) = self.dragging_tab {
+            if ui.input(|input| input.pointer.primary_down()) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                if let Some(pos) = ui.ctx().pointer_interact_pos()
+                    && let Some(to) = tab_rects
+                        .iter()
+                        .position(|rect| rect.x_range().contains(pos.x))
+                    && to != from
+                {
+                    self.move_tab(from, to);
+                    self.dragging_tab = Some(to);
+                }
+            } else {
+                self.dragging_tab = None;
+            }
+        }
         match tab_menu {
             Some(TabMenu::Close(index)) => self.close_tab(index),
             Some(TabMenu::CloseOthers(id)) => self.close_other_tabs(id),
@@ -4693,6 +4742,7 @@ impl eframe::App for Shell {
                 );
             });
 
+        self.selection_toolbar(ctx, &tokens);
         self.editor_context_menu(ctx, &tokens);
         self.dialogs(ctx, &tokens);
         self.palette(ctx, &tokens);
@@ -5654,6 +5704,23 @@ mod tests {
         assert_eq!(active_outline_line(2, Some(&(10..30))), 10);
         assert_eq!(active_outline_line(40, Some(&(10..30))), 10);
         assert_eq!(active_outline_line(7, None), 7);
+    }
+
+    #[test]
+    fn move_tab_reorders_tabs_and_preserves_active_tab() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.tabs = vec![Tab::new(1), Tab::new(2), Tab::new(3)];
+        shell.active = Some(1);
+
+        shell.move_tab(0, 2);
+        let ids: Vec<u64> = shell.tabs.iter().map(|tab| tab.id).collect();
+        assert_eq!(ids, vec![2, 3, 1]);
+        assert_eq!(shell.active, Some(0), "active tab id 2 moved from 1 to 0");
+
+        shell.move_tab(0, 2);
+        let ids: Vec<u64> = shell.tabs.iter().map(|tab| tab.id).collect();
+        assert_eq!(ids, vec![3, 1, 2]);
+        assert_eq!(shell.active, Some(2), "active tab id 2 moved from 0 to 2");
     }
 
     #[test]
