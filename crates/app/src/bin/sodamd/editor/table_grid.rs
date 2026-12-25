@@ -545,6 +545,29 @@ fn show_cell(
             .layouter(&mut layouter)
             .show(ui);
         let changed = response.response.changed();
+        if let Some(pointer) = ui.ctx().pointer_hover_pos()
+            && response
+                .galley
+                .rect
+                .translate(response.galley_pos.to_vec2())
+                .contains(pointer)
+        {
+            let local = response
+                .galley
+                .cursor_from_pos(pointer - response.galley_pos)
+                .ccursor
+                .index;
+            if let Some(link) = cell_link(source, &map, base_char, local) {
+                super::view::show_link_tooltip(
+                    ui,
+                    response.response.id.with("link-url"),
+                    &link.target,
+                );
+                if ui.input(|input| input.modifiers.command) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+            }
+        }
         if response.response.clicked()
             && ui.input(|input| input.modifiers.command)
             && let Some(pointer) = ui.ctx().pointer_interact_pos()
