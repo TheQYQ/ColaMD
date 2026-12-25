@@ -292,6 +292,8 @@ fn shortcuts(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bo
                 ShortcutRow::Action(s.item_export_pdf, ""),
                 ShortcutRow::Action(s.item_print, "Ctrl+Shift+Alt+P"),
                 ShortcutRow::Action(s.item_close_tab, "Ctrl+W"),
+                ShortcutRow::Action(s.item_next_tab, "Ctrl+Tab"),
+                ShortcutRow::Action(s.item_prev_tab, "Ctrl+Shift+Tab"),
                 ShortcutRow::Action(s.settings, "Ctrl+,"),
                 ShortcutRow::Section(s.menu_edit),
                 ShortcutRow::Action(s.item_find, "Ctrl+F"),
@@ -740,7 +742,7 @@ fn switch_row(ui: &mut Ui, tokens: &Tokens, label: &str, on: &mut bool) {
                     .color(style::color(colors.text)),
             ));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if toggle_switch(ui, tokens, *on).clicked() {
+                if toggle_switch(ui, tokens, label, *on).clicked() {
                     *on = !*on;
                 }
             });
@@ -833,7 +835,7 @@ fn shortcut_grid(ui: &mut Ui, tokens: &Tokens, id: &str, rows: &[ShortcutRow<'_>
 }
 
 /// A compact on/off switch; the whole 40-point row is clickable.
-fn toggle_switch(ui: &mut Ui, tokens: &Tokens, on: bool) -> egui::Response {
+fn toggle_switch(ui: &mut Ui, tokens: &Tokens, label: &str, on: bool) -> egui::Response {
     let control = &tokens.control;
     let track = egui::vec2(
         control.hit_min + control.space_sm,
@@ -842,6 +844,11 @@ fn toggle_switch(ui: &mut Ui, tokens: &Tokens, on: bool) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(track.x, control.hit_min), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let enabled = ui.is_enabled();
+    let label_owned = label.to_owned();
+    response.widget_info(move || {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, &label_owned)
+    });
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -856,6 +863,13 @@ fn toggle_switch(ui: &mut Ui, tokens: &Tokens, on: bool) -> egui::Response {
         egui::Rounding::same(track.y / 2.0),
         style::color(color),
     );
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            track_rect.expand(1.5),
+            egui::Rounding::same(track.y / 2.0 + 1.5),
+            egui::Stroke::new(1.5_f32, style::color(tokens.colors.accent)),
+        );
+    }
     let radius = (track.y - control.space_xs) / 2.0;
     let travel = track.x / 2.0 - track.y / 2.0;
     let x = rect.center().x + if on { travel } else { -travel };

@@ -3,12 +3,18 @@
 > **日期**：2026-12-25
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.4.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（578 项测试）。
+> workspace 版本 0.4.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（581 项测试）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-25）
+
+- **2026-12-25：键盘导航与 AccessKit 无障碍补齐（F23 剩余项）。**
+  - **标签页切换**：新增 `Command::NextTab` / `Command::PrevTab` 与 `Ctrl+Tab` / `Ctrl+Shift+Tab` 循环切换（弹窗打开时屏蔽，命令面板扩至 75 条，快捷键表同步补齐）。
+  - **下拉菜单键盘导航**：`crates/app/src/bin/sodamd/menus.rs` 采用持久化 `MenuNav` + 零尺寸焦点持有者（锁定垂直方向键避免 egui 0.29 双跳），支持 ↑/↓ 循环跳过禁用项、悬停同步以及 Enter/Space 原生触发，禁用行改为 `Sense::hover()`。
+  - **AccessKit `widget_info` 与焦点描边**：补齐 `MenuRow`、`toggle_switch`、`choice_button`、`document_tab`（含关闭按钮 `"Close Tab: <name>"`）、`tree_row`、`outline_row`、`palette_row`。
+  - **验证与体积**：新增 3 项回归测试（`Ctrl+Tab` 循环与弹窗拦截、菜单方向键跳过禁用项/回绕/Enter 激活、自定义控件 AccessKit 标签）；workspace 测试 **581 passed / 0 failed / 6 ignored**；release 二进制 `17,524,224 B`（`16.71 MiB`，SHA-256 `0554048267CD8C08EC853A9C1B57B519FEC7D1C7B53853D1181D884390172FE9`）。
 
 - **2026-12-25：重操作移出 UI 线程（F16）与无头对话框回归验证。**
   - **异步后台线程**：跨文件搜索（`run_search`，带取消标志 `AtomicBool` 与代号 `generation` 丢弃过期结果）、未引用图片扫描（`request_asset_cleanup`，持有快照并按 `asset_scan_gen` 校验）、PDF 导出与打印渲染（`export_pdf` / `print_pdf`，`write_pdf` 移至后台，打印调用仍留在 UI 线程）、以及图片解码/缩放（`editor/images.rs` 新增单线程 `AsyncLoader` + `CachedEntry::Loading`，`Images::default()` 保持同步以便无头测试稳定，`Shell::set_repaint_wake` 启用异步）。
@@ -213,7 +219,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（578 个）
+**测试**：`cargo test --workspace` 全绿（581 个）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 76`）、security
@@ -292,7 +298,7 @@ SodaMD/
 - ✅ 菜单栏（文件/编辑/段落/格式/视图/主题/帮助下拉，快捷键标注）
 - ✅ 标签页（多文件 + 切换 + 关闭 + 脏标记；关到空显示空状态）
 - ✅ 侧栏文件树与大纲（整行可点；打开文件夹、点击打开文件、Open File 按钮）
-- ✅ 命令面板（Ctrl+Shift+P，73 条命令）、查找替换（Ctrl+F / Ctrl+H）、跨文件搜索（Ctrl+Shift+F）、快捷键速查表
+- ✅ 命令面板（Ctrl+Shift+P，75 条命令）、查找替换（Ctrl+F / Ctrl+H）、跨文件搜索（Ctrl+Shift+F）、快捷键速查表
 - ✅ 设置面板（Ctrl+,：语言/主题、字号、行高、页面宽度、侧边栏、自动保存；持久化到 `%APPDATA%\sodamd\preferences.json`）
 - ✅ 全局界面缩放（Ctrl+滚轮 / Ctrl+= / Ctrl+- / Ctrl+0，50%–200%，重启保持）
 - ✅ 主题系统（build.rs 解析 `assets/themes/**/*.theme.css` 生成 65 个预设，主题菜单可切换并记忆；手写 Light/Dark 兜底）

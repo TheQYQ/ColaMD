@@ -54,6 +54,8 @@ pub struct Strings {
     pub item_print: &'static str,
     pub print_failed: &'static str,
     pub item_close_tab: &'static str,
+    pub item_next_tab: &'static str,
+    pub item_prev_tab: &'static str,
 
     // ── Edit menu ─────────────────────────────────────────────────────
     pub item_undo: &'static str,
@@ -369,6 +371,8 @@ pub static EN: Strings = Strings {
     item_print: "Print...",
     print_failed: "The system could not send this PDF to a printer. Export the PDF and print it from a PDF reader.",
     item_close_tab: "Close Tab",
+    item_next_tab: "Next Tab",
+    item_prev_tab: "Previous Tab",
 
     item_undo: "Undo",
     item_redo: "Redo",
@@ -543,6 +547,8 @@ pub static ZH: Strings = Strings {
     item_print: "打印…",
     print_failed: "系统无法将 PDF 发送到打印机。请导出 PDF 后用 PDF 阅读器打印。",
     item_close_tab: "关闭标签页",
+    item_next_tab: "下一个标签页",
+    item_prev_tab: "上一个标签页",
 
     item_undo: "撤销",
     item_redo: "重做",
