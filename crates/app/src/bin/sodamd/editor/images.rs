@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 use eframe::egui;
 
@@ -31,9 +32,21 @@ struct Loaded {
     last_used: u64,
 }
 
+struct DecodedImage {
+    color: egui::ColorImage,
+    size: egui::Vec2,
+    bytes: usize,
+}
+
 enum CachedEntry {
     Ready(Loaded),
     Missing { last_used: u64 },
+    Loading,
+}
+
+struct AsyncLoader {
+    req_tx: mpsc::Sender<(PathBuf, egui::Context)>,
+    res_rx: mpsc::Receiver<(PathBuf, Option<DecodedImage>)>,
 }
 
 /// Decoded images, kept by path with bounded LRU eviction so long sessions
@@ -44,6 +57,9 @@ pub struct Images {
     /// `MAX_NEGATIVE_ENTRIES` so missing files are not retried every frame.
     loaded: HashMap<PathBuf, CachedEntry>,
     clock: u64,
+    /// Optional single background decoder thread enabled for live GUI runs.
+    /// Headless tests leave this `None` for deterministic synchronous decoding.
+    async_loader: Option<AsyncLoader>,
 }
 
 impl Images {
@@ -52,9 +68,63 @@ impl Images {
         self.clock
     }
 
+    /// Enables asynchronous background image decoding on a single worker thread.
+    ///
+    /// The worker exits cleanly when this [`Images`] instance is dropped.
+    pub fn enable_async(&mut self) {
+        if self.async_loader.is_some() {
+            return;
+        }
+        let (req_tx, req_rx) = mpsc::channel::<(PathBuf, egui::Context)>();
+        let (res_tx, res_rx) = mpsc::channel::<(PathBuf, Option<DecodedImage>)>();
+        let spawned = std::thread::Builder::new()
+            .name("sodamd-image-decode".into())
+            .spawn(move || {
+                while let Ok((path, ctx)) = req_rx.recv() {
+                    let decoded = decode_image(&path);
+                    let _ = res_tx.send((path, decoded));
+                    ctx.request_repaint();
+                }
+            });
+        if spawned.is_ok() {
+            self.async_loader = Some(AsyncLoader { req_tx, res_rx });
+        }
+    }
+
+    /// Drains finished background image decodes and uploads ready textures.
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        let completed: Vec<(PathBuf, Option<DecodedImage>)> = match &self.async_loader {
+            Some(loader) => {
+                let mut batch = Vec::new();
+                while let Ok(item) = loader.res_rx.try_recv() {
+                    batch.push(item);
+                }
+                batch
+            }
+            None => return,
+        };
+        for (path, decoded) in completed {
+            let now = self.tick();
+            match decoded {
+                Some(decoded) => {
+                    let loaded = upload(ctx, &path, decoded, now);
+                    self.loaded.insert(path.clone(), CachedEntry::Ready(loaded));
+                    self.evict_ready(Some(&path), MAX_CACHED_TEXTURES, MAX_CACHED_BYTES);
+                }
+                None => {
+                    self.loaded
+                        .insert(path.clone(), CachedEntry::Missing { last_used: now });
+                    self.evict_missing(Some(&path), MAX_NEGATIVE_ENTRIES);
+                }
+            }
+        }
+    }
+
     /// The size of the image at `path`, loading and uploading it on first
-    /// use. `None` when the file is missing or cannot be decoded.
+    /// use (or queuing a background decode when [`Self::enable_async`] is on).
+    /// `None` when still loading, missing, or undecodable.
     pub fn size(&mut self, ctx: &egui::Context, path: &Path) -> Option<egui::Vec2> {
+        self.poll(ctx);
         let now = self.tick();
         if let Some(entry) = self.loaded.get_mut(path) {
             return match entry {
@@ -66,11 +136,23 @@ impl Images {
                     *last_used = now;
                     None
                 }
+                CachedEntry::Loading => None,
             };
         }
         let key = path.to_path_buf();
-        match load(ctx, path, now) {
-            Some(loaded) => {
+        if let Some(loader) = &self.async_loader {
+            if loader.req_tx.send((key.clone(), ctx.clone())).is_ok() {
+                self.loaded.insert(key, CachedEntry::Loading);
+            } else {
+                self.loaded
+                    .insert(key.clone(), CachedEntry::Missing { last_used: now });
+                self.evict_missing(Some(&key), MAX_NEGATIVE_ENTRIES);
+            }
+            return None;
+        }
+        match decode_image(path) {
+            Some(decoded) => {
+                let loaded = upload(ctx, path, decoded, now);
                 let size = loaded.size;
                 self.loaded.insert(key.clone(), CachedEntry::Ready(loaded));
                 self.evict_ready(Some(&key), MAX_CACHED_TEXTURES, MAX_CACHED_BYTES);
@@ -89,7 +171,7 @@ impl Images {
     pub fn texture(&self, path: &Path) -> Option<&egui::TextureHandle> {
         match self.loaded.get(path)? {
             CachedEntry::Ready(loaded) => Some(&loaded.texture),
-            CachedEntry::Missing { .. } => None,
+            CachedEntry::Missing { .. } | CachedEntry::Loading => None,
         }
     }
 
@@ -152,8 +234,8 @@ const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_IMAGE_DIM: u32 = 16_384;
 const MAX_IMAGE_ALLOC: u64 = 128 * 1024 * 1024;
 
-/// Decodes `path`, downscales it and uploads it as a texture.
-fn load(ctx: &egui::Context, path: &Path, now: u64) -> Option<Loaded> {
+/// Reads, decodes, and downscales `path` on a CPU thread without touching egui.
+fn decode_image(path: &Path) -> Option<DecodedImage> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES {
         return None;
@@ -177,13 +259,26 @@ fn load(ctx: &egui::Context, path: &Path, now: u64) -> Option<Loaded> {
         .saturating_mul(4);
     let color =
         egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], image.as_raw());
-    let texture = ctx.load_texture(texture_name(path), color, egui::TextureOptions::LINEAR);
-    Some(Loaded {
-        texture,
+    Some(DecodedImage {
+        color,
         size: egui::vec2(width as f32, height as f32),
         bytes,
-        last_used: now,
     })
+}
+
+/// Uploads a pre-decoded image onto the UI thread's GPU texture cache.
+fn upload(ctx: &egui::Context, path: &Path, decoded: DecodedImage, now: u64) -> Loaded {
+    let texture = ctx.load_texture(
+        texture_name(path),
+        decoded.color,
+        egui::TextureOptions::LINEAR,
+    );
+    Loaded {
+        texture,
+        size: decoded.size,
+        bytes: decoded.bytes,
+        last_used: now,
+    }
 }
 
 /// Fits `image` inside `max_side` on its longest side, keeping the aspect
@@ -326,5 +421,56 @@ mod tests {
         assert!(!images.loaded.contains_key(&a));
         assert!(images.loaded.contains_key(&b));
         assert!(images.loaded.contains_key(&c));
+    }
+
+    #[test]
+    fn async_images_decodes_in_background_and_populates_on_poll() {
+        let path = png("async-ok", 6, 4);
+        let ctx = egui::Context::default();
+        let mut images = Images::default();
+        images.enable_async();
+        assert_eq!(images.size(&ctx, &path), None);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut resolved = None;
+        while std::time::Instant::now() < deadline {
+            images.poll(&ctx);
+            if let Some(size) = images.size(&ctx, &path) {
+                resolved = Some(size);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(resolved, Some(egui::vec2(6.0, 4.0)));
+        assert!(images.texture(&path).is_some());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn async_images_caches_missing_file_after_poll() {
+        let path = std::env::temp_dir().join(format!(
+            "sodamd-images-{}-async-missing.png",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let ctx = egui::Context::default();
+        let mut images = Images::default();
+        images.enable_async();
+        assert_eq!(images.size(&ctx, &path), None);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            images.poll(&ctx);
+            if matches!(
+                images.loaded.get(&path),
+                Some(super::CachedEntry::Missing { .. })
+            ) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(matches!(
+            images.loaded.get(&path),
+            Some(super::CachedEntry::Missing { .. })
+        ));
+        assert!(images.texture(&path).is_none());
     }
 }

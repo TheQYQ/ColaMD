@@ -76,6 +76,12 @@ pub struct Strings {
     pub folder_search_prompt: &'static str,
     /// Shown in the search window when nothing matched.
     pub no_results: &'static str,
+    /// Shown in the search window while a background search is running.
+    pub searching: &'static str,
+    /// Status-bar text while a PDF is being rendered on a background thread.
+    pub exporting_pdf: &'static str,
+    /// Status-bar text while unused image attachments are being scanned.
+    pub scanning_assets: &'static str,
 
     // ── Paragraph and Format menus ────────────────────────────────────
     pub menu_paragraph: &'static str,
@@ -379,6 +385,9 @@ pub static EN: Strings = Strings {
     item_search_folder: "Search in Folder",
     folder_search_prompt: "Search every text file in this folder.",
     no_results: "No results",
+    searching: "Searching...",
+    exporting_pdf: "Exporting PDF...",
+    scanning_assets: "Scanning unused images...",
 
     menu_paragraph: "Paragraph",
     menu_format: "Format",
@@ -550,6 +559,9 @@ pub static ZH: Strings = Strings {
     item_search_folder: "在文件夹中搜索",
     folder_search_prompt: "搜索此文件夹中的全部文本文件。",
     no_results: "没有匹配项",
+    searching: "正在搜索…",
+    exporting_pdf: "正在导出 PDF…",
+    scanning_assets: "正在扫描未引用图片…",
 
     menu_paragraph: "段落",
     menu_format: "格式",
@@ -775,5 +787,11 @@ mod tests {
         assert!(zh.assets_quarantined(2).contains("2 张"));
         assert_ne!(en.item_cleanup_assets, zh.item_cleanup_assets);
         assert_ne!(en.asset_cleanup_hint, zh.asset_cleanup_hint);
+        assert_ne!(en.searching, zh.searching);
+        assert_ne!(en.exporting_pdf, zh.exporting_pdf);
+        assert_ne!(en.scanning_assets, zh.scanning_assets);
+        assert!(!en.searching.is_empty() && !zh.searching.is_empty());
+        assert!(!en.exporting_pdf.is_empty() && !zh.exporting_pdf.is_empty());
+        assert!(!en.scanning_assets.is_empty() && !zh.scanning_assets.is_empty());
     }
 }

@@ -17,14 +17,19 @@ and this project adheres to
 - Bounded LRU eviction for the editor image texture cache (64 textures,
   128 MiB budget, 512 negative entries).
 - `style::danger_button` styling for destructive delete confirmation actions.
+- Background worker threads (F16) keeping the UI thread responsive during
+  folder-wide search (with cancellation and stale-generation dropping),
+  unused-image asset scanning, PDF export/print rendering, and editor image
+  decoding/downscaling, with paired EN/ZH status strings (`searching`,
+  `exporting_pdf`, `scanning_assets`).
 
 ### Changed
 
 - Disabled unused default features of `pulldown-cmark` and `syntect`, dropping
   7 unused crates from `Cargo.lock` and removing `RUSTSEC-2024-0320`.
 - Bumped `softprops/action-gh-release` from v2 to v3 in `release.yml`.
-- Updated `docs/HANDOFF.md` to match the 572-test baseline, release binary
-  size/checksum (`17,291,776 B`), and current `v0.4.0` tag status.
+- Updated `docs/HANDOFF.md` to match the 578-test baseline, release binary
+  size/checksum (`17,414,144 B`), and current `v0.4.0` tag status.
 
 ### Fixed
 

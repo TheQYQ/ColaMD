@@ -3,12 +3,17 @@
 > **日期**：2026-12-25
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.4.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（572 项测试）。
+> workspace 版本 0.4.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（578 项测试）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-25）
+
+- **2026-12-25：重操作移出 UI 线程（F16）与无头对话框回归验证。**
+  - **异步后台线程**：跨文件搜索（`run_search`，带取消标志 `AtomicBool` 与代号 `generation` 丢弃过期结果）、未引用图片扫描（`request_asset_cleanup`，持有快照并按 `asset_scan_gen` 校验）、PDF 导出与打印渲染（`export_pdf` / `print_pdf`，`write_pdf` 移至后台，打印调用仍留在 UI 线程）、以及图片解码/缩放（`editor/images.rs` 新增单线程 `AsyncLoader` + `CachedEntry::Loading`，`Images::default()` 保持同步以便无头测试稳定，`Shell::set_repaint_wake` 启用异步）。
+  - **状态反馈与双语词条**：`i18n.rs` 新增 `searching` / `exporting_pdf` / `scanning_assets`；`dialogs.rs::folder_search` 在搜索中显示“正在搜索…”。
+  - **验证与体积**：新增 6 项测试（2 项异步图片解码 + 3 项后台任务/过期代号/PDF 状态测试 + 1 项无头 egui F23 对话框测试，验证 200% 缩放设置页滚动、快捷键表“导出 PDF”行与文件夹搜索状态切换）；workspace 测试 **578 passed / 0 failed / 6 ignored**；release 二进制 `17,414,144 B`（`16.61 MiB`，SHA-256 `4C680851063CCA2C56E81DFD706C7F0438028B8E30558C249798287BE5AAA4E0`）。
 
 - **2026-12-25：三波代码审计修复（安全 / 性能 / 内存 / UI）与发布流程收口。**
   - **数据安全与稳定性**：修复 UTF-16LE/BE 保存损坏（F01）；`Pending::Delete` 改为先确认未保存改动再弹删除确认（F02）；`Pending::Close`/`Reload` 改按 `tab.id` 索引并在弹窗打开时屏蔽快捷键（F03）；多窗口崩溃恢复快照按进程隔离（F05）；Win32 `GetWindowLongW` 返回类型修正与 `atomic_write` 加固（F17）；修复 `JumpTop`/`JumpBottom` 反转、`move_lines` 换行丢失、`cells()` 空单元格、`apply_tree_edit` 路径穿越校验、文件夹重命名/删除前 `Tab::disarm()` 释放 Windows 目录监听句柄、多外部修改冲突队列与偏好值边界钳制（F20a/F20b）；`VirtualScroll` 修正帧数上限 12、CommonMark `closing_fence` 严格匹配与有序列表 `saturating_add`（F26）。
@@ -208,7 +213,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（572 个）
+**测试**：`cargo test --workspace` 全绿（578 个）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 76`）、security
