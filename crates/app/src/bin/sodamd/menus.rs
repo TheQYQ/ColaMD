@@ -879,11 +879,10 @@ impl Shell {
         let readonly = self.readonly;
         let (has_selection, in_table) = self.active_tab().map_or((false, false), |tab| {
             let sel = editor::selection(ctx, editor::edit_id(tab.id));
-            let byte = byte_range(&tab.text, sel.start..sel.start).start;
-            let in_table = commands::table_model::tables(&tab.text)
-                .iter()
-                .any(|table| table.range.start <= byte && byte <= table.range.end);
-            (!sel.is_empty(), in_table)
+            (
+                !sel.is_empty(),
+                commands::in_table(&tab.text, sel.start..sel.start),
+            )
         });
         let mut open = ctx
             .data(|data| data.get_temp::<ContextSubmenuState>(submenu_state_id))

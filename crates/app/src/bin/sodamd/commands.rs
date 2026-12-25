@@ -2520,6 +2520,14 @@ mod tests {
     }
 
     #[test]
+    fn in_table_stops_at_the_line_after_the_last_row() {
+        let text = "| a | b |\n| --- | --- |\n| c | d |\nafter\n";
+        let last_row_end = text.rfind("\nafter").expect("line after the table");
+        assert!(in_table(text, last_row_end..last_row_end));
+        assert!(!in_table(text, last_row_end + 1..last_row_end + 1));
+    }
+
+    #[test]
     fn tab_selects_whole_characters() {
         let text = "| 一 | 二 |\n|---|---|\n";
         let out = table_next_cell(text, 2..2, false).unwrap();
