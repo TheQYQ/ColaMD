@@ -52,16 +52,21 @@ pub fn bands(
 ) -> Vec<Band> {
     let mut bands = code_bands(galley, spans, width, tokens);
     bands.extend(quote_bands(galley, spans, width, tokens));
+    let mut cursor = ByteCursor::new(galley.text());
     for span in spans {
-        let Some(rect) = span_rect(galley, span.range.clone(), width) else {
+        if !(span.style.thematic_break || span.style.list_marker || span.style.task.is_some()) {
+            continue;
+        }
+        let Some((rect, start)) = span_rect_and_start(galley, &mut cursor, span.range.clone(), width)
+        else {
             continue;
         };
         for kind in kinds(span.style).into_iter().flatten() {
             match kind {
                 Kind::CodeBlock | Kind::BlockQuote => {}
-                Kind::ListBullet => bands.extend(bullet(galley, &span.range, rect)),
+                Kind::ListBullet => bands.extend(bullet(galley, &span.range, start, rect)),
                 Kind::TaskBox { checked } => {
-                    bands.extend(task_box(galley, &span.range, rect, checked));
+                    bands.extend(task_box(start, galley, rect, checked));
                 }
                 _ => bands.push(Band { kind, rect }),
             }
@@ -75,10 +80,11 @@ pub fn bands(
 
 /// Subtle bottom divider bands for H1 headings, one per heading block.
 fn heading_rule_bands(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> {
+    let mut cursor = ByteCursor::new(galley.text());
     let mut rects: Vec<Rect> = spans
         .iter()
         .filter(|span| span.style.heading == Some(1) && !span.style.marker)
-        .filter_map(|span| span_rect(galley, span.range.clone(), width))
+        .filter_map(|span| span_rect_with(galley, &mut cursor, span.range.clone(), width))
         .collect();
     rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
     let mut bands: Vec<Band> = Vec::new();
@@ -100,33 +106,49 @@ fn heading_rule_bands(galley: &Galley, spans: &[Span], width: f32) -> Vec<Band> 
 
 /// Rounded pill bands for inline code spans outside code blocks and tables.
 fn inline_code_bands(galley: &Galley, spans: &[Span]) -> Vec<Band> {
-    let text = galley.text();
+    let mut cursor = ByteCursor::new(galley.text());
     let mut bands = Vec::new();
+    let mut row_idx = 0usize;
+    let mut row_start = 0usize;
     for span in spans.iter().filter(|span| {
         span.style.inline_code
             && !span.style.marker
             && !span.style.table_cell
             && !span.style.code_block
     }) {
-        let Some(prefix) = text.get(..span.range.start) else {
+        let Some(start) = cursor.char_at(span.range.start) else {
             continue;
         };
-        let Some(end_prefix) = text.get(..span.range.end) else {
+        let Some(end) = cursor.char_at(span.range.end) else {
             continue;
         };
-        let start = prefix.chars().count();
-        let end = end_prefix.chars().count();
         if end <= start {
             continue;
         }
-        let mut row_start = 0usize;
-        for row in &galley.rows {
-            let row_glyph_end = row_start + row.glyphs.len();
-            let ov_start = start.max(row_start);
+        if start < row_start {
+            row_idx = 0;
+            row_start = 0;
+        }
+        while row_idx < galley.rows.len() {
+            let row = &galley.rows[row_idx];
+            let next_start = row_start + row.glyphs.len() + usize::from(row.ends_with_newline);
+            if next_start <= start {
+                row_start = next_start;
+                row_idx += 1;
+            } else {
+                break;
+            }
+        }
+        let mut idx = row_idx;
+        let mut cur_start = row_start;
+        while idx < galley.rows.len() {
+            let row = &galley.rows[idx];
+            let row_glyph_end = cur_start + row.glyphs.len();
+            let ov_start = start.max(cur_start);
             let ov_end = end.min(row_glyph_end);
             if ov_start < ov_end {
-                let first = &row.glyphs[ov_start - row_start];
-                let last = &row.glyphs[ov_end - row_start - 1];
+                let first = &row.glyphs[ov_start - cur_start];
+                let last = &row.glyphs[ov_end - cur_start - 1];
                 let x_min = first.pos.x;
                 let x_max = last.pos.x + last.advance_width;
                 if x_max > x_min {
@@ -139,10 +161,11 @@ fn inline_code_bands(galley: &Galley, spans: &[Span]) -> Vec<Band> {
                     });
                 }
             }
-            row_start = row_glyph_end + usize::from(row.ends_with_newline);
-            if row_start >= end {
+            cur_start = row_glyph_end + usize::from(row.ends_with_newline);
+            if cur_start >= end {
                 break;
             }
+            idx += 1;
         }
     }
     bands
@@ -160,10 +183,11 @@ fn band_padding(tokens: &Tokens) -> f32 {
 /// band per block instead of letting every row round and scallop its edges.
 fn code_bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> Vec<Band> {
     let pad = band_padding(tokens);
+    let mut cursor = ByteCursor::new(galley.text());
     let mut rects: Vec<Rect> = spans
         .iter()
         .filter(|span| span.style.code_block)
-        .filter_map(|span| span_rect(galley, span.range.clone(), width))
+        .filter_map(|span| span_rect_with(galley, &mut cursor, span.range.clone(), width))
         .collect();
     rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
     let mut bands: Vec<Band> = Vec::new();
@@ -194,15 +218,20 @@ fn quote_bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> 
         return Vec::new();
     }
     let mut quoted = vec![false; galley.rows.len()];
+    let mut cursor = ByteCursor::new(galley.text());
     for span in spans.iter().filter(|span| span.style.block_quote) {
-        let Some(rect) = span_rect(galley, span.range.clone(), width) else {
+        let Some(rect) = span_rect_with(galley, &mut cursor, span.range.clone(), width) else {
             continue;
         };
-        for (index, row) in galley.rows.iter().enumerate() {
+        let first = galley
+            .rows
+            .partition_point(|row| row.rect.center().y < rect.top());
+        for (index, row) in galley.rows.iter().enumerate().skip(first) {
             let center = row.rect.center().y;
-            if rect.top() <= center && center <= rect.bottom() {
-                quoted[index] = true;
+            if center > rect.bottom() {
+                break;
             }
+            quoted[index] = true;
         }
     }
     // The visual rows and the source lines behind them: a wrapped row keeps
@@ -307,15 +336,25 @@ struct TableRow {
 /// A table's chrome: the background of its header, the lines between its
 /// columns, and the inline code inside its cells.
 fn table(galley: &Galley, spans: &[Span], width: f32, tables: &[TableColumns]) -> Vec<Band> {
+    let text = galley.text();
+    let mut cursor = ByteCursor::new(text);
+    let mut line_byte = 0usize;
+    let mut line_count = 0usize;
     let mut rows: Vec<TableRow> = Vec::new();
     for span in spans {
         if !(span.style.table_header || span.style.table_cell) {
             continue;
         }
-        let Some(rect) = span_rect(galley, span.range.clone(), width) else {
+        let Some(rect) = span_rect_with(galley, &mut cursor, span.range.clone(), width) else {
             continue;
         };
-        let line = galley.text()[..span.range.start].matches('\n').count();
+        if span.range.start >= line_byte {
+            line_count += text[line_byte..span.range.start].matches('\n').count();
+        } else {
+            line_count = text[..span.range.start].matches('\n').count();
+        }
+        line_byte = span.range.start;
+        let line = line_count;
         let row = match rows.last_mut() {
             Some(row) if (row.rect.top() - rect.top()).abs() < 0.5 => row,
             _ => {
@@ -431,12 +470,10 @@ fn table_chrome(rows: &[&TableRow], columns: Option<&TableColumns>) -> Vec<Band>
 
 /// The dot of a bullet list marker, at the start of its text. Ordered list
 /// numbers stay as text, so they get no band.
-fn bullet(galley: &Galley, range: &Range<usize>, row: Rect) -> Option<Band> {
-    let text = galley.text();
-    if !text.get(range.clone())?.starts_with(['-', '*', '+']) {
+fn bullet(galley: &Galley, range: &Range<usize>, start: usize, row: Rect) -> Option<Band> {
+    if !galley.text().get(range.clone())?.starts_with(['-', '*', '+']) {
         return None;
     }
-    let start = text.get(..range.start)?.chars().count();
     let x = galley.pos_from_ccursor(CCursor::new(start)).left();
     Some(Band {
         kind: Kind::ListBullet,
@@ -445,8 +482,7 @@ fn bullet(galley: &Galley, range: &Range<usize>, row: Rect) -> Option<Band> {
 }
 
 /// The checkbox of a task item, at the start of its hidden marker.
-fn task_box(galley: &Galley, range: &Range<usize>, row: Rect, checked: bool) -> Option<Band> {
-    let start = galley.text().get(..range.start)?.chars().count();
+fn task_box(start: usize, galley: &Galley, row: Rect, checked: bool) -> Option<Band> {
     let x = galley.pos_from_ccursor(CCursor::new(start)).left();
     Some(Band {
         kind: Kind::TaskBox { checked },
@@ -626,6 +662,7 @@ pub fn language_labels(
     tokens: &Tokens,
 ) {
     let text = galley.text();
+    let mut cursor = ByteCursor::new(text);
     let painter = ui.painter();
     let font = FontId::monospace(tokens.typography.caption);
     let color = style::color(tokens.colors.text_muted);
@@ -633,10 +670,10 @@ pub fn language_labels(
         if !span.style.code_block {
             continue;
         }
-        let Some(row) = span_rect(galley, span.range.clone(), width) else {
+        let Some(language) = text.get(span.range.clone()).and_then(fence_language) else {
             continue;
         };
-        let Some(language) = text.get(span.range.clone()).and_then(fence_language) else {
+        let Some(row) = span_rect_with(galley, &mut cursor, span.range.clone(), width) else {
             continue;
         };
         let size = ui.fonts(|fonts| {
@@ -686,12 +723,56 @@ fn fence_language(line: &str) -> Option<&str> {
     rest.split_whitespace().next()
 }
 
+/// Incremental byte-offset-to-char-index cursor so ordered spans avoid
+/// rescanning from byte 0 on every call.
+struct ByteCursor<'a> {
+    text: &'a str,
+    byte: usize,
+    ch: usize,
+}
+
+impl<'a> ByteCursor<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            byte: 0,
+            ch: 0,
+        }
+    }
+
+    fn char_at(&mut self, byte: usize) -> Option<usize> {
+        if byte > self.text.len() || !self.text.is_char_boundary(byte) {
+            return None;
+        }
+        if byte >= self.byte {
+            self.ch += self.text[self.byte..byte].chars().count();
+        } else {
+            self.ch = self.text[..byte].chars().count();
+        }
+        self.byte = byte;
+        Some(self.ch)
+    }
+}
+
 /// The full-width rectangle covering the rows of a byte range, or `None` when
 /// the range is empty or off the text.
-fn span_rect(galley: &Galley, range: Range<usize>, width: f32) -> Option<Rect> {
-    let text = galley.text();
-    let start = text.get(..range.start)?.chars().count();
-    let end = text.get(..range.end)?.chars().count();
+fn span_rect_with(
+    galley: &Galley,
+    cursor: &mut ByteCursor<'_>,
+    range: Range<usize>,
+    width: f32,
+) -> Option<Rect> {
+    span_rect_and_start(galley, cursor, range, width).map(|(rect, _)| rect)
+}
+
+fn span_rect_and_start(
+    galley: &Galley,
+    cursor: &mut ByteCursor<'_>,
+    range: Range<usize>,
+    width: f32,
+) -> Option<(Rect, usize)> {
+    let start = cursor.char_at(range.start)?;
+    let end = cursor.char_at(range.end)?;
     if end <= start {
         return None;
     }
@@ -699,9 +780,9 @@ fn span_rect(galley: &Galley, range: Range<usize>, width: f32) -> Option<Rect> {
     // A cursor at the span's end sits on the next row when the span ends on a
     // line break, so measure the last covered character instead.
     let bottom = galley.pos_from_ccursor(CCursor::new(end - 1)).bottom();
-    Some(Rect::from_min_max(
-        Pos2::new(0.0, top),
-        Pos2::new(width, bottom),
+    Some((
+        Rect::from_min_max(Pos2::new(0.0, top), Pos2::new(width, bottom)),
+        start,
     ))
 }
 
@@ -1171,5 +1252,38 @@ mod tests {
             .collect();
         assert_eq!(rules.len(), 1, "only H1 receives a subtle divider band");
         assert!(rules[0].rect.top() <= galley.rows[0].rect.bottom());
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn bench_decorations_code_heavy_doc() {
+        let mut text = String::new();
+        for i in 0..150 {
+            text.push_str(&format!(
+                "## Section {i}\n\n> Quote line with `inline_{i}` and **bold** text.\n\n\
+                 ```rust\nfn item_{i}(value: usize) -> usize {{\n    let msg = \"hello world\";\n    if value > 0 {{ value + msg.len() }} else {{ 0 }}\n}}\n```\n\n"
+            ));
+        }
+        let spans = super::super::syntax::highlight(&text, super::super::markdown::spans(&text));
+        let galley = galley(&text);
+        let tokens = tokens();
+        // Warm up
+        let _ = std::hint::black_box(bands(&galley, &spans, WIDTH, &tokens, &[]));
+        let _ = std::hint::black_box(bands(&galley, &spans, WIDTH, &tokens, &[]));
+        let mut samples_us = Vec::with_capacity(7);
+        for _ in 0..7 {
+            let start = std::time::Instant::now();
+            let _ = std::hint::black_box(bands(&galley, &spans, WIDTH, &tokens, &[]));
+            samples_us.push(start.elapsed().as_micros());
+        }
+        samples_us.sort_unstable();
+        println!(
+            "decorations_code_heavy (bytes={}, spans={}): median={} us [min={}, max={}]",
+            text.len(),
+            spans.len(),
+            samples_us[3],
+            samples_us[0],
+            samples_us[6]
+        );
     }
 }
