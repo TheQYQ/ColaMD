@@ -694,9 +694,16 @@ pub fn links(text: &str) -> Vec<Link> {
 /// The link whose clickable label covers `byte`, a byte offset into `text`.
 /// The syntax around the label (brackets, destination) is not part of a link.
 pub fn link_at(text: &str, byte: usize) -> Option<Link> {
-    links(text)
-        .into_iter()
-        .find(|link| link.text.start <= byte && byte < link.text.end)
+    link_at_in(&links(text), byte)
+}
+
+/// The link in a pre-parsed sorted slice whose clickable label covers `byte`.
+pub fn link_at_in(links: &[Link], byte: usize) -> Option<Link> {
+    let idx = links.partition_point(|link| link.text.end <= byte);
+    links
+        .get(idx)
+        .filter(|link| link.text.start <= byte && byte < link.text.end)
+        .cloned()
 }
 
 /// [`link_at`] for egui's cursor indices: `char_index` counts `char`s from the

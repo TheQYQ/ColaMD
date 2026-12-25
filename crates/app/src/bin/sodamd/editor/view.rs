@@ -140,6 +140,7 @@ struct CachedSpans {
     source_mode: bool,
     text: Arc<str>,
     spans: Arc<Vec<markdown::Span>>,
+    links: Arc<Vec<markdown::Link>>,
 }
 
 /// Parsing depends only on the buffer, not on caret, width or theme. Keeping
@@ -163,8 +164,29 @@ fn document_spans(
         source_mode,
         text: Arc::from(tab.text.as_str()),
         spans: Arc::new(parse_spans(&tab.text, source_mode)),
+        links: Arc::new(markdown::links(&tab.text)),
     });
     ctx.data_mut(|data| data.insert_temp(cache_id, parsed.clone()));
+    parsed
+}
+
+/// Stores already-parsed spans produced by `TextEdit`'s layouter during a
+/// keystroke frame so `parse_spans` and `syntax::highlight` do not run twice.
+fn store_reparsed_spans(
+    ctx: &egui::Context,
+    id: egui::Id,
+    tab: &Tab,
+    source_mode: bool,
+    spans: Vec<markdown::Span>,
+) -> Arc<CachedSpans> {
+    let parsed = Arc::new(CachedSpans {
+        revision: tab.revision,
+        source_mode,
+        text: Arc::from(tab.text.as_str()),
+        spans: Arc::new(spans),
+        links: Arc::new(markdown::links(&tab.text)),
+    });
+    ctx.data_mut(|data| data.insert_temp(id.with("markdown-spans"), parsed.clone()));
     parsed
 }
 
@@ -186,6 +208,7 @@ fn link_to_open(
 
 /// The link under `pointer`, if it lands on the drawn text of a `TextEdit`
 /// and inside an openable link label.
+#[cfg(test)]
 fn link_under_pointer(
     pointer: Pos2,
     galley: &Galley,
@@ -203,6 +226,29 @@ fn link_under_pointer(
     link_to_open(index, at)
 }
 
+/// Resolves the openable link under `char_index_pos` along with its local
+/// character range inside the displayed buffer (`global` narrows to a segment).
+fn hovered_link_span(
+    text: &str,
+    links: &[markdown::Link],
+    global: Option<&Range<usize>>,
+    char_index_pos: usize,
+) -> Option<(markdown::Link, Range<usize>)> {
+    let (slice, offset) = match global {
+        Some(range) => (text.get(range.clone())?, range.start),
+        None => (text, 0),
+    };
+    let slice_end = offset + slice.len();
+    let link = link_to_open(char_index_pos, |index| {
+        markdown::link_at_in(links, offset + byte_at(slice, index))
+    })?;
+    let local_start_byte = link.text.start.max(offset) - offset;
+    let local_end_byte = link.text.end.min(slice_end) - offset;
+    let start = char_index(slice, local_start_byte);
+    let end = start + slice.get(local_start_byte..local_end_byte)?.chars().count();
+    Some((link, start..end))
+}
+
 /// Opens the link under a Ctrl/Cmd+click on a `TextEdit` output, on read-only
 /// pages too. Plain clicks are left to the widget's caret and selection.
 /// Hovering a link draws a subtle underline beneath its rendered characters.
@@ -211,29 +257,21 @@ fn open_clicked_link(
     response: &egui::Response,
     galley: &Galley,
     galley_pos: Pos2,
-    at: impl Fn(usize) -> Option<markdown::Link>,
+    resolve: impl Fn(usize) -> Option<(markdown::Link, Range<usize>)>,
 ) {
     if let Some(pointer) = ui.ctx().pointer_hover_pos()
-        && let Some(link) = link_under_pointer(pointer, galley, galley_pos, &at)
+        && galley
+            .rect
+            .translate(galley_pos.to_vec2())
+            .contains(pointer)
+        && let Some((_link, range)) =
+            resolve(galley.cursor_from_pos(pointer - galley_pos).ccursor.index)
     {
         let color = ui.visuals().hyperlink_color;
         let stroke = Stroke::new(1.0_f32, color);
         let total = galley.text().chars().count();
-        let hit = galley.cursor_from_pos(pointer - galley_pos).ccursor.index;
-        let matches = |index: usize| at(index).is_some_and(|item| item.source == link.source);
-        let seed = if matches(hit) {
-            hit
-        } else {
-            hit.saturating_sub(1)
-        };
-        let mut start = seed;
-        while start > 0 && matches(start - 1) {
-            start -= 1;
-        }
-        let mut end = (seed + 1).min(total);
-        while end < total && matches(end) {
-            end += 1;
-        }
+        let start = range.start.min(total);
+        let end = range.end.min(total);
         let painter = ui.painter();
         let mut row_start = 0usize;
         for row in &galley.rows {
@@ -260,7 +298,11 @@ fn open_clicked_link(
     if response.clicked()
         && ui.input(|input| input.modifiers.command)
         && let Some(pointer) = ui.ctx().pointer_interact_pos()
-        && let Some(link) = link_under_pointer(pointer, galley, galley_pos, at)
+        && galley
+            .rect
+            .translate(galley_pos.to_vec2())
+            .contains(pointer)
+        && let Some((link, _)) = resolve(galley.cursor_from_pos(pointer - galley_pos).ccursor.index)
     {
         ui.ctx().open_url(egui::OpenUrl::same_tab(link.target));
     }
@@ -271,6 +313,7 @@ fn open_clicked_link(
 /// `global` is the segment's byte range in the whole `text`. Its widget uses
 /// character indices, so the boundary is converted to a byte offset within
 /// the segment and then shifted into the document.
+#[cfg(test)]
 fn segment_link(text: &str, global: &Range<usize>, char_index: usize) -> Option<markdown::Link> {
     let segment = text.get(global.clone())?;
     markdown::link_at(text, global.start + byte_at(segment, char_index))
@@ -410,14 +453,17 @@ fn text_view(
 
     let rows = reserved;
     let layouter_spans = spans.clone();
-    let mut layouter = move |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
-        let fallback;
+    let mut reparsed: Option<(String, Vec<markdown::Span>)> = None;
+    let mut layouter = |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
         let edited = text != &*layouter_spans.text;
         let spans = if edited {
-            // TextEdit applies input before reporting `changed`; only that
-            // one input frame needs parsing against the new buffer.
-            fallback = parse_spans(text, source);
-            fallback.as_slice()
+            // TextEdit applies input before reporting `changed`; save the
+            // reparsed spans so the caller reuses them after `show`.
+            let parsed = parse_spans(text, source);
+            reparsed = Some((text.to_owned(), parsed));
+            reparsed
+                .as_ref()
+                .map_or(&[][..], |(_, spans)| spans.as_slice())
         } else {
             layouter_spans.spans.as_slice()
         };
@@ -457,10 +503,22 @@ fn text_view(
         .lock_focus(true)
         .layouter(&mut layouter)
         .show(ui);
+    drop(layouter);
+    let mut spans = spans;
+    if !page.readonly && view.response.changed() {
+        tab.edited();
+        // Reuse the spans the layouter already computed on this keystroke frame.
+        spans = match reparsed {
+            Some((text, parsed)) if text == tab.text => {
+                store_reparsed_spans(ui.ctx(), id, tab, source, parsed)
+            }
+            _ => document_spans(ui.ctx(), id, tab, source),
+        };
+    }
     // Ctrl/Cmd+click opens the link under the pointer, including on read-only
     // pages. Clicks without the command modifier keep placing the caret.
     open_clicked_link(ui, &view.response, &view.galley, view.galley_pos, |index| {
-        markdown::link_at_char(&tab.text, index)
+        hovered_link_span(&tab.text, &spans.links, None, index)
     });
     // Typewriter mode: the caret's line stays in the middle of the view. Only
     // when the caret moved, so the view can still be scrolled by hand.
@@ -537,11 +595,6 @@ fn text_view(
             .pos_from_ccursor(CCursor::new(start))
             .translate(view.galley_pos.to_vec2());
         ui.scroll_to_rect(rect, Some(Align::Center));
-    }
-    if !page.readonly && view.response.changed() {
-        tab.edited();
-        // Publish the new revision for the task-box click later in this frame.
-        document_spans(ui.ctx(), id, tab, source);
     }
 }
 
@@ -1030,6 +1083,7 @@ fn segmented_view(
                     &item.range,
                     segment_index,
                     &document_spans.spans,
+                    &document_spans.links,
                     images,
                     tokens,
                     font_size,
@@ -1121,6 +1175,7 @@ fn segment_editor(
     global: &Range<usize>,
     index: usize,
     all_spans: &[markdown::Span],
+    all_links: &[markdown::Link],
     images: &mut Images,
     tokens: &Tokens,
     font_size: f32,
@@ -1281,7 +1336,7 @@ fn segment_editor(
         &output.response,
         &output.galley,
         output.galley_pos,
-        |index| segment_link(&tab.text, global, index),
+        |index| hovered_link_span(&tab.text, all_links, Some(global), index),
     );
 
     draw_pictures(
@@ -3857,5 +3912,97 @@ mod tests {
             clip,
             margin
         ));
+    }
+
+    #[test]
+    fn link_at_in_matches_link_at_on_cjk_and_front_matter() {
+        let text = "---\ntitle: [ignored](https://front.example)\n---\n\n\
+                    中文 [链接](https://a.example) 与 [two](https://b.example) end\n";
+        let cached = super::markdown::links(text);
+        for (byte, _) in text.char_indices() {
+            assert_eq!(
+                super::markdown::link_at_in(&cached, byte),
+                super::markdown::link_at(text, byte),
+                "mismatch at byte {byte}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_view_keystroke_publishes_updated_cached_spans_revision() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(42);
+        tab.text = "hello [site](https://example.com)".to_owned();
+        let page = Page::default();
+        let raw = egui::RawInput {
+            events: vec![egui::Event::Text("!".to_owned())],
+            ..Default::default()
+        };
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                super::show(ui, &mut tab, &tokens, tokens.typography.body, &page, &mut images);
+            });
+            super::focus(ctx, edit_id(tab.id));
+        });
+        let before_rev = tab.revision;
+        let _ = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                super::show(ui, &mut tab, &tokens, tokens.typography.body, &page, &mut images);
+            });
+        });
+        assert!(tab.revision > before_rev);
+        let cached = ctx
+            .data(|data| {
+                data.get_temp::<std::sync::Arc<super::CachedSpans>>(
+                    edit_id(tab.id).with("markdown-spans"),
+                )
+            })
+            .expect("cached spans published");
+        assert_eq!(cached.revision, tab.revision);
+        assert_eq!(&*cached.text, tab.text.as_str());
+        assert_eq!(cached.links.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn bench_link_hover_lookup() {
+        let block = "Paragraph with ordinary words and **emphasis** across the document.\n\n";
+        let label = "a_forty_character_example_link_label_123";
+        let target = "https://example.com/some/path";
+        let mut text = String::new();
+        for _ in 0..2000 {
+            text.push_str(block);
+        }
+        let link_byte = text.len() + 1;
+        text.push_str(&format!("[{label}]({target})\n\n"));
+        for _ in 0..2000 {
+            text.push_str(block);
+        }
+        let hit = char_index(&text, link_byte + 10);
+        let cached_links = super::markdown::links(&text);
+        let simulate = || {
+            let (link, range) =
+                super::hovered_link_span(&text, &cached_links, None, hit).expect("link under hit");
+            (range.start, range.end, link.target)
+        };
+        let _ = std::hint::black_box(simulate());
+        let mut samples_us = Vec::with_capacity(7);
+        for _ in 0..7 {
+            let start = std::time::Instant::now();
+            let _ = std::hint::black_box(simulate());
+            samples_us.push(start.elapsed().as_micros());
+        }
+        samples_us.sort_unstable();
+        println!(
+            "link_hover_lookup (bytes={}, label_chars={}): median={} us [min={}, max={}]",
+            text.len(),
+            label.len(),
+            samples_us[3],
+            samples_us[0],
+            samples_us[6]
+        );
     }
 }
