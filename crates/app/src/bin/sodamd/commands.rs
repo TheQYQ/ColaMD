@@ -188,6 +188,46 @@ pub fn insert_block(text: &str, selection: Range<usize>, block: &str, caret: usi
     }
 }
 
+/// Inserts `block` isolated by blank lines from neighbouring blocks, keeping
+/// empty documents free of stray padding newlines.
+pub fn insert_isolated_block(
+    text: &str,
+    selection: Range<usize>,
+    block: &str,
+    caret: usize,
+) -> Outcome {
+    let selection = clamped(text, selection);
+    let (start, end) = (byte_of(text, selection.start), byte_of(text, selection.end));
+    let mut out = String::with_capacity(text.len() + block.len() + 4);
+    out.push_str(&text[..start]);
+    if start > 0 {
+        if text[..start].ends_with("\n\n") {
+            // Already separated from the block above.
+        } else if text[..start].ends_with('\n') {
+            out.push('\n');
+        } else {
+            out.push_str("\n\n");
+        }
+    }
+    let block_start = out.len();
+    out.push_str(block);
+    if end < text.len() {
+        if text[end..].starts_with("\n\n") {
+            // Already separated from the block below.
+        } else if text[end..].starts_with('\n') {
+            out.push('\n');
+        } else {
+            out.push_str("\n\n");
+        }
+    }
+    let caret = char_of(&out, block_start + block[..caret.min(block.len())].len());
+    out.push_str(&text[end..]);
+    Outcome {
+        text: out,
+        selection: caret..caret,
+    }
+}
+
 /// Raises (`delta` > 0) or lowers the heading level of the touched lines.
 ///
 /// A plain paragraph rises to level 1; a heading stops at level 6 and falls

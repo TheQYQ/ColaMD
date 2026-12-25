@@ -648,8 +648,8 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
         };
         match band.kind {
             Kind::CodeBlock => {
-                // Breathing room, rounded 8px corners and a crisp hairline border.
-                let rect = rect.expand2(vec2(0.0, tokens.control.space_sm));
+                // Rounded 8px corners and a crisp hairline border kept inside
+                // the block's galley rows so adjacent lines are never covered.
                 let rounding = Rounding::same(tokens.control.radius_medium);
                 painter.rect_filled(rect, rounding, tint(style::color(colors.code_bg)));
                 painter.rect_stroke(
@@ -662,7 +662,6 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
                 );
             }
             Kind::FrontMatter => {
-                let rect = rect.expand2(vec2(0.0, tokens.control.space_sm));
                 let rounding = Rounding::same(tokens.control.radius_medium);
                 painter.rect_filled(
                     rect,
@@ -1033,9 +1032,7 @@ pub(crate) fn code_block_controls(
         let Some(row) = span_rect_with(galley, &mut cursor, block.range.clone(), width) else {
             continue;
         };
-        let block_screen = row
-            .translate(origin.to_vec2())
-            .expand2(vec2(pad, tokens.control.space_sm));
+        let block_screen = row.translate(origin.to_vec2()).expand2(vec2(pad, 0.0));
         let copied_id = ui.id().with(("code-copied", block.range.start));
         let just_copied = ui
             .ctx()
@@ -1867,6 +1864,25 @@ mod tests {
             assert!(code[0].rect.top() <= galley.rows[0].rect.top() + 0.5);
             assert!(code[0].rect.bottom() >= galley.rows[last_row - 1].rect.bottom() - 0.5);
         }
+    }
+
+    #[test]
+    fn code_block_band_does_not_overlap_following_list_item() {
+        let text = "```\n\n```\n- 项目目录\n";
+        let spans = super::super::markdown::spans(text);
+        let galley = galley(text);
+        let code: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens(), &[])
+            .into_iter()
+            .filter(|band| band.kind == Kind::CodeBlock)
+            .collect();
+        assert_eq!(code.len(), 1);
+        let list_row = galley.rows[3].rect;
+        assert!(
+            code[0].rect.bottom() <= list_row.top() + 0.01,
+            "code block bottom {} overlaps list row top {}",
+            code[0].rect.bottom(),
+            list_row.top()
+        );
     }
 
     #[test]
