@@ -6,12 +6,29 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Response, RichText, Sense, TextStyle, Ui, Widget};
+use eframe::egui::{self, Key, Modifiers, Response, RichText, Sense, TextStyle, Ui, Widget};
 
 use super::{
     Command, HEADING_MARKERS, Shell, SidebarTab, ZOOM_STEP, icons, strings, style,
     toggle_fullscreen,
 };
+
+/// Temporary id holding the active `menu_frame`'s per-pass navigation state.
+const ACTIVE_MENU_NAV: &str = "sodamd-active-menu-nav";
+
+#[derive(Clone, Default)]
+struct MenuNav {
+    items: Vec<egui::Id>,
+    selected: Option<usize>,
+}
+
+#[derive(Clone, Default)]
+struct ActiveMenuNav {
+    items: Vec<egui::Id>,
+    selected: Option<usize>,
+    moved: bool,
+    hovered: Option<usize>,
+}
 
 /// One entry of a dropdown menu: a full-width row with a marker gutter, the
 /// label and a right-aligned shortcut. Menus draw these instead of buttons so
@@ -35,15 +52,62 @@ impl Widget for MenuRow<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let spacing = ui.spacing().clone();
         let height = spacing.interact_size.y;
+        let enabled = ui.is_enabled();
+        let sense = if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
         let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
-        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
+        let response = if enabled {
+            response.on_hover_cursor(egui::CursorIcon::PointingHand)
+        } else {
+            response
+        };
+        let label_text = self.label.to_owned();
+        let checked = self.checked;
+        response.widget_info(move || {
+            if checked {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Checkbox,
+                    enabled,
+                    checked,
+                    &label_text,
+                )
+            } else {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &label_text)
+            }
+        });
+        let mut is_selected = false;
+        let mut scroll_now = false;
+        if enabled {
+            let active_id = egui::Id::new(ACTIVE_MENU_NAV);
+            let hovered = response.hovered();
+            ui.ctx().data_mut(|data| {
+                if let Some(mut active) = data.get_temp::<ActiveMenuNav>(active_id) {
+                    let my_idx = active.items.len();
+                    active.items.push(response.id);
+                    if active.selected == Some(my_idx) {
+                        is_selected = true;
+                        scroll_now = active.moved;
+                    }
+                    if hovered {
+                        active.hovered = Some(my_idx);
+                    }
+                    data.insert_temp(active_id, active);
+                }
+            });
+        }
+        let highlighted = enabled && (response.hovered() || response.has_focus() || is_selected);
+        if scroll_now {
+            response.scroll_to_me(None);
+        }
         if !ui.is_rect_visible(rect) {
             return response;
         }
         let visuals = ui.visuals().clone();
-        let enabled = ui.is_enabled();
-        if enabled && response.hovered() {
+        if highlighted {
             ui.painter().rect_filled(
                 rect,
                 visuals.widgets.hovered.rounding,
@@ -129,6 +193,73 @@ pub(crate) fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> MenuRow<'a> {
 /// of running off the screen.
 fn menu_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.spacing_mut().item_spacing.y = 0.0;
+    let nav_id = ui.id().with("menu-nav");
+    let holder = ui.interact(
+        egui::Rect::NOTHING,
+        nav_id,
+        Sense::focusable_noninteractive(),
+    );
+    let mut nav = ui
+        .ctx()
+        .data(|data| data.get_temp::<MenuNav>(nav_id))
+        .unwrap_or_default();
+    let mut moved = false;
+    let mut activate = false;
+    if !nav.items.is_empty() {
+        let (down, up, enter) = ui.ctx().input_mut(|input| {
+            (
+                input.consume_key(Modifiers::NONE, Key::ArrowDown),
+                input.consume_key(Modifiers::NONE, Key::ArrowUp),
+                input.key_pressed(Key::Enter) || input.key_pressed(Key::Space),
+            )
+        });
+        if down {
+            nav.selected = Some(nav.selected.map_or(0, |i| (i + 1) % nav.items.len()));
+            moved = true;
+        } else if up {
+            nav.selected = Some(nav.selected.map_or(nav.items.len() - 1, |i| {
+                (i + nav.items.len() - 1) % nav.items.len()
+            }));
+            moved = true;
+        }
+        activate = enter;
+    }
+    if activate
+        && let Some(idx) = nav.selected
+        && let Some(&row_id) = nav.items.get(idx)
+    {
+        // Let the targeted MenuRow's Sense::click() handle Enter/Space natively.
+        ui.memory_mut(|memory| memory.request_focus(row_id));
+    } else {
+        ui.memory_mut(|memory| {
+            if !memory.has_focus(holder.id) {
+                memory.request_focus(holder.id);
+            }
+            memory.set_focus_lock_filter(
+                holder.id,
+                egui::EventFilter {
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+    }
+    let active_id = egui::Id::new(ACTIVE_MENU_NAV);
+    let saved = ui
+        .ctx()
+        .data_mut(|data| data.get_temp::<ActiveMenuNav>(active_id));
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            active_id,
+            ActiveMenuNav {
+                items: Vec::new(),
+                selected: nav.selected,
+                moved,
+                hovered: None,
+            },
+        );
+    });
+
     let screen = ui.ctx().screen_rect();
     let width = (screen.width() / 4.0).clamp(220.0, 320.0);
     ui.set_min_width(width);
@@ -141,6 +272,36 @@ fn menu_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::ScrollArea::vertical()
         .max_height(height)
         .show(ui, add);
+
+    let active = ui
+        .ctx()
+        .data_mut(|data| data.get_temp::<ActiveMenuNav>(active_id))
+        .unwrap_or_default();
+    if let Some(hovered) = active.hovered
+        && !moved
+    {
+        nav.selected = Some(hovered);
+    }
+    nav.items = active.items;
+    if nav.items.is_empty() {
+        nav.selected = None;
+    } else if let Some(sel) = nav.selected {
+        nav.selected = Some(sel.min(nav.items.len() - 1));
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(nav_id, nav));
+    ui.ctx().data_mut(|data| match saved {
+        Some(prev) => data.insert_temp(active_id, prev),
+        None => data.remove::<ActiveMenuNav>(active_id),
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn test_menu_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> Option<usize> {
+    let nav_id = ui.id().with("menu-nav");
+    menu_frame(ui, add);
+    ui.ctx()
+        .data(|data| data.get_temp::<MenuNav>(nav_id))
+        .and_then(|nav| nav.selected)
 }
 
 /// A group divider with its own breathing room, since rows sit flush.

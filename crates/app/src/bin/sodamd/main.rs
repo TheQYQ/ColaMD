@@ -281,6 +281,8 @@ enum Command {
     LightTheme,
     DarkTheme,
     CloseTab,
+    NextTab,
+    PrevTab,
     TableRow,
     TableColumn,
     TableRowDelete,
@@ -332,7 +334,7 @@ enum Command {
 
 impl Command {
     /// Every command, in palette order.
-    const ALL: [Command; 73] = [
+    const ALL: [Command; 75] = [
         Command::Undo,
         Command::Redo,
         Command::New,
@@ -357,6 +359,8 @@ impl Command {
         Command::LightTheme,
         Command::DarkTheme,
         Command::CloseTab,
+        Command::NextTab,
+        Command::PrevTab,
         Command::TableRow,
         Command::TableColumn,
         Command::TableRowDelete,
@@ -483,6 +487,8 @@ impl Command {
             Command::LightTheme => s.light.into(),
             Command::DarkTheme => s.dark.into(),
             Command::CloseTab => s.item_close_tab.into(),
+            Command::NextTab => s.item_next_tab.into(),
+            Command::PrevTab => s.item_prev_tab.into(),
             Command::TableRow => s.item_table_row.into(),
             Command::TableColumn => s.item_table_column.into(),
             Command::TableRowDelete => s.item_table_row_delete.into(),
@@ -1569,6 +1575,17 @@ impl Shell {
         self.tabs.iter().position(|tab| tab.id == id)
     }
 
+    /// Moves the active tab forward (`+1`) or backward (`-1`), wrapping around.
+    fn cycle_tab(&mut self, delta: isize) {
+        if self.tabs.len() < 2 {
+            return;
+        }
+        let len = self.tabs.len() as isize;
+        let current = self.active.unwrap_or(0) as isize;
+        let next = (current + delta).rem_euclid(len) as usize;
+        self.activate(next);
+    }
+
     fn remove_tab(&mut self, index: usize) {
         let removed = self.tabs.remove(index);
         self.evicted_tabs.push(removed.id);
@@ -2186,6 +2203,8 @@ impl Shell {
             new,
             new_tab,
             close,
+            prev_tab,
+            next_tab,
             sidebar,
             fullscreen,
             zoom_in,
@@ -2214,6 +2233,8 @@ impl Shell {
                 input.consume_key(cmd, Key::N),
                 input.consume_key(cmd, Key::T),
                 input.consume_key(cmd, Key::W),
+                input.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab),
+                input.consume_key(Modifiers::CTRL, Key::Tab),
                 input.consume_key(cmd | Modifiers::SHIFT, Key::B),
                 input.consume_key(Modifiers::NONE, Key::F11),
                 input.consume_key(cmd, Key::Equals) || input.consume_key(cmd, Key::Plus),
@@ -2255,6 +2276,12 @@ impl Shell {
         }
         if close && let Some(index) = self.active {
             self.close_tab(index);
+        }
+        if prev_tab {
+            self.cycle_tab(-1);
+        }
+        if next_tab {
+            self.cycle_tab(1);
         }
         if sidebar {
             self.set_sidebar(!self.sidebar_visible);
@@ -2705,6 +2732,7 @@ impl Shell {
                         let tab_chip = document_tab(
                             ui,
                             tab.name(s.untitled),
+                            s.item_close_tab,
                             Some(index) == active,
                             tab.is_dirty(),
                             tokens,
@@ -3807,6 +3835,8 @@ impl Shell {
                     self.close_tab(index);
                 }
             }
+            Command::NextTab => self.cycle_tab(1),
+            Command::PrevTab => self.cycle_tab(-1),
             Command::LineEnding => self.toggle_line_ending(),
             Command::Image => self.insert_image(ctx),
             Command::CleanupAssets => self.request_asset_cleanup(),
@@ -3932,6 +3962,16 @@ fn palette_row(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool) -> Res
     );
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let enabled = ui.is_enabled();
+    let label_owned = label.to_owned();
+    response.widget_info(move || {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            enabled,
+            selected,
+            &label_owned,
+        )
+    });
     if selected || response.hovered() {
         let fill = if selected {
             colors.accent_soft
@@ -4187,6 +4227,16 @@ fn choice_button(
         Sense::click(),
     );
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let enabled = ui.is_enabled();
+    let label_owned = label.to_owned();
+    response.widget_info(move || {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            enabled,
+            selected,
+            &label_owned,
+        )
+    });
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -4202,6 +4252,13 @@ fn choice_button(
     } else if response.hovered() {
         ui.painter()
             .rect_filled(rect, rounding, style::color(colors.border));
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            rounding,
+            Stroke::new(1.5_f32, style::color(colors.accent)),
+        );
     }
     let family = if selected {
         FontFamily::Name(fonts::BOLD.into())
@@ -4641,7 +4698,14 @@ fn page_column(area: Rect, tokens: &Tokens) -> Rect {
 
 /// An open document tab on a quiet rounded pill, with a centered short brand
 /// indicator when active and a close button that strengthens on hover.
-fn document_tab(ui: &mut Ui, label: &str, selected: bool, dirty: bool, tokens: &Tokens) -> Chip {
+fn document_tab(
+    ui: &mut Ui,
+    label: &str,
+    close_label: &str,
+    selected: bool,
+    dirty: bool,
+    tokens: &Tokens,
+) -> Chip {
     let (control, colors, typography, layout) = (
         &tokens.control,
         &tokens.colors,
@@ -4734,6 +4798,20 @@ fn document_tab(ui: &mut Ui, label: &str, selected: bool, dirty: bool, tokens: &
     );
     let close_response = ui.interact(close_rect, response.id.with("close"), Sense::click());
     let close_response = close_response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let enabled = ui.is_enabled();
+    let tab_label_owned = label.to_owned();
+    let close_a11y = format!("{close_label}: {label}");
+    response.widget_info(move || {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            enabled,
+            selected,
+            &tab_label_owned,
+        )
+    });
+    close_response.widget_info(move || {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &close_a11y)
+    });
     let close_hovered = close_response.hovered();
     if close_hovered {
         let hit = Rect::from_center_size(close_rect.center(), egui::vec2(20.0, 20.0));
@@ -4899,6 +4977,16 @@ fn tree_row(ui: &mut Ui, entry: &TreeEntry, selected: bool, tokens: &Tokens) -> 
         .file_name()
         .map(|name| name.to_string_lossy())
         .unwrap_or_default();
+    let enabled = ui.is_enabled();
+    let name_owned = name.clone().into_owned();
+    response.widget_info(move || {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            enabled,
+            selected,
+            &name_owned,
+        )
+    });
     let text_color = style::color(if selected {
         colors.accent_text
     } else if hovered {
@@ -4940,6 +5028,16 @@ fn outline_row(ui: &mut Ui, heading: &Heading, tokens: &Tokens, active: bool) ->
         Sense::click(),
     );
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let enabled = ui.is_enabled();
+    let title_owned = heading.title.clone();
+    response.widget_info(move || {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            enabled,
+            active,
+            &title_owned,
+        )
+    });
     if !ui.is_rect_visible(rect) {
         return response;
     }
@@ -5332,7 +5430,7 @@ mod tests {
     /// through both.
     #[test]
     fn every_command_is_handled_exactly_once() {
-        const DIRECT: [Command; 32] = [
+        const DIRECT: [Command; 34] = [
             Command::Undo,
             Command::Redo,
             Command::New,
@@ -5357,6 +5455,8 @@ mod tests {
             Command::LightTheme,
             Command::DarkTheme,
             Command::CloseTab,
+            Command::NextTab,
+            Command::PrevTab,
             Command::LineEnding,
             Command::Image,
             Command::CleanupAssets,
@@ -5864,6 +5964,161 @@ mod tests {
             empty_text.contains(strings(Lang::En).no_results),
             "got: {empty_text}"
         );
+    }
+
+    #[test]
+    fn ctrl_tab_and_ctrl_shift_tab_cycle_tabs_wrapping() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        for id in 0..3 {
+            shell.tabs.push(Tab::new(id));
+        }
+        shell.active = Some(0);
+        let ctx = egui::Context::default();
+        let tab_event = |shift| egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    ctrl: true,
+                    command: true,
+                    shift,
+                    ..egui::Modifiers::NONE
+                },
+            }],
+            ..egui::RawInput::default()
+        };
+
+        let _ = ctx.run(tab_event(false), |ctx| shell.shortcuts(ctx));
+        assert_eq!(shell.active, Some(1));
+        let _ = ctx.run(tab_event(false), |ctx| shell.shortcuts(ctx));
+        assert_eq!(shell.active, Some(2));
+        let _ = ctx.run(tab_event(false), |ctx| shell.shortcuts(ctx));
+        assert_eq!(shell.active, Some(0));
+        let _ = ctx.run(tab_event(true), |ctx| shell.shortcuts(ctx));
+        assert_eq!(shell.active, Some(2));
+
+        // Blocked while a modal dialog is open.
+        shell.settings = true;
+        let _ = ctx.run(tab_event(false), |ctx| shell.shortcuts(ctx));
+        assert_eq!(shell.active, Some(2));
+    }
+
+    #[test]
+    fn menu_arrow_keys_move_focus_and_expose_accesskit_labels() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        fonts::install(&ctx);
+        style::install(&ctx);
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.vertical(|ui| {
+                    let _ = ui.add(menus::menu_item("First Item", "Ctrl+1"));
+                    ui.add_enabled(false, menus::menu_item("Disabled Item", ""));
+                    let _ = ui.add(menus::menu_item("Second Item", "Ctrl+2"));
+                });
+            });
+        });
+        let dump = format!("{:?}", output.platform_output.accesskit_update.unwrap());
+        assert!(dump.contains("First Item"), "missing First Item: {dump}");
+        assert!(dump.contains("Second Item"), "missing Second Item: {dump}");
+
+        // Use menu_frame to verify arrow-key cycling skips disabled items and Enter activates.
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        style::install(&ctx);
+        let selected = std::cell::Cell::new(None);
+        let alpha_clicked = std::cell::Cell::new(false);
+        let beta_clicked = std::cell::Cell::new(false);
+        let render = |ctx: &egui::Context| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let sel = menus::test_menu_frame(ui, |ui| {
+                    if ui.add(menus::menu_item("Alpha", "")).clicked() {
+                        alpha_clicked.set(true);
+                    }
+                    ui.add_enabled(false, menus::menu_item("Disabled", ""));
+                    if ui.add(menus::menu_item("Beta", "")).clicked() {
+                        beta_clicked.set(true);
+                    }
+                });
+                selected.set(sel);
+            });
+        };
+        let key_input = |key| egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..egui::RawInput::default()
+        };
+        let _ = ctx.run(egui::RawInput::default(), render);
+        assert_eq!(selected.get(), None);
+        let _ = ctx.run(key_input(Key::ArrowDown), render);
+        assert_eq!(selected.get(), Some(0));
+        let _ = ctx.run(key_input(Key::ArrowDown), render);
+        assert_eq!(selected.get(), Some(1));
+        let _ = ctx.run(key_input(Key::ArrowDown), render);
+        assert_eq!(selected.get(), Some(0));
+        let _ = ctx.run(key_input(Key::ArrowUp), render);
+        assert_eq!(selected.get(), Some(1));
+        let _ = ctx.run(key_input(Key::Enter), render);
+        assert!(!alpha_clicked.get());
+        assert!(beta_clicked.get());
+    }
+
+    #[test]
+    fn custom_widgets_expose_accesskit_labels() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        fonts::install(&ctx);
+        style::install(&ctx);
+        let tokens = Tokens::light();
+        let entry = TreeEntry {
+            path: PathBuf::from("notes.md"),
+            depth: 0,
+            dir: false,
+            expanded: false,
+        };
+        let heading = Heading {
+            level: 1,
+            title: "Chapter One".into(),
+            line: 0,
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1040.0, 807.0))),
+            ..egui::RawInput::default()
+        };
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.settings = true;
+        let mut run = |ctx: &egui::Context| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = document_tab(ui, "doc.md", "Close Tab", true, false, &tokens);
+                let _ = segmented_compact(ui, &tokens, &["Files", "Outline"], 0);
+                let _ = tree_row(ui, &entry, false, &tokens);
+                let _ = outline_row(ui, &heading, &tokens, true);
+                let _ = palette_row(ui, &tokens, "Quick Action", true);
+            });
+            dialogs::show(&mut shell, ctx, &tokens, false);
+        };
+        let _ = ctx.run(input.clone(), &mut run);
+        let output = ctx.run(input, &mut run);
+        let dump = format!("{:?}", output.platform_output.accesskit_update.unwrap());
+        for expected in [
+            "doc.md",
+            "Close Tab: doc.md",
+            "Files",
+            "Outline",
+            "notes.md",
+            "Chapter One",
+            "Quick Action",
+            strings(Lang::En).autosave,
+        ] {
+            assert!(dump.contains(expected), "missing {expected:?} in {dump}");
+        }
     }
 
     #[test]

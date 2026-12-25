@@ -17,6 +17,12 @@ and this project adheres to
 - Bounded LRU eviction for the editor image texture cache (64 textures,
   128 MiB budget, 512 negative entries).
 - `style::danger_button` styling for destructive delete confirmation actions.
+- `Ctrl+Tab` / `Ctrl+Shift+Tab` tab cycling (`Command::NextTab` /
+  `Command::PrevTab`), dropdown menu arrow-key navigation with `Enter`/`Space`
+  activation (skipping disabled rows), and AccessKit `widget_info` metadata
+  plus focus indicators across custom widgets (`MenuRow`, `toggle_switch`,
+  `choice_button`, `document_tab` and close button, `tree_row`, `outline_row`,
+  `palette_row`).
 - Background worker threads (F16) keeping the UI thread responsive during
   folder-wide search (with cancellation and stale-generation dropping),
   unused-image asset scanning, PDF export/print rendering, and editor image
@@ -28,8 +34,8 @@ and this project adheres to
 - Disabled unused default features of `pulldown-cmark` and `syntect`, dropping
   7 unused crates from `Cargo.lock` and removing `RUSTSEC-2024-0320`.
 - Bumped `softprops/action-gh-release` from v2 to v3 in `release.yml`.
-- Updated `docs/HANDOFF.md` to match the 578-test baseline, release binary
-  size/checksum (`17,414,144 B`), and current `v0.4.0` tag status.
+- Updated `docs/HANDOFF.md` to match the 581-test baseline, release binary
+  size/checksum (`17,524,224 B`), and current `v0.4.0` tag status.
 
 ### Fixed
 
