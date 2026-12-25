@@ -317,7 +317,7 @@ fn render_list(ordered: bool, start: u64, items: &[ListItem]) -> String {
     let mut parts: Vec<String> = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let marker = if ordered {
-            format!("{}.", start + i as u64)
+            format!("{}.", start.saturating_add(i as u64))
         } else {
             "-".to_string()
         };
@@ -699,6 +699,30 @@ mod tests {
                 text: "| f\\|oo |\n| --- |\n| x |".to_string()
             }]
         );
+    }
+
+    #[test]
+    fn render_ordered_list_saturates_at_u64_max() {
+        let doc = vec![Block::List {
+            ordered: true,
+            start: u64::MAX,
+            tight: true,
+            items: vec![
+                ListItem {
+                    children: vec![Block::Paragraph {
+                        text: "first".to_string(),
+                    }],
+                },
+                ListItem {
+                    children: vec![Block::Paragraph {
+                        text: "second".to_string(),
+                    }],
+                },
+            ],
+        }];
+        let rendered = render_blocks(&doc);
+        assert!(rendered.contains(&format!("{}.", u64::MAX)));
+        assert!(rendered.contains("second"));
     }
 
     #[test]

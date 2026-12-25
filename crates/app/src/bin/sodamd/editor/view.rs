@@ -702,14 +702,19 @@ impl VirtualCache {
     }
 }
 
+/// Maximum correction frames before a virtual scroll jump gives up.
+const MAX_VIRTUAL_SCROLL_FRAMES: u8 = 12;
+
 /// A jump keeps correcting its offset while newly measured items above the
 /// target change the virtual layout. It ends once the target has stayed
-/// centered for a few frames or the user takes over input.
+/// centered for a few frames, hits [`MAX_VIRTUAL_SCROLL_FRAMES`], or the user
+/// takes over input.
 #[derive(Clone)]
 struct VirtualScroll {
     range: Range<usize>,
     last_y: Option<f32>,
     stable: u8,
+    frames: u8,
     revision: u64,
     epoch: u64,
     pass: u64,
@@ -996,6 +1001,7 @@ fn segmented_view(
             range: jump.range.clone(),
             last_y: None,
             stable: 0,
+            frames: 0,
             revision,
             epoch: grid.epoch,
             pass,
@@ -1141,6 +1147,7 @@ fn segmented_view(
     if let Some(rect) = target_rect
         && let Some(scroll) = cache.scroll.as_mut()
     {
+        scroll.frames = scroll.frames.saturating_add(1);
         let y = rect.center().y;
         if scroll
             .last_y
@@ -1151,7 +1158,7 @@ fn segmented_view(
             scroll.stable = 0;
             scroll.last_y = Some(y);
         }
-        keep_scrolling = scroll.stable < 2;
+        keep_scrolling = scroll.stable < 2 && scroll.frames < MAX_VIRTUAL_SCROLL_FRAMES;
     }
     if keep_scrolling {
         if let Some(scroll) = cache.scroll.as_mut() {
@@ -3445,6 +3452,42 @@ mod tests {
         assert!(super::has_editor_focus(&ctx, edit_id(tab.id)));
         assert!(virtual_marker(&frame, marker).is_some());
         assert!(virtual_scroll(&ctx, edit_id(tab.id)).is_none());
+    }
+
+    #[test]
+    fn virtual_scroll_stops_at_max_frames_cap() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let text = virtualization_text();
+        let target_line = text
+            .lines()
+            .position(|line| line == "FAR_TARGET_HEADING")
+            .unwrap();
+        let mut tab = crate::tabs::Tab::new(96);
+        tab.text = text;
+        let initial = Page {
+            virtualize: true,
+            ..Page::default()
+        };
+        let jump = Page {
+            jump: Some(Jump::Line(target_line)),
+            virtualize: true,
+            ..Page::default()
+        };
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, 0.0, vec![]);
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &jump, 0.02, vec![]);
+        let id = edit_id(tab.id);
+        ctx.data_mut(|data| {
+            let cache = data.get_temp_mut_or_default::<VirtualCache>(virtual_cache_id(id));
+            let scroll = cache.scroll.as_mut().expect("scroll active");
+            scroll.stable = 0;
+            scroll.last_y = Some(-10_000.0);
+            scroll.frames = super::MAX_VIRTUAL_SCROLL_FRAMES - 1;
+        });
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, 0.04, vec![]);
+        assert!(virtual_scroll(&ctx, id).is_none());
     }
 
     #[test]
