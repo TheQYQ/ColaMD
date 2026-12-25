@@ -3343,7 +3343,11 @@ impl Shell {
                     }
                 }
             });
-        self.jump = jump;
+        // An outline click is the only jump this frame can offer; a jump
+        // queued by the find bar, folder search or undo/redo must survive.
+        if jump.is_some() {
+            self.jump = jump;
+        }
     }
 
     // ── Page and footer ───────────────────────────────────────────────
@@ -7054,6 +7058,28 @@ mod tests {
         assert!(shell.tree_delete == Some(folder));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outline_keeps_a_pending_jump() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut tab = Tab::new(1);
+        tab.text = "# Alpha\n\ntext\n".to_owned();
+        tab.edited();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        shell.sidebar_tab = SidebarTab::Outline;
+        shell.jump = Some(editor::Jump::Line(0));
+
+        let tokens = shell.tokens();
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                shell.outline(ui, &tokens);
+            });
+        });
+        assert!(shell.jump.is_some(), "the pending jump must survive");
     }
 
     #[test]
