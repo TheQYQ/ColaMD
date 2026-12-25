@@ -3,12 +3,25 @@
 > **日期**：2026-12-25
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.4.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（534 项测试）。
+> workspace 版本 0.4.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（578 项测试）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-25）
+
+- **2026-12-25：重操作移出 UI 线程（F16）与无头对话框回归验证。**
+  - **异步后台线程**：跨文件搜索（`run_search`，带取消标志 `AtomicBool` 与代号 `generation` 丢弃过期结果）、未引用图片扫描（`request_asset_cleanup`，持有快照并按 `asset_scan_gen` 校验）、PDF 导出与打印渲染（`export_pdf` / `print_pdf`，`write_pdf` 移至后台，打印调用仍留在 UI 线程）、以及图片解码/缩放（`editor/images.rs` 新增单线程 `AsyncLoader` + `CachedEntry::Loading`，`Images::default()` 保持同步以便无头测试稳定，`Shell::set_repaint_wake` 启用异步）。
+  - **状态反馈与双语词条**：`i18n.rs` 新增 `searching` / `exporting_pdf` / `scanning_assets`；`dialogs.rs::folder_search` 在搜索中显示“正在搜索…”。
+  - **验证与体积**：新增 6 项测试（2 项异步图片解码 + 3 项后台任务/过期代号/PDF 状态测试 + 1 项无头 egui F23 对话框测试，验证 200% 缩放设置页滚动、快捷键表“导出 PDF”行与文件夹搜索状态切换）；workspace 测试 **578 passed / 0 failed / 6 ignored**；release 二进制 `17,414,144 B`（`16.61 MiB`，SHA-256 `4C680851063CCA2C56E81DFD706C7F0438028B8E30558C249798287BE5AAA4E0`）。
+
+- **2026-12-25：三波代码审计修复（安全 / 性能 / 内存 / UI）与发布流程收口。**
+  - **数据安全与稳定性**：修复 UTF-16LE/BE 保存损坏（F01）；`Pending::Delete` 改为先确认未保存改动再弹删除确认（F02）；`Pending::Close`/`Reload` 改按 `tab.id` 索引并在弹窗打开时屏蔽快捷键（F03）；多窗口崩溃恢复快照按进程隔离（F05）；Win32 `GetWindowLongW` 返回类型修正与 `atomic_write` 加固（F17）；修复 `JumpTop`/`JumpBottom` 反转、`move_lines` 换行丢失、`cells()` 空单元格、`apply_tree_edit` 路径穿越校验、文件夹重命名/删除前 `Tab::disarm()` 释放 Windows 目录监听句柄、多外部修改冲突队列与偏好值边界钳制（F20a/F20b）；`VirtualScroll` 修正帧数上限 12、CommonMark `closing_fence` 严格匹配与有序列表 `saturating_add`（F26）。
+  - **安全**：HTML/PDF 导出及预览拦截 UNC/网络路径、导出符号链接、伪造图片魔数、超 32 MiB/解压炸弹与非 `http/https/mailto` PDF 链接（F04）；独立 HTML 导出注入 CSP 并清洗危险属性/协议，不影响 GFM 片段门禁（F12）；媒体导入前校验扩展名与大小并拒绝符号链接 `.assets`（F21）；精简 `pulldown-cmark`/`syntect` 默认 features，移除 7 个未使用 crate 及 `RUSTSEC-2024-0320`（F14+F25a）。
+  - **性能与内存（Windows release 基准，中位数）**：`outline::strip_links` 线性迭代（`unmatched_backticks_20k` `56,852 → 81 µs`，~702×；`unmatched_brackets_20k` `58,550 → 342 µs`，~171×）；`link_hover_lookup` `252,461 → 77 µs`（~3,279×）；`decorations_code_heavy` `57,580 → 8,065 µs`（−86.0%）；`html_export_underscores_30kb` `268,096 → 539 µs`（~497×）；`table_decode_long_cell` `3,745 → 235 µs`（~15.9×）；`edit_menu_history_60_frames` `383,770 → 1 µs`；补齐标签关闭/epoch 记忆清理、图片纹理 LRU 上限（64 张 / 128 MiB / 512 负缓存）、文件监听唤醒与按需重绘、字符计数与查找缓存。
+  - **UI / 主题**：修复暗/亮主题边框亮度与 `rgb()`/`#RRGGBBAA` 解析（F13）；新增 `danger_button`、修复快捷键表“导出 PDF”分组误判、设置页高 DPI 垂直滚动、文件夹搜索未搜索提示态、命令面板键盘滚动跟随与菜单长标签截断（F23）。
+  - **验证与体积**：已通过 PR #258（audit waves 1–3）与 PR #259（PR #255 `softprops/action-gh-release` v2→v3）合入 `main`（`5ec0508`）；workspace 测试 **572 passed / 0 failed / 6 ignored**，GFM 块树往返 672/672、HTML 导出下限 664/672；release 二进制 `17,291,776 B`（`16.49 MiB`，SHA-256 `002DABB4386F4ADB6D140EB2CC8C8B0C7E69496D86F517EBDCBE00ECA4CF013B`）。
+  - **未实测项**：本机（无 OpenGL 2.0+ GPU 驱动的 Windows 11 VM）无法启动原生 `egui_glow` 窗口（`Error: OpenGL(PainterError("egui_glow requires opengl 2.0+. "))`），因此实机 GUI 截图点验与真实微软拼音 IME 组合输入尚未在本机实测。
 
 - **2026-12-25：发布产物瘦身，release 二进制 54.53 MB → 16.24 MB（−70.2%）。**
   - **release profile**（根 `Cargo.toml` 新增 `[profile.release]`）：`lto = "fat"`、`codegen-units = 1`、`strip = "debuginfo"`。
@@ -200,18 +213,18 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（528 个）
+**测试**：`cargo test --workspace` 全绿（578 个）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
-另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 75`）、security
+另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 76`）、security
 （cargo audit + cargo deny）、Windows 安装包干跑，以及聚合检查 `CI gate`——`main` 的必需状态检查）。
 `.github/workflows/audit.yml` 每日跑依赖审计；`.github/dependabot.yml` 每周提 Cargo / Actions 升级 PR。
 发布由 `.github/workflows/release.yml` 在完整 CI 通过后执行，tag 版本必须等于 workspace 版本且位于
 `origin/main` 历史，产物附带 `SHA256SUMS.txt`。
 
-**发布注意（截至 2026-12-24）**：`v0.3.1` 已发布；workspace 版本现为 `0.4.0`（SodaMD 改名、UI 视觉升级与素材清理收尾）。
-此前 `v0.2.0` 标签中的 `LICENSE` 仍为 MIT。后续发布前仍须先提升 workspace 版本并整理 CHANGELOG，
-否则 `release.yml` 的 tag 与 workspace 版本一致性检查（或已存在的 tag）会阻止发布。
+**发布注意（截至 2026-12-25）**：`v0.4.0` 标签已存在；workspace 版本现为 `0.4.0`。下一次发布（如 `v0.4.1`）前须先提升
+workspace 版本并把 `CHANGELOG.md` 的 `[Unreleased]` 整理为正式版本标题，否则 `release.yml` 的 tag 与 workspace
+版本一致性检查（或已存在的 `v0.4.0` tag）会阻止发布。
 
 ---
 

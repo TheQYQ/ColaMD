@@ -8,6 +8,56 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- Per-process crash recovery snapshots (`recovery-<pid>-<ts>.snapshot`) with
+  live-PID skipping so multiple windows never overwrite each other's backups.
+- File-watcher wake callbacks and dirty-only scheduled repaints for idle
+  autosave/backup timers.
+- Bounded LRU eviction for the editor image texture cache (64 textures,
+  128 MiB budget, 512 negative entries).
+- `style::danger_button` styling for destructive delete confirmation actions.
+- Background worker threads (F16) keeping the UI thread responsive during
+  folder-wide search (with cancellation and stale-generation dropping),
+  unused-image asset scanning, PDF export/print rendering, and editor image
+  decoding/downscaling, with paired EN/ZH status strings (`searching`,
+  `exporting_pdf`, `scanning_assets`).
+
+### Changed
+
+- Disabled unused default features of `pulldown-cmark` and `syntect`, dropping
+  7 unused crates from `Cargo.lock` and removing `RUSTSEC-2024-0320`.
+- Bumped `softprops/action-gh-release` from v2 to v3 in `release.yml`.
+- Updated `docs/HANDOFF.md` to match the 578-test baseline, release binary
+  size/checksum (`17,414,144 B`), and current `v0.4.0` tag status.
+
+### Fixed
+
+- **Data safety**: UTF-16LE/BE save corruption (`encode_text`), delete
+  confirmation ordering after unsaved-changes prompt, `Pending` tab keying by
+  id, modal shortcut blocking, Windows `GetWindowLongW` return type, hardened
+  `atomic_write`, `JumpTop`/`JumpBottom` inversion, `move_lines` trailing
+  newline loss, tree-name path traversal rejection, folder rename/delete
+  watcher disarming and prefix remapping, multi-conflict queueing, corrupt
+  preferences clamping, empty interior table cells (`||`), `VirtualScroll`
+  12-frame cap, CommonMark `closing_fence` matching, and saturating ordered
+  list start rendering.
+- **Security**: blocked UNC/network paths, symlinks, spoofed image magic bytes,
+  oversized files/decompression bombs, and unsafe PDF link schemes; added CSP
+  and XSS sanitization to standalone HTML document exports while keeping GFM
+  fragment output unchanged; validated image import extension/size before read
+  and rejected symlinked `.assets` directories.
+- **Performance & memory**: iterative linear `outline::strip_links`, incremental
+  `ByteCursor` and merged code-block spans in `decorations`, cached markdown
+  links and layouter span reuse, closed-tab/epoch egui memory cleanup, cached
+  Edit-menu undo/redo availability, linear HTML export text buffering and
+  autolink skip, linear table cell `decode()`, and cached tab char counts and
+  find matches.
+- **UI & theme**: fixed `adjust_brightness` and `rgb()`/`#RRGGBBAA` theme
+  parsing, shortcut sheet `"Export PDF"` row, high-DPI scrollable settings
+  dialog, folder search unsearched empty state, command palette arrow-key
+  scrolling, and menu label truncation before shortcuts.
+
 ## [0.4.0] - 2026-12-24
 
 ### Changed
