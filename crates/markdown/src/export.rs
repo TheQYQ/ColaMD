@@ -99,7 +99,13 @@ pub fn to_html_document_with_local_images(
         base_dir,
         report: HtmlImageReport::default(),
     };
-    push_body_inner(&mut out, markdown, export_options(), Some(&mut embedder));
+    push_body_inner(
+        &mut out,
+        markdown,
+        export_options(),
+        Some(&mut embedder),
+        true,
+    );
     out.push_str("</body>\n</html>\n");
     (out, embedder.report)
 }
@@ -117,7 +123,7 @@ fn push_body(out: &mut String, markdown: &str) {
 }
 
 fn push_body_with_options(out: &mut String, markdown: &str, options: Options) {
-    push_body_inner(out, markdown, options, None);
+    push_body_inner(out, markdown, options, None, false);
 }
 
 fn push_body_inner(
@@ -125,6 +131,7 @@ fn push_body_inner(
     markdown: &str,
     options: Options,
     mut images: Option<&mut ImageEmbedder<'_>>,
+    sanitize_standalone: bool,
 ) {
     let parser = Parser::new_ext(markdown, options);
     let mut events = Vec::new();
@@ -237,7 +244,7 @@ fn push_body_inner(
         }
     }
 
-    html::push_html(out, finish_events(events).into_iter());
+    html::push_html(out, finish_events(events, sanitize_standalone).into_iter());
 }
 
 fn raw_event<'a>(html: impl Into<String>) -> Event<'a> {
@@ -249,7 +256,11 @@ fn raw_event<'a>(html: impl Into<String>) -> Event<'a> {
 /// - directly nested `<strong>` tags collapse into one (`****foo****`),
 /// - plain text gains GitHub's autolink literals,
 /// - raw HTML passes through the tagfilter (`<title>` is escaped).
-fn finish_events(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
+///
+/// When `sanitize_standalone` is true (document exports), inline event handler
+/// attributes and dangerous URL schemes (`javascript:`, `vbscript:`, non-image
+/// `data:`) are additionally neutralized without affecting fragment GFM output.
+fn finish_events(events: Vec<Event<'_>>, sanitize_standalone: bool) -> Vec<Event<'_>> {
     // pulldown-cmark splits text at potential delimiters; the reference
     // renderer sees one text node, and autolink boundaries depend on that.
     let mut merged: Vec<Event<'_>> = Vec::with_capacity(events.len());
@@ -299,9 +310,24 @@ fn finish_events(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
             _ => {}
         }
         match event {
-            Event::Start(Tag::Link { .. }) => {
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) => {
                 link_depth += 1;
-                out.push(event);
+                let dest_url = if sanitize_standalone && is_dangerous_url(&dest_url) {
+                    CowStr::Borrowed("")
+                } else {
+                    dest_url
+                };
+                out.push(Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }));
             }
             Event::End(TagEnd::Link) => {
                 link_depth = link_depth.saturating_sub(1);
@@ -333,10 +359,23 @@ fn finish_events(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
                     out.push(Event::Text(text));
                 }
             }
-            Event::Html(html) => out.push(Event::Html(tagfilter(&html).into())),
+            Event::Html(html) => {
+                let filtered = tagfilter(&html);
+                let safe = if sanitize_standalone {
+                    sanitize_raw_html_events(&filtered)
+                } else {
+                    filtered
+                };
+                out.push(Event::Html(safe.into()));
+            }
             Event::InlineHtml(html) => {
-                let html = tagfilter(&html);
-                out.push(Event::InlineHtml(html.into()));
+                let filtered = tagfilter(&html);
+                let safe = if sanitize_standalone {
+                    sanitize_raw_html_events(&filtered)
+                } else {
+                    filtered
+                };
+                out.push(Event::InlineHtml(safe.into()));
             }
             event => out.push(event),
         }
@@ -377,6 +416,72 @@ fn tagfilter(html: &str) -> String {
     }
     out.push_str(&html[rest..]);
     out
+}
+
+/// Whether a link destination uses a script-executing or HTML-bearing URI scheme.
+fn is_dangerous_url(url: &str) -> bool {
+    let trimmed = url.trim_matches(|c: char| c.is_ascii_whitespace() || c.is_ascii_control());
+    has_ascii_prefix(trimmed, "javascript:")
+        || has_ascii_prefix(trimmed, "vbscript:")
+        || (has_ascii_prefix(trimmed, "data:") && !has_ascii_prefix(trimmed, "data:image/"))
+}
+
+/// Escapes the opening `<` of raw HTML tags carrying inline event handlers
+/// (e.g. `onerror=`, `onload=`) or script schemes (`javascript:`, `vbscript:`).
+fn sanitize_raw_html_events(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = 0;
+    while let Some(open) = html[rest..].find('<').map(|at| at + rest) {
+        out.push_str(&html[rest..open]);
+        let Some(rel_close) = html[open + 1..].find('>') else {
+            out.push_str(&html[open..]);
+            return out;
+        };
+        let close = open + 1 + rel_close;
+        let tag_inner = &html[open + 1..close];
+        if tag_has_active_content(tag_inner) {
+            out.push_str("&lt;");
+        } else {
+            out.push('<');
+        }
+        rest = open + 1;
+    }
+    out.push_str(&html[rest..]);
+    out
+}
+
+fn tag_has_active_content(inner: &str) -> bool {
+    let lower = inner.to_ascii_lowercase();
+    if lower.contains("javascript:") || lower.contains("vbscript:") {
+        return true;
+    }
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        // Attribute names begin after whitespace or `/` (not in the tag name).
+        if bytes[i].is_ascii_whitespace() || bytes[i] == b'/' {
+            while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+                i += 1;
+            }
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            let name = &bytes[start..i];
+            if name.len() >= 3 && name.starts_with(b"on") {
+                let mut j = i;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'=' {
+                    return true;
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Pushes text, escaping quotes the way the reference renderer does.
@@ -535,7 +640,7 @@ fn escape_gfm_text(text: &str) -> String {
 fn document(markdown: &str, title: &str, palette: &HtmlPalette, auto_dark: bool) -> String {
     let mut out = String::with_capacity(markdown.len() + 4096);
     push_document_head(&mut out, title, palette, auto_dark);
-    push_body(&mut out, markdown);
+    push_body_inner(&mut out, markdown, export_options(), None, true);
     out.push_str("</body>\n</html>\n");
     out
 }
@@ -546,6 +651,7 @@ fn push_document_head(out: &mut String, title: &str, palette: &HtmlPalette, auto
     out.push_str("<!DOCTYPE html>\n<html>\n<head>\n");
     out.push_str("  <meta charset=\"utf-8\">\n");
     out.push_str("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
+    out.push_str("  <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'; font-src data:;\">\n");
     out.push_str(&format!("  <title>{title}</title>\n"));
     push_style(out, palette, auto_dark);
     out.push_str("</head>\n<body>\n");
@@ -1338,7 +1444,7 @@ mod tests {
         );
         let (doc, report) = to_html_document_with_local_images(markdown, "UNC", Some(&dir.0));
         assert_eq!(report.embedded, 0, "{doc}");
-        assert!(!doc.contains("data:"), "{doc}");
+        assert!(!doc.contains("src=\"data:"), "{doc}");
     }
 
     #[test]
@@ -1349,7 +1455,7 @@ mod tests {
             to_html_document_with_local_images("![fake](fake.png)", "Spoof", Some(&dir.0));
         assert_eq!(report.embedded, 0, "{doc}");
         assert_eq!(report.missing, vec!["fake.png".to_string()], "{doc}");
-        assert!(!doc.contains("data:"), "{doc}");
+        assert!(!doc.contains("src=\"data:"), "{doc}");
     }
 
     #[cfg(unix)]
@@ -1388,7 +1494,38 @@ mod tests {
             doc.contains("<img src=\"pixel.png\" alt=\"pixel\" />"),
             "{doc}"
         );
-        assert!(!doc.contains("data:"), "{doc}");
+        assert!(!doc.contains("src=\"data:"), "{doc}");
+    }
+
+    #[test]
+    fn standalone_document_includes_csp_and_neutralizes_xss() {
+        let md = concat!(
+            "[bad1](javascript:alert(1))\n\n",
+            "[bad2](<  JaVaScRiPt:alert(1)>)\n\n",
+            "[bad3](<data:text/html,<script>alert(1)</script>>)\n\n",
+            "[ok](https://example.com) [anchor](#sec) [rel](other.md)\n\n",
+            "<img src=x onerror=alert(1)>\n\n",
+            "<svg onload=alert(1)></svg>\n\n",
+            "<details><summary>More</summary><u>hi</u> <sup>2</sup></details>\n",
+        );
+        let csp = "http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'; font-src data:;\"";
+        let docs = [
+            to_html_document(md, "XSS"),
+            to_html_themed(md, "XSS", &HtmlPalette::default()),
+            to_html_document_with_local_images(md, "XSS", None).0,
+        ];
+        for doc in docs {
+            assert!(doc.contains(csp), "missing CSP in {doc}");
+            assert!(!doc.contains("href=\"javascript:"), "{doc}");
+            assert!(!doc.contains("href=\"JaVaScRiPt:"), "{doc}");
+            assert!(!doc.contains("href=\"data:text/html"), "{doc}");
+            assert!(doc.contains("href=\"https://example.com\""), "{doc}");
+            assert!(doc.contains("href=\"#sec\""), "{doc}");
+            assert!(doc.contains("href=\"other.md\""), "{doc}");
+            assert!(doc.contains("&lt;img src=x onerror=alert(1)>"), "{doc}");
+            assert!(doc.contains("&lt;svg onload=alert(1)>"), "{doc}");
+            assert!(doc.contains("<details><summary>More</summary><u>hi</u> <sup>2</sup></details>"), "{doc}");
+        }
     }
 
     #[test]
