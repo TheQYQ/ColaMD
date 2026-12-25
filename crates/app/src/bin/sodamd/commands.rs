@@ -82,23 +82,117 @@ pub fn toggle_wrap(text: &str, selection: Range<usize>, prefix: &str, suffix: &s
 
 /// Toggles `prefix` on every line the selection touches.
 ///
-/// The prefix is removed only when every touched line already starts with it;
-/// otherwise it is added to the touched lines that lack it.
+/// A line matches the family of the prefix rather than its spelling: any
+/// ordered number for an ordered list, any bullet character, a task box for
+/// a bullet, one `>` level for a quote. The prefix is removed when every
+/// touched line matches; otherwise the missing lines get it, and a marker of
+/// another list kind is replaced instead of stacking a second one.
 pub fn toggle_line_prefix(text: &str, selection: Range<usize>, prefix: &str) -> Outcome {
     let selection = clamped(text, selection);
     let (first, last) = touched(text, &selection);
     let lines = lines(text);
-    let remove = (first..=last).all(|i| text[lines[i].0..lines[i].1].starts_with(prefix));
+    let remove =
+        (first..=last).all(|i| block_prefix_range(&text[lines[i].0..lines[i].1], prefix).is_some());
 
     edit_lines(text, first, last, |line| {
-        if remove {
-            line[prefix.len()..].to_string()
-        } else if line.starts_with(prefix) {
-            line.to_string()
-        } else {
-            format!("{prefix}{line}")
+        match block_prefix_range(line, prefix) {
+            Some(range) if remove => format!("{}{}", &line[..range.start], &line[range.end..]),
+            Some(_) => line.to_string(),
+            None if prefix.trim_end() != ">" => match LIST_PREFIXES
+                .iter()
+                .find_map(|kind| block_prefix_range(line, kind))
+            {
+                Some(range) => format!("{}{prefix}{}", &line[..range.start], &line[range.end..]),
+                None => format!("{prefix}{line}"),
+            },
+            None => format!("{prefix}{line}"),
         }
     })
+}
+
+/// The list prefixes a line can carry, in the order a conversion checks them.
+const LIST_PREFIXES: [&str; 3] = ["- ", "1. ", "- [ ] "];
+
+/// The byte range of the block prefix `prefix` names when `line` opens with
+/// it. A quote prefix covers one `>` level; a list prefix covers its marker
+/// (and, for a bullet, a task box) after any indentation and quote markers.
+fn block_prefix_range(line: &str, prefix: &str) -> Option<Range<usize>> {
+    if prefix.trim_end() == ">" {
+        let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+        if indent > 3 || !line[indent..].starts_with('>') {
+            return None;
+        }
+        let mut end = indent + 1;
+        if line[end..].starts_with(' ') {
+            end += 1;
+        }
+        return Some(indent..end);
+    }
+    let mut at = 0;
+    loop {
+        let spaces = line[at..]
+            .bytes()
+            .take_while(|byte| matches!(byte, b' ' | b'\t'))
+            .count();
+        at += spaces;
+        let Some(after) = line[at..].strip_prefix('>') else {
+            break;
+        };
+        at = line.len() - after.len();
+        if line[at..].starts_with(' ') {
+            at += 1;
+        }
+    }
+    let task = prefix.contains("[ ]");
+    let mut rest = &line[at..];
+    if prefix.starts_with(|ch: char| ch.is_ascii_digit()) {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 || !matches!(rest.as_bytes().get(digits), Some(b'.' | b')')) {
+            return None;
+        }
+        rest = skip_marker_space(&rest[digits + 1..])?;
+    } else {
+        if !rest.starts_with(['-', '*', '+']) {
+            return None;
+        }
+        rest = skip_marker_space(&rest[1..])?;
+        if !task && let Some(after_box) = strip_task_box(rest) {
+            rest = after_box;
+        }
+    }
+    if task {
+        rest = strip_task_box(rest)?;
+    }
+    Some(at..line.len() - rest.len())
+}
+
+/// Drops the whitespace after a list marker; `None` when there is none.
+fn skip_marker_space(rest: &str) -> Option<&str> {
+    let spaces = rest
+        .bytes()
+        .take_while(|byte| matches!(byte, b' ' | b'\t'))
+        .count();
+    (spaces > 0).then_some(&rest[spaces..])
+}
+
+/// Drops a task checkbox (`[ ]`, `[x]` or `[X]`) and the whitespace after it.
+fn strip_task_box(rest: &str) -> Option<&str> {
+    let bytes = rest.as_bytes();
+    if bytes.len() < 3
+        || bytes[0] != b'['
+        || !matches!(bytes[1], b' ' | b'x' | b'X')
+        || bytes[2] != b']'
+    {
+        return None;
+    }
+    let after = &rest[3..];
+    if after.is_empty() {
+        return Some(after);
+    }
+    if !after.starts_with([' ', '\t']) {
+        return None;
+    }
+    Some(after.trim_start_matches([' ', '\t']))
 }
 
 /// Sets the heading level of the lines the selection touches; `None` makes
@@ -2041,6 +2135,43 @@ mod tests {
         let out = toggle_line_prefix("a\n", 2..2, "> ");
         assert_eq!(out.text, "a\n> ");
         assert_eq!(out.selection, 2..4);
+    }
+
+    #[test]
+    fn prefix_toggles_off_every_marker_of_the_same_kind() {
+        // Ordered lists toggle off whatever their numbering.
+        assert_eq!(toggle_line_prefix("1. a\n2. b", 0..9, "1. ").text, "a\nb");
+        assert_eq!(toggle_line_prefix("3. b", 0..0, "1. ").text, "b");
+        assert_eq!(toggle_line_prefix("10. a", 0..0, "1. ").text, "a");
+        // Bullets toggle off with any bullet character, nested too.
+        assert_eq!(toggle_line_prefix("* star", 0..0, "- ").text, "star");
+        assert_eq!(toggle_line_prefix("+ plus", 0..0, "- ").text, "plus");
+        assert_eq!(toggle_line_prefix("- a\n  - b", 0..9, "- ").text, "a\n  b");
+        // Tasks toggle off from either state.
+        assert_eq!(
+            toggle_line_prefix("- [x] done", 0..0, "- [ ] ").text,
+            "done"
+        );
+        // A quote prefix removes one level.
+        assert_eq!(toggle_line_prefix("> > deep", 0..0, "> ").text, "> deep");
+        // Indentation and quotes before a list marker stay.
+        assert_eq!(toggle_line_prefix("> - item", 0..0, "- ").text, "> item");
+    }
+
+    #[test]
+    fn prefix_converts_another_list_kind_in_place() {
+        assert_eq!(
+            toggle_line_prefix("- item", 0..0, "- [ ] ").text,
+            "- [ ] item"
+        );
+        assert_eq!(toggle_line_prefix("1. one", 0..0, "- ").text, "- one");
+        assert_eq!(toggle_line_prefix("- one", 0..0, "1. ").text, "1. one");
+        assert_eq!(
+            toggle_line_prefix("- [x] done", 0..0, "1. ").text,
+            "1. done"
+        );
+        // A quote wraps a list item instead of replacing its marker.
+        assert_eq!(toggle_line_prefix("- item", 0..0, "> ").text, "> - item");
     }
 
     #[test]
