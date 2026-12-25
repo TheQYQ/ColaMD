@@ -1,6 +1,6 @@
 # SodaMD Rust 重写 — 交接文档
 
-> **日期**：2026-12-24
+> **日期**：2026-12-25
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
 > workspace 版本 0.4.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（528 项测试）。
@@ -8,12 +8,21 @@
 
 ---
 
-## 近期变更（2026-12-20 → 2026-12-24）
+## 近期变更（2026-12-20 → 2026-12-25）
+
+- **2026-12-25：GitHub 仓库与本地目录改名 SodaMD。**
+  - GitHub 仓库 `TheQYQ/ColaMD` 改名为 **`TheQYQ/SodaMD`**（旧地址由 GitHub 自动重定向，新地址可用）；仓库简介同步改为
+    "SodaMD is a simple and refreshing Markdown editor."；本地 `origin` 指向 `git@github.com:TheQYQ/SodaMD.git`。
+  - 仓库内**活链接**同步更新：`README.md` 的 CI 徽章、`SECURITY.md` 的安全报告地址、`.github/ISSUE_TEMPLATE/config.yml`
+    的两个 contact link、`packaging/windows/SodaMD.iss` 的三个 URL（发布者/支持/更新）。
+  - 本地工作目录由 `D:\owner\ColaMD` 改名为 `D:\owner\SodaMD`。
+  - **历史记录不改写**：`CHANGELOG.md`、`docs/plans/`、`docs/benchmarks/` 中出现的 `ColaMD`/`colamd` 是当时的测量事实与
+    计划原文，予以保留；`AGENTS.md` 中的 `%APPDATA%\colamd` 指原版 Electron 应用的真实目录，更不能改。
 
 - **2026-12-24：SodaMD 品牌重塑与 UI 视觉升级（v0.4.0）。**
   - 全量改名为 **SodaMD**：workspace crate 改为 `sodamd-{app,config,document,fs,markdown,theme}`，二进制改为 `sodamd` / `SodaMD.exe`，
     配置目录改为 `%APPDATA%\sodamd`（环境变量 `SODAMD_CONFIG_DIR`），隔离目录改为 `.sodamd-trash`，恢复快照魔数改为 `SDMDREC1`，
-    安装包脚本改为 `packaging/windows/SodaMD.iss`（`SodaMD-0.4.0-setup.exe`），CI/Release 与活跃文档同步更新。GitHub 仓库 URL 暂保留 `TheQYQ/ColaMD`。
+    安装包脚本改为 `packaging/windows/SodaMD.iss`（`SodaMD-0.4.0-setup.exe`），CI/Release 与活跃文档同步更新。GitHub 仓库 URL 暂保留 `TheQYQ/ColaMD`（2026-12-25 已改名为 `TheQYQ/SodaMD`）。
   - 默认主题强调色切换为清爽冰蓝（浅色 `#1E78D6` / 深色 `#5BA4F5`，满足 WCAG AA 对比度与中性色守卫），错误红仅留给错误态；
     重绘原创 SodaMD 主图标（白纸圆角方 + 冰蓝渐变 `S` + 气泡）、`.md` 文件图标（折角白纸 + 冰蓝底条 `M↓`）与应用内 `brand_mark`。
   - 完成阶段 1–3 UI 美化：集中式 Design Tokens、顶部菜单/胶囊页签与居中短指示条、侧栏分段控件与空状态引导、融合式状态栏、

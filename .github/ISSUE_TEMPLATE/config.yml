@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Documentation
-    url: https://github.com/TheQYQ/ColaMD/blob/main/README.md
+    url: https://github.com/TheQYQ/SodaMD/blob/main/README.md
     about: Project overview, build and run instructions, quality gates, and documentation index (Simplified Chinese and English)
   - name: Security report
-    url: https://github.com/TheQYQ/ColaMD/security/advisories/new
+    url: https://github.com/TheQYQ/SodaMD/security/advisories/new
     about: Report a vulnerability privately instead of opening an issue
