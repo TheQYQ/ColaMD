@@ -43,6 +43,11 @@
   - **删除死代码** `table_model::replace_cell`（只被自己的测试调用；生产路径是 `table_grid::restore_cell`）。
   - 新增回归测试：命令映射一致性、每个命令恰好被处理一次、连续输入、IME 候选提交、命令改写后重排、
     **AccessKit 无障碍树**（编辑器正文确实进入了无障碍树）。测试数 528 → 534。
+  - **覆盖率**：CI 运行时实测行覆盖率 **77.16%**（Windows 本地实测 76.93%，区域 77.99%，函数 81.15%），
+    门槛从 75 提到 **76**（原 75 对 75.13 的余量只有 0.13pp，现在有 1.16pp）。
+    **分支覆盖率没有纳入门禁**：`cargo-llvm-cov` 0.9.4 没有 `--fail-under-branches` 选项，
+    它的 `--branch` 标注 unstable，需要 nightly 工具链与 `-Zbranch-coverage`；stable 上采集不到分支数据
+    （`llvm-cov` 报告的 Branches 列全为 0）。要加分支门槛需要专门引入 nightly 覆盖率工具链。
 
 - **2026-12-25：GitHub 仓库与本地目录改名 SodaMD。**
   - GitHub 仓库 `TheQYQ/ColaMD` 改名为 **`TheQYQ/SodaMD`**（旧地址由 GitHub 自动重定向，新地址可用）；仓库简介同步改为
