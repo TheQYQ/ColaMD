@@ -1624,7 +1624,7 @@ pub(crate) fn apply_slash_text(
             }
         }
         SlashAction::Table => commands::table(&clean, pos..pos),
-        SlashAction::CodeBlock => commands::toggle_wrap(&clean, pos..pos, "```\n", "\n```"),
+        SlashAction::CodeBlock => commands::insert_block(&clean, pos..pos, "```\n\n```", 4),
         SlashAction::MathBlock => commands::insert_block(&clean, pos..pos, "$$\n\n$$", 3),
         SlashAction::HorizontalRule => commands::insert_block(&clean, pos..pos, "---", 3),
         SlashAction::Image => return None,

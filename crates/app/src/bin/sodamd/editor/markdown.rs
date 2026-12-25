@@ -1177,9 +1177,18 @@ fn sweep(text: &str, raw: &[(Range<usize>, Style)]) -> Vec<Span> {
         previous = Some(at);
     }
     // Text events in a code block can end on the block's last newline, while
-    // the block range itself was already trimmed; cut it only once the pieces
-    // are merged, so internal newlines stay inside the block's span.
-    for span in &mut spans {
+    // the block range itself was already trimmed; trim trailing line breaks
+    // only where a span does not continue immediately into another code-block
+    // span, so empty/trailing blank lines inside a fenced block stay joined.
+    for i in 0..spans.len() {
+        let continues_code = spans[i].style.code_block
+            && spans.get(i + 1).is_some_and(|next| {
+                next.style.code_block && next.range.start == spans[i].range.end
+            });
+        if continues_code {
+            continue;
+        }
+        let span = &mut spans[i];
         while span.range.end > span.range.start
             && matches!(text.as_bytes()[span.range.end - 1], b'\n' | b'\r')
         {
@@ -1464,8 +1473,63 @@ mod tests {
                     style.code_block = true;
                     style.marker = true;
                 }),
-                styled(7..20, |style| style.code_block = true),
+                styled(7..21, |style| style.code_block = true),
                 styled(21..24, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+            ],
+        );
+    }
+
+    #[test]
+    fn empty_and_trailing_blank_fenced_code_blocks_stay_contiguous() {
+        assert_spans(
+            "```\n\n```",
+            &[
+                styled(0..3, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+                styled(3..5, |style| style.code_block = true),
+                styled(5..8, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+            ],
+        );
+        assert_spans(
+            "```\ncode\n\n```\n",
+            &[
+                styled(0..3, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+                styled(3..10, |style| style.code_block = true),
+                styled(10..13, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+            ],
+        );
+        assert_spans(
+            "```\na\n```\n```\nb\n```",
+            &[
+                styled(0..3, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+                styled(3..6, |style| style.code_block = true),
+                styled(6..9, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+                styled(10..13, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+                styled(13..16, |style| style.code_block = true),
+                styled(16..19, |style| {
                     style.code_block = true;
                     style.marker = true;
                 }),

@@ -1850,6 +1850,26 @@ mod tests {
     }
 
     #[test]
+    fn empty_fenced_code_block_emits_a_single_code_band() {
+        for text in ["```\n\n```", "```\ncode\n\n```\n"] {
+            let spans = super::super::markdown::spans(text);
+            let galley = galley(text);
+            let code: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens(), &[])
+                .into_iter()
+                .filter(|band| band.kind == Kind::CodeBlock)
+                .collect();
+            assert_eq!(
+                code.len(),
+                1,
+                "expected one contiguous code band for {text:?}, got {code:?}"
+            );
+            let last_row = galley.rows.len() - usize::from(text.ends_with('\n'));
+            assert!(code[0].rect.top() <= galley.rows[0].rect.top() + 0.5);
+            assert!(code[0].rect.bottom() >= galley.rows[last_row - 1].rect.bottom() - 0.5);
+        }
+    }
+
+    #[test]
     fn h1_emits_a_heading_rule_band() {
         let text = "# Title\n\n## Subtitle\n";
         let spans = super::super::markdown::spans(text);
