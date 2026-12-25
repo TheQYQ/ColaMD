@@ -489,15 +489,16 @@ mod win {
         ok != 0 && code == STILL_ACTIVE
     }
 
-    /// ShellExecute returns a value <= 32 when no print handler accepted.
-    pub fn print_pdf(path: &Path) -> Result<(), super::PrintError> {
-        let operation = wide(OsStr::new("print"));
+    /// Runs `verb` on `path` through the shell. ShellExecute returns a value
+    /// above 32 only when a handler accepted the request.
+    fn shell_execute(verb: &str, path: &Path) -> isize {
+        let operation = wide(OsStr::new(verb));
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let file = wide(&strip_verbatim_prefix(&canonical));
         // SAFETY: both UTF-16 buffers are NUL-terminated and live through the
         // call; null parent/parameters/directory pointers are accepted by
-        // ShellExecuteW for this operation.
-        let result = unsafe {
+        // ShellExecuteW for these operations.
+        unsafe {
             ShellExecuteW(
                 0,
                 operation.as_ptr(),
@@ -506,8 +507,14 @@ mod win {
                 std::ptr::null(),
                 0,
             )
-        };
-        if result > 32 {
+        }
+    }
+
+    /// Hands a PDF to its handler: the registered print verb when the handler
+    /// has one (Acrobat, Foxit and the like). Edge and Chrome register none
+    /// for PDFs, so the file falls back to the default viewer to print from.
+    pub fn print_pdf(path: &Path) -> Result<(), super::PrintError> {
+        if shell_execute("print", path) > 32 || shell_execute("open", path) > 32 {
             Ok(())
         } else {
             Err(super::PrintError::Shell)
