@@ -1319,6 +1319,7 @@ fn segment_editor(
     } else {
         &mut local
     };
+    table_grid::track_widget(grid, widget_id);
     let output = TextEdit::multiline(text)
         .id(widget_id)
         .font(FontId::new(font_size, FontFamily::Proportional))
@@ -1447,6 +1448,18 @@ pub fn text_replaced(ctx: &egui::Context, id: egui::Id, selection: Option<Range<
 
 pub fn reset_state(ctx: &egui::Context, id: egui::Id) {
     table_grid::reset(ctx, id);
+}
+
+/// Removes every egui memory entry associated with a closed tab so its undo
+/// snapshots, cached spans, virtual heights, and segment/cell widgets are freed.
+pub fn clear_state(ctx: &egui::Context, id: egui::Id) {
+    table_grid::clear(ctx, id);
+    ctx.data_mut(|data| {
+        data.remove::<TextEditState>(id);
+        data.remove::<Arc<CachedSpans>>(id.with("markdown-spans"));
+        data.remove::<VirtualCache>(virtual_cache_id(id));
+        data.remove::<usize>(egui::Id::new(("typewriter", id)));
+    });
 }
 
 pub fn is_segmented(ctx: &egui::Context, id: egui::Id) -> bool {
@@ -3912,6 +3925,76 @@ mod tests {
             clip,
             margin
         ));
+    }
+
+    #[test]
+    fn clear_state_removes_tab_entries_from_egui_memory() {
+        let ctx = egui::Context::default();
+        let id = edit_id(99);
+        let seg_id = table_grid::segment_id(id, 0, 0);
+        let cell_id = table_grid::cell_id(
+            id,
+            0,
+            table_model::CellLocation {
+                table: 0,
+                row: 0,
+                col: 0,
+            },
+        );
+        TextEditState::default().store(&ctx, id);
+        TextEditState::default().store(&ctx, seg_id);
+        TextEditState::default().store(&ctx, cell_id);
+        let mut grid = table_grid::GridState::default();
+        table_grid::track_widget(&mut grid, seg_id);
+        table_grid::track_widget(&mut grid, cell_id);
+        table_grid::store_state(&ctx, id, grid);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                id.with("markdown-spans"),
+                std::sync::Arc::new(super::CachedSpans {
+                    revision: 1,
+                    source_mode: false,
+                    text: std::sync::Arc::from("x"),
+                    spans: std::sync::Arc::new(Vec::new()),
+                    links: std::sync::Arc::new(Vec::new()),
+                }),
+            );
+            data.insert_temp(virtual_cache_id(id), super::VirtualCache::default());
+            data.insert_temp(egui::Id::new(("typewriter", id)), 3usize);
+        });
+
+        super::clear_state(&ctx, id);
+
+        assert!(TextEditState::load(&ctx, id).is_none());
+        assert!(TextEditState::load(&ctx, seg_id).is_none());
+        assert!(TextEditState::load(&ctx, cell_id).is_none());
+        assert!(ctx
+            .data(|data| data.get_temp::<std::sync::Arc<super::CachedSpans>>(id.with("markdown-spans")))
+            .is_none());
+        assert!(ctx
+            .data(|data| data.get_temp::<super::VirtualCache>(virtual_cache_id(id)))
+            .is_none());
+        assert!(ctx
+            .data(|data| data.get_temp::<usize>(egui::Id::new(("typewriter", id))))
+            .is_none());
+    }
+
+    #[test]
+    fn invalidate_clears_previous_epoch_widget_states() {
+        let ctx = egui::Context::default();
+        let id = edit_id(100);
+        let seg_id = table_grid::segment_id(id, 0, 1);
+        TextEditState::default().store(&ctx, seg_id);
+        let mut grid = table_grid::GridState::default();
+        table_grid::track_widget(&mut grid, seg_id);
+        table_grid::store_state(&ctx, id, grid);
+
+        table_grid::invalidate(&ctx, id, None);
+
+        let after = table_grid::load_state(&ctx, id);
+        assert_eq!(after.epoch, 1);
+        assert!(after.tracked.is_empty());
+        assert!(TextEditState::load(&ctx, seg_id).is_none());
     }
 
     #[test]

@@ -613,6 +613,8 @@ struct Shell {
     resize: Option<egui::viewport::ResizeDirection>,
     /// Whether the native window chrome was applied; it needs a window.
     chrome_applied: bool,
+    /// Closed tab ids whose egui memory entries will be purged on the next frame.
+    evicted_tabs: Vec<u64>,
 }
 
 impl Shell {
@@ -706,6 +708,7 @@ impl Shell {
             export_status: None,
             resize: None,
             chrome_applied: false,
+            evicted_tabs: Vec::new(),
         }
     }
 
@@ -1281,7 +1284,8 @@ impl Shell {
     }
 
     fn remove_tab(&mut self, index: usize) {
-        self.tabs.remove(index);
+        let removed = self.tabs.remove(index);
+        self.evicted_tabs.push(removed.id);
         self.active = self.active.and_then(|active| match active.cmp(&index) {
             Ordering::Greater => Some(active - 1),
             Ordering::Equal if self.tabs.is_empty() => None,
@@ -1289,6 +1293,12 @@ impl Shell {
             Ordering::Less => Some(active),
         });
         self.focus = self.active.is_some();
+    }
+
+    fn flush_evicted_tabs(&mut self, ctx: &egui::Context) {
+        for id in self.evicted_tabs.drain(..) {
+            editor::clear_state(ctx, editor::edit_id(id));
+        }
     }
 
     /// Saves the active tab, asking where to put one that was never saved.
@@ -4538,6 +4548,7 @@ impl eframe::App for Shell {
         ) {
             return;
         }
+        self.flush_evicted_tabs(ctx);
         if !self.chrome_applied {
             // The window is only shown after the first frame, so this retries.
             self.chrome_applied = chrome::apply();
@@ -5953,5 +5964,22 @@ mod tests {
         assert_eq!(disk.as_deref(), Some("updated"));
         assert!(shell.prompt.is_none());
         assert_eq!(shell.tree_delete, Some(path));
+    }
+
+    #[test]
+    fn remove_tab_schedules_and_flushes_editor_state_cleanup() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let tab = Tab::new(77);
+        let id = editor::edit_id(tab.id);
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        egui::widgets::text_edit::TextEditState::default().store(&ctx, id);
+
+        shell.remove_tab(0);
+        assert_eq!(shell.evicted_tabs, vec![77]);
+        shell.flush_evicted_tabs(&ctx);
+        assert!(shell.evicted_tabs.is_empty());
+        assert!(egui::widgets::text_edit::TextEditState::load(&ctx, id).is_none());
     }
 }

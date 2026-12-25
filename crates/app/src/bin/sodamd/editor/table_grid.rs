@@ -48,6 +48,9 @@ pub struct GridState {
     pub active_range: Option<Range<usize>>,
     /// What the active widget's own undo history was last drawn against.
     pub(super) history: Option<HistoryAnchor>,
+    /// Segment and cell widget ids rendered in the current epoch, purged when
+    /// the epoch advances or the tab closes so old `TextEditState`s do not leak.
+    pub(super) tracked: Vec<Id>,
 }
 
 /// The widget text and document span an undo history belongs to.
@@ -96,9 +99,38 @@ pub fn request_selection(ctx: &egui::Context, id: Id, range: Range<usize>, focus
     store_state(ctx, id, state);
 }
 
+pub(super) fn track_widget(state: &mut GridState, widget: Id) {
+    if !state.tracked.contains(&widget) {
+        state.tracked.push(widget);
+    }
+}
+
+fn purge_tracked(ctx: &egui::Context, tracked: Vec<Id>) {
+    if tracked.is_empty() {
+        return;
+    }
+    ctx.data_mut(|data| {
+        for widget in tracked {
+            data.remove::<TextEditState>(widget);
+        }
+    });
+}
+
+/// Removes all persisted table/segment state and tracked widget buffers for `id`.
+pub fn clear(ctx: &egui::Context, id: Id) {
+    let tracked = ctx
+        .data_mut(|data| data.get_temp::<GridState>(state_id(id)))
+        .map(|state| state.tracked)
+        .unwrap_or_default();
+    purge_tracked(ctx, tracked);
+    ctx.data_mut(|data| data.remove::<GridState>(state_id(id)));
+}
+
 /// Invalidates widget ids after a command changed the table's shape or source.
 pub fn invalidate(ctx: &egui::Context, id: Id, selection: Option<Range<usize>>) {
     let mut state = load_state(ctx, id);
+    let tracked = std::mem::take(&mut state.tracked);
+    purge_tracked(ctx, tracked);
     state.epoch = state.epoch.wrapping_add(1);
     state.active_cell = None;
     state.active_segment = None;
@@ -112,7 +144,9 @@ pub fn invalidate(ctx: &egui::Context, id: Id, selection: Option<Range<usize>>) 
 }
 
 pub fn reset(ctx: &egui::Context, id: Id) {
-    let epoch = load_state(ctx, id).epoch.wrapping_add(1);
+    let prev = load_state(ctx, id);
+    purge_tracked(ctx, prev.tracked);
+    let epoch = prev.epoch.wrapping_add(1);
     store_state(
         ctx,
         id,
@@ -468,6 +502,7 @@ fn show_cell(
         } else {
             &mut raw
         };
+        track_widget(state, widget_id);
         let response = TextEdit::multiline(text)
             .id(widget_id)
             .font(font)
