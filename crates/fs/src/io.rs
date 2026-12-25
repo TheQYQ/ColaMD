@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// How many sibling temp names to try before giving up.
+const TEMP_ATTEMPTS: usize = 16;
+
 /// Reads a file and decodes its text content.
 pub fn read_text_file(path: &Path) -> io::Result<crate::encoding::DetectedEncoding> {
     let bytes = std::fs::read(path)?;
@@ -22,17 +25,6 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
     let filename = path.file_name().unwrap_or_default();
 
-    // Temp file in the same directory (rename across filesystems fails).
-    // A pid + counter suffix keeps concurrent writers (other SodaMD windows,
-    // another app's sibling temp file) from clobbering each other's temp.
-    let mut temp_path = parent.to_path_buf();
-    temp_path.push(format!(
-        ".{}.{}.{}.tmp",
-        filename.to_string_lossy(),
-        std::process::id(),
-        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     // Create the temp file with the target's mode (or 0o600 when new) so a
@@ -46,18 +38,37 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
         options.mode(mode);
     }
 
-    let result = options
-        .open(&temp_path)
-        .and_then(|mut file| {
-            file.write_all(data)?;
-            file.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&temp_path, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp_path);
+    // Temp file in the same directory (rename across filesystems fails).
+    // A pid + counter suffix keeps concurrent writers (other SodaMD windows,
+    // another app's sibling temp file) from clobbering each other's temp. A
+    // name that is already taken belongs to someone else: it is left alone
+    // and the next counter value is tried.
+    let mut taken = None;
+    for _ in 0..TEMP_ATTEMPTS {
+        let mut temp_path = parent.to_path_buf();
+        temp_path.push(format!(
+            ".{}.{}.{}.tmp",
+            filename.to_string_lossy(),
+            std::process::id(),
+            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut file = match options.open(&temp_path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                taken = Some(error);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let written = file.write_all(data).and_then(|()| file.sync_all());
+        drop(file);
+        let result = written.and_then(|()| std::fs::rename(&temp_path, path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp_path);
+        }
+        return result;
     }
-
-    result
+    Err(taken.unwrap_or_else(|| io::Error::other("no free temp file name")))
 }
 
 #[cfg(test)]
@@ -129,6 +140,23 @@ mod tests {
 
         assert_eq!(std::fs::read_to_string(&neighbour).unwrap(), "keep");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "note");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn atomic_write_leaves_a_taken_temp_name_alone() {
+        let dir = std::env::temp_dir().join(format!("sodamd-fs-taken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("note.md");
+        let next = TEMP_COUNTER.load(Ordering::Relaxed);
+        let taken = dir.join(format!(".note.md.{}.{}.tmp", std::process::id(), next));
+        std::fs::write(&taken, "keep").unwrap();
+
+        atomic_write(&path, b"new").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "keep");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

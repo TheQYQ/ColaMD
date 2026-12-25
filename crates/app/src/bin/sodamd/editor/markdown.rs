@@ -569,7 +569,9 @@ pub fn images(text: &str) -> Vec<Image> {
         let Some(slice) = text.get(range.clone()) else {
             continue;
         };
-        let Some(close) = slice.find("](") else {
+        // The alt text may hold brackets of its own (`![a [b](c)](d)`), so
+        // the destination starts after the bracket that closes the alt.
+        let Some(close) = alt_close(slice) else {
             continue;
         };
         // A title may follow the destination: `![alt](path "title")`.
@@ -586,6 +588,31 @@ pub fn images(text: &str) -> Vec<Image> {
         });
     }
     images
+}
+
+/// The byte index of the `]` closing the alt text of the image at the start
+/// of `slice` (`![...`), when a `(` follows it directly.
+fn alt_close(slice: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut escaped = false;
+    for (at, ch) in slice.char_indices().skip(2) {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return slice[at + 1..].starts_with('(').then_some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Length of the destination at the start of `inner`, the part of an inline
@@ -1428,6 +1455,14 @@ mod tests {
         assert!(images("no images\n").is_empty());
         // A link is not an image.
         assert!(images("a [link](x.md) only\n").is_empty());
+    }
+
+    #[test]
+    fn images_take_the_target_after_a_nested_alt() {
+        let text = "![foo [bar](/url)](/url2)\n";
+        let found = images(text);
+        assert_eq!(found.len(), 1);
+        assert_eq!(&text[found[0].target.clone()], "/url2");
     }
 
     #[test]

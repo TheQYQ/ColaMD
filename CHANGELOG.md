@@ -85,6 +85,26 @@ and this project adheres to
 
 ### Fixed
 
+- **Audit fixes (batches 1–3)**:
+  - Deleting a folder asks about every unsaved tab under it, not just the
+    first; restoring a recovery buffer whose file cannot be opened keeps the
+    text as a new document instead of writing it into the active tab; a
+    failing autosave reports once per edit instead of re-opening the error
+    dialog every two seconds; the outline sidebar no longer swallows pending
+    jumps from the find bar, folder search or undo/redo.
+  - Print falls back to opening the PDF with the default viewer when the
+    system has no `print` verb for PDFs (Edge and Chrome register none).
+  - Inserting a row below a table header puts it under the delimiter row;
+    toggling a list recognises any numbering, bullet character, task box or
+    nesting and converts other list kinds in place; task status only flips a
+    checkbox that opens a list item; heading commands rewrite setext headings
+    cleanly; image targets are read after a nested alt closes.
+  - The standalone HTML export sanitizer ends tags outside quoted attribute
+    values and decodes character references before checking script schemes;
+    `atomic_write` leaves a taken temp name alone and retries the next
+    counter; outline titles keep a literal `<!--` inside code spans; the
+    context menu's Table submenu uses the shared table check; the window
+    title refreshes after a file rename.
 - **Data safety**: UTF-16LE/BE save corruption (`encode_text`), delete
   confirmation ordering after unsaved-changes prompt, `Pending` tab keying by
   id, modal shortcut blocking, Windows `GetWindowLongW` return type, hardened

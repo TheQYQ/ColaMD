@@ -2108,6 +2108,8 @@ impl Shell {
                         for (index, moved) in moving {
                             self.tabs[index].moved_to(moved);
                         }
+                        // The file name is in the window title; let it refresh.
+                        self.titled = None;
                         self.expanded = self
                             .expanded
                             .iter()
@@ -7108,6 +7110,27 @@ mod tests {
             });
         });
         assert!(shell.jump.is_some(), "the pending jump must survive");
+    }
+
+    #[test]
+    fn renaming_the_active_file_refreshes_the_window_title() {
+        let dir = std::env::temp_dir().join(format!("sodamd-rename-title-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let old = dir.join("old.md");
+        std::fs::write(&old, "text").expect("seed file");
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(old.clone());
+        shell.titled = Some(shell.tabs[0].id);
+        shell.apply_tree_edit(
+            TreeEdit::Rename {
+                path: old.clone(),
+                name: "old.md".to_owned(),
+            },
+            "new.md",
+        );
+        assert!(shell.titled.is_none());
+        assert_eq!(shell.tabs[0].name("untitled"), "new.md");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

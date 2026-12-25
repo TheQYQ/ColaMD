@@ -3,12 +3,20 @@
 > **日期**：2026-12-26
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.4.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（608 项测试通过、6 项忽略）。
+> workspace 版本 0.4.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（623 项测试通过、6 项忽略）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-26）
+
+- **2026-12-26：审计缺陷修复（批次 1–3，15 条）。**
+  - 只读审视全仓库确认 21 条缺陷（8 Medium + 13 Low），本次修复其中 15 条，分三个分支合并回 `develop`：
+    - `fix/audit-batch1-safety`（P1 数据安全与交互）：① 删除文件夹逐个询问目录下所有未保存标签（`Shell::dirty_under`/`has_dirty_under` 统一 `prompted()`、树菜单与 `resolve_prompt` 的判定）；② 大纲页签下 `outline()` 不再无条件覆盖 `self.jump`（查找下一个/替换、文件夹搜索、撤销重做的跳转恢复，实机对照确认）；③ 自动保存失败的标签按 `(id, revision)` 记住，文本未变不再重试（不再每 2 秒重弹错误框，实机确认）；④ 崩溃恢复只在活动标签正是恢复条目所指文件时才写入，打开失败时落到新建未命名标签，不再覆盖无关标签。
+    - `fix/audit-batch2-behavior`（P2 功能错误）：⑤ 打印先试 `print` 动词，失败回退 `open` 用默认阅读器打开（Edge/Chrome 的 PDF ProgID 没有 `print` 动词，注册表实证）；⑥ `TableEdit::RowBelow` 在表头行把新行插到分隔行之后；⑦ `toggle_line_prefix` 按列表"族"匹配（任意编号/项目符号/任务框/嵌套/引用层级），其他列表类型原地转换而不是叠加标记；⑧ 独立 HTML 导出的 raw HTML 净化改为引号感知找标签结尾，并在解码字符引用、去掉 ASCII 空白/控制字符后判协议（`javascript&colon;`、`java&#115;cript:` 等）。
+    - `fix/audit-batch3-minor`（P3 小修）：⑫ `images()` 按配平括号找 alt 结尾（`![a [b](c)](d)` 取 `d`）；⑬ `toggle_task` 只翻转行首列表项的任务框；⑭ 标题命令把 setext 标题（`===`/`---`）重写为单行 ATX 或纯文本；⑮ 文件树重命名后清 `titled` 刷新窗口标题；⑯ `atomic_write` 只删自己创建的临时文件，临时名被占用时换下一个计数重试；⑲ 大纲 `strip_html_comments` 复用 `find_outside_code`，代码段内的 `<!--` 不再截断标题；㉑ 右键菜单的 Table 子菜单改用 `commands::in_table` 判定。
+  - 未纳入本次（见下方「已知限制」）：⑨ 大纲不收引用块/列表内标题、⑩ 列表项内表格删首列吃掉列表标记、⑪ `tables()` 与 GFM 表头前导管道规则差异；⑰ 旧编码保存不可表示字符写 `&#NNNN;`、⑱ 无 BOM 的 UTF-16 视为二进制（与原版一致）、⑳ 冲突对话框 Esc=保留我的。
+  - **验证**：三个分支各自四道门禁 `fmt=0 clippy=0 test=0 build=0`，合并回 `develop` 后复跑同样全绿；workspace 测试 **623 passed / 0 failed / 6 ignored**（新增 15 个回归测试）；GFM 一致性断言不变（块树往返 672/672、HTML ≥ 664）。批次 1 的 ②③ 用 `%TEMP%\sodamd-work\gui-probe.ps1`（隔离 `SODAMD_CONFIG_DIR`）实机复核通过。
 
 - **2026-12-26：CI 转绿、PR #263 与遗留清理。**
   - **Linux clippy**：推送 `develop` 后 `Clippy (ubuntu-latest)` 失败（[run 51820959992](https://github.com/TheQYQ/SodaMD/actions/runs/51820959992)，其余 15 个 job 通过）。`chrome.rs` 的 `HitZone` 与 `hit_test_zone`（`c744174` 引入）只在 `#[cfg(windows)]` 的 `mod win` 和测试里使用，Linux 的非测试构建里是 dead code，在 `-D warnings` 下成为错误；Windows 上 clippy 正常，本机也没装 Linux 目标。修复：两项加 `#[cfg(any(windows, test))]`（`850de6e`）。
@@ -380,7 +388,11 @@ SodaMD/
   或重排后小于该值）与单个字形宽于可用宽度时可能右溢出。
 - **IME**：组合输入守卫已有自动化状态机测试（见 `main.rs` 末尾测试，含微软拼音的候选选择与整句提交序列 `ime_ms_pinyin_*`），尚未在真实微软拼音下完成实机回归。
 - **Enter 续写**：仅在疑似表格时线性扫描前文，未在列表项内嵌 HTML 块等更罕见组合上建模。
-- **大纲**：表格识别是近似模型（表体遇到不含 `|` 的行即结束，与 pulldown-cmark 对无管道表体行的处理不同）。
+- **大纲**：表格识别是近似模型（表体遇到不含 `|` 的行即结束，与 pulldown-cmark 对无管道表体行的处理不同）；不收引用块/列表项内的标题（`> # 标题`、`- # 标题`，编辑器自身按 pulldown-cmark 渲染为标题，两边不一致，待办）。
+- **编码保存**：打开时保留原编码；保存时无法用该编码表示的字符被 `encoding_rs` 写成 `&#NNNN;` 数字字符引用（在 Markdown 渲染里仍显示原字符，但编辑器里是字面量）；无 BOM 的 UTF-16 文件按二进制拒绝打开（与原版 Electron 一致）。
+- **打印**：Ctrl+P 生成的 PDF 交给系统 shell：注册了 `print` 动词的 PDF 处理器（Acrobat、Foxit 等）直接打印；没有的（Edge、Chrome）回退为用默认阅读器打开。系统 PDF 关联本身损坏时两种动词都会失败并报错。
+- **表格边界**：列表项内的表格删除首列时，列表标记会被当作首个单元格一起删掉（`table_model::parse_row` 把容器前缀算进首格）；`tables()` 对"表头行无前导 `|` 且紧跟段落行"或"标题行含 `|`"的判定比 GFM 宽松（待办）。
+- **冲突对话框**：按 Esc 等同"保留我的"（与点 Keep mine 相同）；自动保存开启时下一次保存会覆盖外部修改。
 - **窗口**：Windows 上的原生缩放边框、标题栏（Aero Snap）与 DWM 阴影已由 `chrome.rs` 的 Win32 子类补上（`c744174`），并实测了 `WM_NCHITTEST` 命中结果；拖到屏幕边缘的吸附过程与阴影效果尚未实机点验。非 Windows 平台仍走 egui 自绘的拖动与缩放兜底。
 - **性能与虚拟化范围**：视口虚拟化已把含表格 5MB 文档的官方 7 样本启动中位数降到 900.9 ms、settle 工作集降到 107.4 MiB、关闭降到 102 ms（单机 release，非跨机器门槛）；目前只对含表格的非源码文档生效，无表格大文档仍走整篇 `text_view`。启动首帧（5MB 约 0.6 s）是当前剩余主要启动成本；旧的 debug/release 基线仅作历史对照。详见 [视口虚拟化报告](benchmarks/2026-12-24-viewport-virtualization.md)、[P1 复核](benchmarks/2026-12-24-p1-recheck.md)、[debug 基线](benchmarks/2026-12-23-baseline.md) 与 [release 报告](benchmarks/2026-12-23-release-profile.md)。
 - **版本历史**：每文档最多保留最近 50 份快照，超出部分会被删除，不能当作无限归档；需要长期保留时应另存或纳入备份。
