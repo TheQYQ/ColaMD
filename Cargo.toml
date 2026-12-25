@@ -29,3 +29,14 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# The release profile is what the Windows installer ships, so it is tuned for
+# size and speed: one compilation unit plus fat LTO lets the linker drop
+# duplicated code across crates, and `strip = "debuginfo"` drops the DWARF
+# debug info while keeping the symbol table, so a crash still produces a
+# readable backtrace. `panic = "abort"` is deliberately not set: the unwind
+# tables cost little and the diagnostics are worth more than the bytes.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "debuginfo"
