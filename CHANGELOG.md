@@ -117,6 +117,12 @@ and this project adheres to
   contiguous band; a code block inserted with an empty selection is isolated
   from neighbouring blocks by blank lines, and a code-block band no longer
   bleeds over the list item that follows it.
+- Linux builds: `HitZone` and `hit_test_zone` in `chrome.rs` are gated with
+  `#[cfg(any(windows, test))]`, so `Clippy (ubuntu-latest)` no longer fails
+  on dead code under `-D warnings`.
+- The quarantine rollback test asserts that nothing stays quarantined instead
+  of requiring the best-effort directory cleanup to succeed; it failed
+  intermittently on Windows.
 
 ## [0.4.0] - 2026-12-24
 
