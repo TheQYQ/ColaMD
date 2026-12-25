@@ -1279,6 +1279,66 @@ impl Shell {
         )
     }
 
+    /// Wraps non-empty selections on delimiter typing or web URL paste.
+    fn editor_text_hooks(&mut self, ctx: &egui::Context) {
+        if self.readonly
+            || self.source
+            || self.modal_open()
+            || self.palette.open
+            || self.ime_composing
+            || self.editor_menu.is_some()
+        {
+            return;
+        }
+        let Some(tab_id) = self.active_tab().map(|tab| tab.id) else {
+            return;
+        };
+        let id = editor::edit_id(tab_id);
+        if !editor::has_text_focus(ctx, id) {
+            return;
+        }
+        let selection = editor::selection(ctx, id);
+        if selection.start >= selection.end {
+            return;
+        }
+        let Some(text_snapshot) = self.active_tab().map(|tab| tab.text.clone()) else {
+            return;
+        };
+        let outcome = ctx.input_mut(|input| {
+            if let Some(pos) = input.events.iter().position(|event| {
+                matches!(event, Event::Paste(pasted)
+                    if paste_url_as_link(&text_snapshot, selection.clone(), pasted).is_some())
+            }) && let Event::Paste(pasted) = input.events.remove(pos)
+            {
+                return paste_url_as_link(&text_snapshot, selection.clone(), &pasted);
+            }
+            if let Some(pos) = input
+                .events
+                .iter()
+                .position(|event| matches!(event, Event::Text(ch) if wrap_pair(ch).is_some()))
+                && let Event::Text(ch) = input.events.remove(pos)
+                && let Some((open, close)) = wrap_pair(&ch)
+            {
+                return Some(wrap_selection_text(
+                    &text_snapshot,
+                    selection.clone(),
+                    open,
+                    close,
+                ));
+            }
+            None
+        });
+        if let Some(outcome) = outcome
+            && let Some(tab) = self.active_tab_mut()
+        {
+            tab.text = outcome.text;
+            tab.edited();
+            editor::select_chars(ctx, id, outcome.selection, true);
+            editor::text_replaced(ctx, id, None);
+            editor::feed_undo(ctx, id, &tab.text);
+        }
+    }
+
     fn paste_image(&mut self, ctx: &egui::Context) {
         if !self.can_insert_image() || self.ime_composing {
             return;
@@ -1368,8 +1428,12 @@ impl Shell {
         {
             let normalized = raw_text.replace("\r\n", "\n");
             let selection = editor::selection(ctx, id);
+            let source_mode = self.source;
             if let Some(tab) = self.active_tab_mut() {
-                let outcome = insert_at(&tab.text, selection, &normalized);
+                let outcome = (!source_mode)
+                    .then(|| paste_url_as_link(&tab.text, selection.clone(), &normalized))
+                    .flatten()
+                    .unwrap_or_else(|| insert_at(&tab.text, selection, &normalized));
                 tab.text = outcome.text;
                 tab.edited();
                 editor::select_chars(ctx, id, outcome.selection, true);
@@ -3172,14 +3236,16 @@ impl Shell {
                 });
             return;
         }
-        // The section the caret is in: its heading is the last one above it.
+        // The section the caret is in when visible, otherwise the top visible line.
         let line = self.active_tab().map_or(0, |tab| {
             let caret = editor::selection(ui.ctx(), editor::edit_id(tab.id)).start;
-            tab.text
+            let caret_line = tab
+                .text
                 .chars()
                 .take(caret)
                 .filter(|char| *char == '\n')
-                .count()
+                .count();
+            active_outline_line(caret_line, tab.visible_lines.as_ref())
         });
         let current = headings
             .iter()
@@ -3256,6 +3322,7 @@ impl Shell {
                 typewriter: self.typewriter,
                 readonly: self.readonly,
                 virtualize: true,
+                lang: self.lang,
             };
             let images = &mut self.images;
             // The whole sheet, margins and all, moves through one viewport so
@@ -4321,6 +4388,88 @@ fn image_alt(image: &Path) -> String {
     }
 }
 
+/// Returns the opening/closing delimiters when `ch` triggers selection auto-wrap.
+fn wrap_pair(ch: &str) -> Option<(&'static str, &'static str)> {
+    match ch {
+        "`" => Some(("`", "`")),
+        "*" => Some(("*", "*")),
+        "~" => Some(("~", "~")),
+        "$" => Some(("$", "$")),
+        "\"" => Some(("\"", "\"")),
+        "[" => Some(("[", "]")),
+        "(" => Some(("(", ")")),
+        _ => None,
+    }
+}
+
+fn is_web_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.len() > 10
+        && (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+        && !trimmed.chars().any(char::is_whitespace)
+}
+
+/// Wraps `selection` with `open` / `close` while keeping the inner text selected.
+fn wrap_selection_text(
+    text: &str,
+    selection: Range<usize>,
+    open: &str,
+    close: &str,
+) -> commands::Outcome {
+    let chars = text.chars().count();
+    let start = selection.start.min(selection.end).min(chars);
+    let end = selection.start.max(selection.end).min(chars);
+    let bytes = byte_range(text, start..end);
+    let inner = &text[bytes.clone()];
+    let replacement = format!("{open}{inner}{close}");
+    let mut out = text.to_owned();
+    out.replace_range(bytes, &replacement);
+    let open_chars = open.chars().count();
+    commands::Outcome {
+        text: out,
+        selection: (start + open_chars)..(end + open_chars),
+    }
+}
+
+/// Turns pasting a web URL over a single-line non-URL selection into a Markdown link.
+fn paste_url_as_link(
+    text: &str,
+    selection: Range<usize>,
+    pasted: &str,
+) -> Option<commands::Outcome> {
+    if !is_web_url(pasted) {
+        return None;
+    }
+    let chars = text.chars().count();
+    let start = selection.start.min(selection.end).min(chars);
+    let end = selection.start.max(selection.end).min(chars);
+    if start >= end {
+        return None;
+    }
+    let bytes = byte_range(text, start..end);
+    let label = &text[bytes.clone()];
+    if label.contains(['\n', '\r']) || is_web_url(label) {
+        return None;
+    }
+    let url = pasted.trim();
+    let replacement = format!("[{label}]({url})");
+    let caret = start + replacement.chars().count();
+    let mut out = text.to_owned();
+    out.replace_range(bytes, &replacement);
+    Some(commands::Outcome {
+        text: out,
+        selection: caret..caret,
+    })
+}
+
+/// Uses the caret line when visible, otherwise the first line in the viewport.
+fn active_outline_line(caret_line: usize, visible: Option<&Range<usize>>) -> usize {
+    match visible {
+        Some(vis) if !vis.contains(&caret_line) => vis.start,
+        _ => caret_line,
+    }
+}
+
 /// Replaces the selected chars with `insert` and leaves the caret after it.
 fn insert_at(text: &str, selection: Range<usize>, insert: &str) -> commands::Outcome {
     let chars = text.chars().count();
@@ -4394,6 +4543,7 @@ impl eframe::App for Shell {
         self.autosave();
         self.schedule_dirty_repaints(ctx);
         self.shortcuts(ctx);
+        self.editor_text_hooks(ctx);
         self.paste_image(ctx);
         if self.focus && ctx.input(|input| input.focused) {
             if let Some(tab) = self.active_tab() {
@@ -5472,6 +5622,38 @@ mod tests {
             shell.editor_context_menu(ctx, &tokens);
         });
         assert!(shell.editor_menu.is_none());
+    }
+
+    #[test]
+    fn wrap_selection_and_double_star_preserve_inner_selection() {
+        let first = wrap_selection_text("hello world", 0..5, "*", "*");
+        assert_eq!(first.text, "*hello* world");
+        assert_eq!(first.selection, 1..6);
+        let second = wrap_selection_text(&first.text, first.selection, "*", "*");
+        assert_eq!(second.text, "**hello** world");
+        assert_eq!(second.selection, 2..7);
+    }
+
+    #[test]
+    fn paste_url_as_link_handles_valid_and_rejected_cases() {
+        let linked = paste_url_as_link("click docs now", 6..10, "https://example.com/guide")
+            .expect("should link");
+        assert_eq!(linked.text, "click [docs](https://example.com/guide) now");
+        assert_eq!(linked.selection.start, linked.selection.end);
+        assert!(paste_url_as_link("docs", 0..4, "plain text").is_none());
+        assert!(paste_url_as_link("a\nb", 0..3, "https://example.com").is_none());
+        assert!(
+            paste_url_as_link("https://a.example", 0..17, "https://b.example").is_none(),
+            "do not wrap a URL with another URL"
+        );
+    }
+
+    #[test]
+    fn active_outline_line_tracks_scroll_when_caret_leaves_viewport() {
+        assert_eq!(active_outline_line(5, Some(&(2..12))), 5);
+        assert_eq!(active_outline_line(2, Some(&(10..30))), 10);
+        assert_eq!(active_outline_line(40, Some(&(10..30))), 10);
+        assert_eq!(active_outline_line(7, None), 7);
     }
 
     #[test]

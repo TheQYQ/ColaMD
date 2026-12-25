@@ -106,6 +106,10 @@ pub struct Strings {
     pub item_task_list: &'static str,
     pub item_task_status: &'static str,
     pub item_block_quote: &'static str,
+    /// Action button revealed on code blocks to copy the block body.
+    pub copy_code: &'static str,
+    /// Temporary confirmation label shown after copying a code block.
+    pub copied_code: &'static str,
     pub item_code_block: &'static str,
     pub item_math_block: &'static str,
     pub item_horizontal_rule: &'static str,
@@ -422,6 +426,8 @@ pub static EN: Strings = Strings {
     item_task_list: "Task List",
     item_task_status: "Task Status",
     item_block_quote: "Block Quote",
+    copy_code: "Copy",
+    copied_code: "Copied",
     item_code_block: "Code Block",
     item_math_block: "Math Block",
     item_horizontal_rule: "Horizontal Rule",
@@ -605,6 +611,8 @@ pub static ZH: Strings = Strings {
     item_task_list: "任务列表",
     item_task_status: "任务状态",
     item_block_quote: "引用",
+    copy_code: "复制",
+    copied_code: "已复制",
     item_code_block: "代码块",
     item_math_block: "公式块",
     item_horizontal_rule: "水平分割线",
