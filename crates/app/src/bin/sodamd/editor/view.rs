@@ -140,6 +140,7 @@ struct CachedSpans {
     source_mode: bool,
     text: Arc<str>,
     spans: Arc<Vec<markdown::Span>>,
+    links: Arc<Vec<markdown::Link>>,
 }
 
 /// Parsing depends only on the buffer, not on caret, width or theme. Keeping
@@ -163,8 +164,29 @@ fn document_spans(
         source_mode,
         text: Arc::from(tab.text.as_str()),
         spans: Arc::new(parse_spans(&tab.text, source_mode)),
+        links: Arc::new(markdown::links(&tab.text)),
     });
     ctx.data_mut(|data| data.insert_temp(cache_id, parsed.clone()));
+    parsed
+}
+
+/// Stores already-parsed spans produced by `TextEdit`'s layouter during a
+/// keystroke frame so `parse_spans` and `syntax::highlight` do not run twice.
+fn store_reparsed_spans(
+    ctx: &egui::Context,
+    id: egui::Id,
+    tab: &Tab,
+    source_mode: bool,
+    spans: Vec<markdown::Span>,
+) -> Arc<CachedSpans> {
+    let parsed = Arc::new(CachedSpans {
+        revision: tab.revision,
+        source_mode,
+        text: Arc::from(tab.text.as_str()),
+        spans: Arc::new(spans),
+        links: Arc::new(markdown::links(&tab.text)),
+    });
+    ctx.data_mut(|data| data.insert_temp(id.with("markdown-spans"), parsed.clone()));
     parsed
 }
 
@@ -186,6 +208,7 @@ fn link_to_open(
 
 /// The link under `pointer`, if it lands on the drawn text of a `TextEdit`
 /// and inside an openable link label.
+#[cfg(test)]
 fn link_under_pointer(
     pointer: Pos2,
     galley: &Galley,
@@ -203,6 +226,29 @@ fn link_under_pointer(
     link_to_open(index, at)
 }
 
+/// Resolves the openable link under `char_index_pos` along with its local
+/// character range inside the displayed buffer (`global` narrows to a segment).
+fn hovered_link_span(
+    text: &str,
+    links: &[markdown::Link],
+    global: Option<&Range<usize>>,
+    char_index_pos: usize,
+) -> Option<(markdown::Link, Range<usize>)> {
+    let (slice, offset) = match global {
+        Some(range) => (text.get(range.clone())?, range.start),
+        None => (text, 0),
+    };
+    let slice_end = offset + slice.len();
+    let link = link_to_open(char_index_pos, |index| {
+        markdown::link_at_in(links, offset + byte_at(slice, index))
+    })?;
+    let local_start_byte = link.text.start.max(offset) - offset;
+    let local_end_byte = link.text.end.min(slice_end) - offset;
+    let start = char_index(slice, local_start_byte);
+    let end = start + slice.get(local_start_byte..local_end_byte)?.chars().count();
+    Some((link, start..end))
+}
+
 /// Opens the link under a Ctrl/Cmd+click on a `TextEdit` output, on read-only
 /// pages too. Plain clicks are left to the widget's caret and selection.
 /// Hovering a link draws a subtle underline beneath its rendered characters.
@@ -211,29 +257,21 @@ fn open_clicked_link(
     response: &egui::Response,
     galley: &Galley,
     galley_pos: Pos2,
-    at: impl Fn(usize) -> Option<markdown::Link>,
+    resolve: impl Fn(usize) -> Option<(markdown::Link, Range<usize>)>,
 ) {
     if let Some(pointer) = ui.ctx().pointer_hover_pos()
-        && let Some(link) = link_under_pointer(pointer, galley, galley_pos, &at)
+        && galley
+            .rect
+            .translate(galley_pos.to_vec2())
+            .contains(pointer)
+        && let Some((_link, range)) =
+            resolve(galley.cursor_from_pos(pointer - galley_pos).ccursor.index)
     {
         let color = ui.visuals().hyperlink_color;
         let stroke = Stroke::new(1.0_f32, color);
         let total = galley.text().chars().count();
-        let hit = galley.cursor_from_pos(pointer - galley_pos).ccursor.index;
-        let matches = |index: usize| at(index).is_some_and(|item| item.source == link.source);
-        let seed = if matches(hit) {
-            hit
-        } else {
-            hit.saturating_sub(1)
-        };
-        let mut start = seed;
-        while start > 0 && matches(start - 1) {
-            start -= 1;
-        }
-        let mut end = (seed + 1).min(total);
-        while end < total && matches(end) {
-            end += 1;
-        }
+        let start = range.start.min(total);
+        let end = range.end.min(total);
         let painter = ui.painter();
         let mut row_start = 0usize;
         for row in &galley.rows {
@@ -260,7 +298,11 @@ fn open_clicked_link(
     if response.clicked()
         && ui.input(|input| input.modifiers.command)
         && let Some(pointer) = ui.ctx().pointer_interact_pos()
-        && let Some(link) = link_under_pointer(pointer, galley, galley_pos, at)
+        && galley
+            .rect
+            .translate(galley_pos.to_vec2())
+            .contains(pointer)
+        && let Some((link, _)) = resolve(galley.cursor_from_pos(pointer - galley_pos).ccursor.index)
     {
         ui.ctx().open_url(egui::OpenUrl::same_tab(link.target));
     }
@@ -271,6 +313,7 @@ fn open_clicked_link(
 /// `global` is the segment's byte range in the whole `text`. Its widget uses
 /// character indices, so the boundary is converted to a byte offset within
 /// the segment and then shifted into the document.
+#[cfg(test)]
 fn segment_link(text: &str, global: &Range<usize>, char_index: usize) -> Option<markdown::Link> {
     let segment = text.get(global.clone())?;
     markdown::link_at(text, global.start + byte_at(segment, char_index))
@@ -410,14 +453,17 @@ fn text_view(
 
     let rows = reserved;
     let layouter_spans = spans.clone();
-    let mut layouter = move |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
-        let fallback;
+    let mut reparsed: Option<(String, Vec<markdown::Span>)> = None;
+    let mut layouter = |ui: &Ui, text: &str, width: f32| -> Arc<Galley> {
         let edited = text != &*layouter_spans.text;
         let spans = if edited {
-            // TextEdit applies input before reporting `changed`; only that
-            // one input frame needs parsing against the new buffer.
-            fallback = parse_spans(text, source);
-            fallback.as_slice()
+            // TextEdit applies input before reporting `changed`; save the
+            // reparsed spans so the caller reuses them after `show`.
+            let parsed = parse_spans(text, source);
+            reparsed = Some((text.to_owned(), parsed));
+            reparsed
+                .as_ref()
+                .map_or(&[][..], |(_, spans)| spans.as_slice())
         } else {
             layouter_spans.spans.as_slice()
         };
@@ -457,10 +503,22 @@ fn text_view(
         .lock_focus(true)
         .layouter(&mut layouter)
         .show(ui);
+    drop(layouter);
+    let mut spans = spans;
+    if !page.readonly && view.response.changed() {
+        tab.edited();
+        // Reuse the spans the layouter already computed on this keystroke frame.
+        spans = match reparsed {
+            Some((text, parsed)) if text == tab.text => {
+                store_reparsed_spans(ui.ctx(), id, tab, source, parsed)
+            }
+            _ => document_spans(ui.ctx(), id, tab, source),
+        };
+    }
     // Ctrl/Cmd+click opens the link under the pointer, including on read-only
     // pages. Clicks without the command modifier keep placing the caret.
     open_clicked_link(ui, &view.response, &view.galley, view.galley_pos, |index| {
-        markdown::link_at_char(&tab.text, index)
+        hovered_link_span(&tab.text, &spans.links, None, index)
     });
     // Typewriter mode: the caret's line stays in the middle of the view. Only
     // when the caret moved, so the view can still be scrolled by hand.
@@ -537,11 +595,6 @@ fn text_view(
             .pos_from_ccursor(CCursor::new(start))
             .translate(view.galley_pos.to_vec2());
         ui.scroll_to_rect(rect, Some(Align::Center));
-    }
-    if !page.readonly && view.response.changed() {
-        tab.edited();
-        // Publish the new revision for the task-box click later in this frame.
-        document_spans(ui.ctx(), id, tab, source);
     }
 }
 
@@ -649,14 +702,19 @@ impl VirtualCache {
     }
 }
 
+/// Maximum correction frames before a virtual scroll jump gives up.
+const MAX_VIRTUAL_SCROLL_FRAMES: u8 = 12;
+
 /// A jump keeps correcting its offset while newly measured items above the
 /// target change the virtual layout. It ends once the target has stayed
-/// centered for a few frames or the user takes over input.
+/// centered for a few frames, hits [`MAX_VIRTUAL_SCROLL_FRAMES`], or the user
+/// takes over input.
 #[derive(Clone)]
 struct VirtualScroll {
     range: Range<usize>,
     last_y: Option<f32>,
     stable: u8,
+    frames: u8,
     revision: u64,
     epoch: u64,
     pass: u64,
@@ -943,6 +1001,7 @@ fn segmented_view(
             range: jump.range.clone(),
             last_y: None,
             stable: 0,
+            frames: 0,
             revision,
             epoch: grid.epoch,
             pass,
@@ -1030,6 +1089,7 @@ fn segmented_view(
                     &item.range,
                     segment_index,
                     &document_spans.spans,
+                    &document_spans.links,
                     images,
                     tokens,
                     font_size,
@@ -1087,6 +1147,7 @@ fn segmented_view(
     if let Some(rect) = target_rect
         && let Some(scroll) = cache.scroll.as_mut()
     {
+        scroll.frames = scroll.frames.saturating_add(1);
         let y = rect.center().y;
         if scroll
             .last_y
@@ -1097,7 +1158,7 @@ fn segmented_view(
             scroll.stable = 0;
             scroll.last_y = Some(y);
         }
-        keep_scrolling = scroll.stable < 2;
+        keep_scrolling = scroll.stable < 2 && scroll.frames < MAX_VIRTUAL_SCROLL_FRAMES;
     }
     if keep_scrolling {
         if let Some(scroll) = cache.scroll.as_mut() {
@@ -1121,6 +1182,7 @@ fn segment_editor(
     global: &Range<usize>,
     index: usize,
     all_spans: &[markdown::Span],
+    all_links: &[markdown::Link],
     images: &mut Images,
     tokens: &Tokens,
     font_size: f32,
@@ -1264,6 +1326,7 @@ fn segment_editor(
     } else {
         &mut local
     };
+    table_grid::track_widget(grid, widget_id);
     let output = TextEdit::multiline(text)
         .id(widget_id)
         .font(FontId::new(font_size, FontFamily::Proportional))
@@ -1281,7 +1344,7 @@ fn segment_editor(
         &output.response,
         &output.galley,
         output.galley_pos,
-        |index| segment_link(&tab.text, global, index),
+        |index| hovered_link_span(&tab.text, all_links, Some(global), index),
     );
 
     draw_pictures(
@@ -1392,6 +1455,18 @@ pub fn text_replaced(ctx: &egui::Context, id: egui::Id, selection: Option<Range<
 
 pub fn reset_state(ctx: &egui::Context, id: egui::Id) {
     table_grid::reset(ctx, id);
+}
+
+/// Removes every egui memory entry associated with a closed tab so its undo
+/// snapshots, cached spans, virtual heights, and segment/cell widgets are freed.
+pub fn clear_state(ctx: &egui::Context, id: egui::Id) {
+    table_grid::clear(ctx, id);
+    ctx.data_mut(|data| {
+        data.remove::<TextEditState>(id);
+        data.remove::<Arc<CachedSpans>>(id.with("markdown-spans"));
+        data.remove::<VirtualCache>(virtual_cache_id(id));
+        data.remove::<usize>(egui::Id::new(("typewriter", id)));
+    });
 }
 
 pub fn is_segmented(ctx: &egui::Context, id: egui::Id) -> bool {
@@ -1527,6 +1602,12 @@ fn clamp_cursor(range: &CCursorRange, text: &str) -> CCursorRange {
         primary: CCursor::new(range.primary.index.min(max)),
         secondary: CCursor::new(range.secondary.index.min(max)),
     }
+}
+
+/// Lightweight key identifying the active editor widget whose undo/redo
+/// availability [`history_available`] reports, without cloning its undoer.
+pub fn history_key(ctx: &egui::Context, id: egui::Id) -> u64 {
+    table_grid::history_key(ctx, id)
 }
 
 /// Whether the page's undo and redo histories are non-empty right now.
@@ -1772,10 +1853,18 @@ fn pictures(
     pictures
 }
 
-/// The file an image destination names. Remote URLs are not files.
+/// The file an image destination names. Remote, UNC, and URI paths are not
+/// treated as local files to avoid unintended network/NTLM requests.
 fn resolve(base: Option<&Path>, destination: &str) -> Option<PathBuf> {
     let destination = destination.trim_matches(['<', '>']);
-    if destination.contains("://") {
+    let lower = destination.to_ascii_lowercase();
+    if destination.contains("://")
+        || destination.starts_with("//")
+        || destination.starts_with(r"\\")
+        || lower.starts_with(r"\\?\unc\")
+        || lower.starts_with("data:")
+        || lower.starts_with("file:")
+    {
         return None;
     }
     let path = Path::new(destination);
@@ -3366,6 +3455,42 @@ mod tests {
     }
 
     #[test]
+    fn virtual_scroll_stops_at_max_frames_cap() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let text = virtualization_text();
+        let target_line = text
+            .lines()
+            .position(|line| line == "FAR_TARGET_HEADING")
+            .unwrap();
+        let mut tab = crate::tabs::Tab::new(96);
+        tab.text = text;
+        let initial = Page {
+            virtualize: true,
+            ..Page::default()
+        };
+        let jump = Page {
+            jump: Some(Jump::Line(target_line)),
+            virtualize: true,
+            ..Page::default()
+        };
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, 0.0, vec![]);
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &jump, 0.02, vec![]);
+        let id = edit_id(tab.id);
+        ctx.data_mut(|data| {
+            let cache = data.get_temp_mut_or_default::<VirtualCache>(virtual_cache_id(id));
+            let scroll = cache.scroll.as_mut().expect("scroll active");
+            scroll.stable = 0;
+            scroll.last_y = Some(-10_000.0);
+            scroll.frames = super::MAX_VIRTUAL_SCROLL_FRAMES - 1;
+        });
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &initial, 0.04, vec![]);
+        assert!(virtual_scroll(&ctx, id).is_none());
+    }
+
+    #[test]
     fn document_edit_cancels_virtual_scroll_correction() {
         let ctx = egui::Context::default();
         crate::fonts::install(&ctx);
@@ -3836,6 +3961,22 @@ mod tests {
     }
 
     #[test]
+    fn resolve_rejects_unc_and_network_paths() {
+        let base = Path::new("docs");
+        for blocked in [
+            r"\\attacker\share\a.png",
+            "//attacker/share/a.png",
+            r"\\?\UNC\attacker\share\a.png",
+            "https://example.com/a.png",
+            "file://attacker/share/a.png",
+            "DATA:image/png;base64,AAAA",
+        ] {
+            assert_eq!(resolve(Some(base), blocked), None, "should block {blocked}");
+            assert_eq!(resolve(None, blocked), None, "should block {blocked}");
+        }
+    }
+
+    #[test]
     fn unmeasured_blocks_use_a_conservative_skip_margin() {
         let clip = Rect::from_min_size(egui::pos2(0.0, 1000.0), egui::vec2(800.0, 600.0));
         let margin = 300.0;
@@ -3857,5 +3998,185 @@ mod tests {
             clip,
             margin
         ));
+    }
+
+    #[test]
+    fn clear_state_removes_tab_entries_from_egui_memory() {
+        let ctx = egui::Context::default();
+        let id = edit_id(99);
+        let seg_id = table_grid::segment_id(id, 0, 0);
+        let cell_id = table_grid::cell_id(
+            id,
+            0,
+            table_model::CellLocation {
+                table: 0,
+                row: 0,
+                col: 0,
+            },
+        );
+        TextEditState::default().store(&ctx, id);
+        TextEditState::default().store(&ctx, seg_id);
+        TextEditState::default().store(&ctx, cell_id);
+        let mut grid = table_grid::GridState::default();
+        table_grid::track_widget(&mut grid, seg_id);
+        table_grid::track_widget(&mut grid, cell_id);
+        table_grid::store_state(&ctx, id, grid);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                id.with("markdown-spans"),
+                std::sync::Arc::new(super::CachedSpans {
+                    revision: 1,
+                    source_mode: false,
+                    text: std::sync::Arc::from("x"),
+                    spans: std::sync::Arc::new(Vec::new()),
+                    links: std::sync::Arc::new(Vec::new()),
+                }),
+            );
+            data.insert_temp(virtual_cache_id(id), super::VirtualCache::default());
+            data.insert_temp(egui::Id::new(("typewriter", id)), 3usize);
+        });
+
+        super::clear_state(&ctx, id);
+
+        assert!(TextEditState::load(&ctx, id).is_none());
+        assert!(TextEditState::load(&ctx, seg_id).is_none());
+        assert!(TextEditState::load(&ctx, cell_id).is_none());
+        assert!(
+            ctx.data(|data| data
+                .get_temp::<std::sync::Arc<super::CachedSpans>>(id.with("markdown-spans")))
+                .is_none()
+        );
+        assert!(
+            ctx.data(|data| data.get_temp::<super::VirtualCache>(virtual_cache_id(id)))
+                .is_none()
+        );
+        assert!(
+            ctx.data(|data| data.get_temp::<usize>(egui::Id::new(("typewriter", id))))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn invalidate_clears_previous_epoch_widget_states() {
+        let ctx = egui::Context::default();
+        let id = edit_id(100);
+        let seg_id = table_grid::segment_id(id, 0, 1);
+        TextEditState::default().store(&ctx, seg_id);
+        let mut grid = table_grid::GridState::default();
+        table_grid::track_widget(&mut grid, seg_id);
+        table_grid::store_state(&ctx, id, grid);
+
+        table_grid::invalidate(&ctx, id, None);
+
+        let after = table_grid::load_state(&ctx, id);
+        assert_eq!(after.epoch, 1);
+        assert!(after.tracked.is_empty());
+        assert!(TextEditState::load(&ctx, seg_id).is_none());
+    }
+
+    #[test]
+    fn link_at_in_matches_link_at_on_cjk_and_front_matter() {
+        let text = "---\ntitle: [ignored](https://front.example)\n---\n\n\
+                    中文 [链接](https://a.example) 与 [two](https://b.example) end\n";
+        let cached = super::markdown::links(text);
+        for (byte, _) in text.char_indices() {
+            assert_eq!(
+                super::markdown::link_at_in(&cached, byte),
+                super::markdown::link_at(text, byte),
+                "mismatch at byte {byte}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_view_keystroke_publishes_updated_cached_spans_revision() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(42);
+        tab.text = "hello [site](https://example.com)".to_owned();
+        let page = Page::default();
+        let raw = egui::RawInput {
+            events: vec![egui::Event::Text("!".to_owned())],
+            ..Default::default()
+        };
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                super::show(
+                    ui,
+                    &mut tab,
+                    &tokens,
+                    tokens.typography.body,
+                    &page,
+                    &mut images,
+                );
+            });
+            super::focus(ctx, edit_id(tab.id));
+        });
+        let before_rev = tab.revision;
+        let _ = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                super::show(
+                    ui,
+                    &mut tab,
+                    &tokens,
+                    tokens.typography.body,
+                    &page,
+                    &mut images,
+                );
+            });
+        });
+        assert!(tab.revision > before_rev);
+        let cached = ctx
+            .data(|data| {
+                data.get_temp::<std::sync::Arc<super::CachedSpans>>(
+                    edit_id(tab.id).with("markdown-spans"),
+                )
+            })
+            .expect("cached spans published");
+        assert_eq!(cached.revision, tab.revision);
+        assert_eq!(&*cached.text, tab.text.as_str());
+        assert_eq!(cached.links.len(), 1);
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn bench_link_hover_lookup() {
+        let block = "Paragraph with ordinary words and **emphasis** across the document.\n\n";
+        let label = "a_forty_character_example_link_label_123";
+        let target = "https://example.com/some/path";
+        let mut text = String::new();
+        for _ in 0..2000 {
+            text.push_str(block);
+        }
+        let link_byte = text.len() + 1;
+        text.push_str(&format!("[{label}]({target})\n\n"));
+        for _ in 0..2000 {
+            text.push_str(block);
+        }
+        let hit = char_index(&text, link_byte + 10);
+        let cached_links = super::markdown::links(&text);
+        let simulate = || {
+            let (link, range) =
+                super::hovered_link_span(&text, &cached_links, None, hit).expect("link under hit");
+            (range.start, range.end, link.target)
+        };
+        let _ = std::hint::black_box(simulate());
+        let mut samples_us = Vec::with_capacity(7);
+        for _ in 0..7 {
+            let start = std::time::Instant::now();
+            let _ = std::hint::black_box(simulate());
+            samples_us.push(start.elapsed().as_micros());
+        }
+        samples_us.sort_unstable();
+        println!(
+            "link_hover_lookup (bytes={}, label_chars={}): median={} us [min={}, max={}]",
+            text.len(),
+            label.len(),
+            samples_us[3],
+            samples_us[0],
+            samples_us[6]
+        );
     }
 }

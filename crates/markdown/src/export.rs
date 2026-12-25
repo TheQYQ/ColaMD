@@ -99,7 +99,13 @@ pub fn to_html_document_with_local_images(
         base_dir,
         report: HtmlImageReport::default(),
     };
-    push_body_inner(&mut out, markdown, export_options(), Some(&mut embedder));
+    push_body_inner(
+        &mut out,
+        markdown,
+        export_options(),
+        Some(&mut embedder),
+        true,
+    );
     out.push_str("</body>\n</html>\n");
     (out, embedder.report)
 }
@@ -117,7 +123,7 @@ fn push_body(out: &mut String, markdown: &str) {
 }
 
 fn push_body_with_options(out: &mut String, markdown: &str, options: Options) {
-    push_body_inner(out, markdown, options, None);
+    push_body_inner(out, markdown, options, None, false);
 }
 
 fn push_body_inner(
@@ -125,6 +131,7 @@ fn push_body_inner(
     markdown: &str,
     options: Options,
     mut images: Option<&mut ImageEmbedder<'_>>,
+    sanitize_standalone: bool,
 ) {
     let parser = Parser::new_ext(markdown, options);
     let mut events = Vec::new();
@@ -237,7 +244,7 @@ fn push_body_inner(
         }
     }
 
-    html::push_html(out, finish_events(events).into_iter());
+    html::push_html(out, finish_events(events, sanitize_standalone).into_iter());
 }
 
 fn raw_event<'a>(html: impl Into<String>) -> Event<'a> {
@@ -249,20 +256,32 @@ fn raw_event<'a>(html: impl Into<String>) -> Event<'a> {
 /// - directly nested `<strong>` tags collapse into one (`****foo****`),
 /// - plain text gains GitHub's autolink literals,
 /// - raw HTML passes through the tagfilter (`<title>` is escaped).
-fn finish_events(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
+///
+/// When `sanitize_standalone` is true (document exports), inline event handler
+/// attributes and dangerous URL schemes (`javascript:`, `vbscript:`, non-image
+/// `data:`) are additionally neutralized without affecting fragment GFM output.
+fn finish_events(events: Vec<Event<'_>>, sanitize_standalone: bool) -> Vec<Event<'_>> {
     // pulldown-cmark splits text at potential delimiters; the reference
     // renderer sees one text node, and autolink boundaries depend on that.
+    // Buffer consecutive `Text` events in a `String` for amortized O(N) merging.
     let mut merged: Vec<Event<'_>> = Vec::with_capacity(events.len());
+    let mut pending_text: Option<String> = None;
     for event in events {
-        if let Event::Text(text) = &event
-            && let Some(Event::Text(previous)) = merged.last_mut()
-        {
-            let mut combined = previous.to_string();
-            combined.push_str(text);
-            *previous = combined.into();
+        if let Event::Text(text) = event {
+            if let Some(buf) = pending_text.as_mut() {
+                buf.push_str(&text);
+            } else {
+                pending_text = Some(text.into_string());
+            }
         } else {
+            if let Some(buf) = pending_text.take() {
+                merged.push(Event::Text(buf.into()));
+            }
             merged.push(event);
         }
+    }
+    if let Some(buf) = pending_text {
+        merged.push(Event::Text(buf.into()));
     }
     let events = merged;
     let mut out = Vec::with_capacity(events.len());
@@ -299,9 +318,24 @@ fn finish_events(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
             _ => {}
         }
         match event {
-            Event::Start(Tag::Link { .. }) => {
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) => {
                 link_depth += 1;
-                out.push(event);
+                let dest_url = if sanitize_standalone && is_dangerous_url(&dest_url) {
+                    CowStr::Borrowed("")
+                } else {
+                    dest_url
+                };
+                out.push(Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }));
             }
             Event::End(TagEnd::Link) => {
                 link_depth = link_depth.saturating_sub(1);
@@ -333,10 +367,23 @@ fn finish_events(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
                     out.push(Event::Text(text));
                 }
             }
-            Event::Html(html) => out.push(Event::Html(tagfilter(&html).into())),
+            Event::Html(html) => {
+                let filtered = tagfilter(&html);
+                let safe = if sanitize_standalone {
+                    sanitize_raw_html_events(&filtered)
+                } else {
+                    filtered
+                };
+                out.push(Event::Html(safe.into()));
+            }
             Event::InlineHtml(html) => {
-                let html = tagfilter(&html);
-                out.push(Event::InlineHtml(html.into()));
+                let filtered = tagfilter(&html);
+                let safe = if sanitize_standalone {
+                    sanitize_raw_html_events(&filtered)
+                } else {
+                    filtered
+                };
+                out.push(Event::InlineHtml(safe.into()));
             }
             event => out.push(event),
         }
@@ -379,6 +426,72 @@ fn tagfilter(html: &str) -> String {
     out
 }
 
+/// Whether a link destination uses a script-executing or HTML-bearing URI scheme.
+fn is_dangerous_url(url: &str) -> bool {
+    let trimmed = url.trim_matches(|c: char| c.is_ascii_whitespace() || c.is_ascii_control());
+    has_ascii_prefix(trimmed, "javascript:")
+        || has_ascii_prefix(trimmed, "vbscript:")
+        || (has_ascii_prefix(trimmed, "data:") && !has_ascii_prefix(trimmed, "data:image/"))
+}
+
+/// Escapes the opening `<` of raw HTML tags carrying inline event handlers
+/// (e.g. `onerror=`, `onload=`) or script schemes (`javascript:`, `vbscript:`).
+fn sanitize_raw_html_events(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = 0;
+    while let Some(open) = html[rest..].find('<').map(|at| at + rest) {
+        out.push_str(&html[rest..open]);
+        let Some(rel_close) = html[open + 1..].find('>') else {
+            out.push_str(&html[open..]);
+            return out;
+        };
+        let close = open + 1 + rel_close;
+        let tag_inner = &html[open + 1..close];
+        if tag_has_active_content(tag_inner) {
+            out.push_str("&lt;");
+        } else {
+            out.push('<');
+        }
+        rest = open + 1;
+    }
+    out.push_str(&html[rest..]);
+    out
+}
+
+fn tag_has_active_content(inner: &str) -> bool {
+    let lower = inner.to_ascii_lowercase();
+    if lower.contains("javascript:") || lower.contains("vbscript:") {
+        return true;
+    }
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        // Attribute names begin after whitespace or `/` (not in the tag name).
+        if bytes[i].is_ascii_whitespace() || bytes[i] == b'/' {
+            while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+                i += 1;
+            }
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            let name = &bytes[start..i];
+            if name.len() >= 3 && name.starts_with(b"on") {
+                let mut j = i;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'=' {
+                    return true;
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Pushes text, escaping quotes the way the reference renderer does.
 fn push_text<'a>(out: &mut Vec<Event<'a>>, text: &str) {
     if text.is_empty() {
@@ -417,6 +530,8 @@ struct AutoLink {
 
 /// Finds the next autolink literal: `www.`, `http(s)://`, `ftp://` or an email.
 fn next_autolink(text: &str, mut prev: Option<char>) -> Option<AutoLink> {
+    let has_at = text.contains('@');
+    let mut no_email_before = 0usize;
     for (at, c) in text.char_indices() {
         let boundary = prev.is_none_or(|p| p.is_whitespace() || matches!(p, '*' | '_' | '~' | '('));
         prev = Some(c);
@@ -424,17 +539,36 @@ fn next_autolink(text: &str, mut prev: Option<char>) -> Option<AutoLink> {
             continue;
         }
         let rest = &text[at..];
-        let Some(link) = match_url(rest, &["www."], true)
+        if let Some(link) = match_url(rest, &["www."], true)
             .or_else(|| match_url(rest, &["http://", "https://", "ftp://"], false))
-            .or_else(|| email_at(rest))
-        else {
-            continue;
-        };
-        return Some(AutoLink {
-            start: at + link.start,
-            end: at + link.end,
-            href: link.href,
-        });
+        {
+            return Some(AutoLink {
+                start: at + link.start,
+                end: at + link.end,
+                href: link.href,
+            });
+        }
+        if has_at && at >= no_email_before {
+            match email_at(rest) {
+                Some(link) => {
+                    return Some(AutoLink {
+                        start: at + link.start,
+                        end: at + link.end,
+                        href: link.href,
+                    });
+                }
+                None => {
+                    let local_end = rest
+                        .find(|ch: char| {
+                            !matches!(ch, '.' | '-' | '_' | '+') && !ch.is_ascii_alphanumeric()
+                        })
+                        .unwrap_or(rest.len());
+                    if !rest[local_end..].starts_with('@') {
+                        no_email_before = at + local_end;
+                    }
+                }
+            }
+        }
     }
     None
 }
@@ -535,7 +669,7 @@ fn escape_gfm_text(text: &str) -> String {
 fn document(markdown: &str, title: &str, palette: &HtmlPalette, auto_dark: bool) -> String {
     let mut out = String::with_capacity(markdown.len() + 4096);
     push_document_head(&mut out, title, palette, auto_dark);
-    push_body(&mut out, markdown);
+    push_body_inner(&mut out, markdown, export_options(), None, true);
     out.push_str("</body>\n</html>\n");
     out
 }
@@ -546,6 +680,7 @@ fn push_document_head(out: &mut String, title: &str, palette: &HtmlPalette, auto
     out.push_str("<!DOCTYPE html>\n<html>\n<head>\n");
     out.push_str("  <meta charset=\"utf-8\">\n");
     out.push_str("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
+    out.push_str("  <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'; font-src data:;\">\n");
     out.push_str(&format!("  <title>{title}</title>\n"));
     push_style(out, palette, auto_dark);
     out.push_str("</head>\n<body>\n");
@@ -603,6 +738,9 @@ fn css_value(value: &str) -> String {
         .collect()
 }
 
+/// Maximum file size allowed when inlining a local image as a `data:` URI.
+const MAX_EMBED_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+
 /// Embeds local images as `data:` URIs while rendering, tracking the outcome.
 struct ImageEmbedder<'a> {
     base_dir: Option<&'a Path>,
@@ -623,6 +761,10 @@ impl ImageEmbedder<'_> {
         if is_external_destination(destination) {
             return None;
         }
+        if is_blocked_local_destination(destination) {
+            self.record_missing(destination);
+            return None;
+        }
         let path = Path::new(destination);
         let path = if path.is_absolute() {
             path.to_path_buf()
@@ -636,10 +778,25 @@ impl ImageEmbedder<'_> {
             self.record_missing(destination);
             return None;
         };
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            self.record_missing(destination);
+            return None;
+        };
+        if meta.file_type().is_symlink()
+            || !meta.file_type().is_file()
+            || meta.len() > MAX_EMBED_IMAGE_BYTES
+        {
+            self.record_missing(destination);
+            return None;
+        }
         let Ok(bytes) = fs::read(&path) else {
             self.record_missing(destination);
             return None;
         };
+        if !matches_image_magic(mime, &bytes) {
+            self.record_missing(destination);
+            return None;
+        }
         self.report.embedded += 1;
         let mut uri = String::with_capacity(26 + bytes.len().div_ceil(3) * 4);
         uri.push_str("data:");
@@ -653,6 +810,34 @@ impl ImageEmbedder<'_> {
         if !self.report.missing.iter().any(|seen| seen == destination) {
             self.report.missing.push(destination.to_string());
         }
+    }
+}
+
+/// Blocks UNC/network shares and `file:` URIs from hitting local or SMB I/O.
+fn is_blocked_local_destination(destination: &str) -> bool {
+    destination.starts_with(r"\\")
+        || has_ascii_prefix(destination, r"\\?\unc\")
+        || has_ascii_prefix(destination, "file:")
+}
+
+/// Verifies file contents match the declared image MIME type so a spoofed
+/// filename (e.g. `secret.png`) cannot embed arbitrary non-image bytes.
+fn matches_image_magic(mime: &str, bytes: &[u8]) -> bool {
+    match mime {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        "image/bmp" => bytes.starts_with(b"BM"),
+        "image/svg+xml" => {
+            let prefix = &bytes[..bytes.len().min(1024)];
+            let Ok(text) = std::str::from_utf8(prefix) else {
+                return false;
+            };
+            let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+            trimmed.starts_with('<') && trimmed.to_ascii_lowercase().contains("<svg")
+        }
+        _ => false,
     }
 }
 
@@ -1243,18 +1428,18 @@ mod tests {
     #[test]
     fn maps_supported_extensions_to_mime_types() {
         let dir = TempDir::new("mimes");
-        let cases = [
-            ("a.png", "image/png"),
-            ("b.jpg", "image/jpeg"),
-            ("c.JPEG", "image/jpeg"),
-            ("d.gif", "image/gif"),
-            ("e.webp", "image/webp"),
-            ("f.bmp", "image/bmp"),
-            ("g.svg", "image/svg+xml"),
+        let cases: &[(&str, &str, &[u8])] = &[
+            ("a.png", "image/png", PNG_HEADER),
+            ("b.jpg", "image/jpeg", &[0xFF, 0xD8, 0xFF, 0xE0]),
+            ("c.JPEG", "image/jpeg", &[0xFF, 0xD8, 0xFF, 0xE0]),
+            ("d.gif", "image/gif", b"GIF89a"),
+            ("e.webp", "image/webp", b"RIFF\x00\x00\x00\x00WEBP"),
+            ("f.bmp", "image/bmp", b"BM\x00\x00"),
+            ("g.svg", "image/svg+xml", b"<svg></svg>"),
         ];
         let mut markdown = String::new();
-        for (name, _) in cases {
-            dir.write(name, b"x");
+        for (name, _, bytes) in cases {
+            dir.write(name, bytes);
             markdown.push_str(&format!("![{name}]({name})\n\n"));
         }
         let (doc, report) = to_html_document_with_local_images(&markdown, "MIME", Some(&dir.0));
@@ -1266,14 +1451,53 @@ mod tests {
             },
             "{doc}"
         );
-        for (name, mime) in cases {
+        for (name, mime, bytes) in cases {
+            let encoded = base64_encode(bytes);
             assert!(
                 doc.contains(&format!(
-                    "<img src=\"data:{mime};base64,eA==\" alt=\"{name}\" />"
+                    "<img src=\"data:{mime};base64,{encoded}\" alt=\"{name}\" />"
                 )),
                 "missing {mime} in {doc}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_unc_and_network_image_paths() {
+        let dir = TempDir::new("unc");
+        let markdown = concat!(
+            "![unc](<\\\\attacker\\share\\a.png>)\n\n",
+            "![proto](//attacker/share/a.png)\n\n",
+            "![verbatim](<\\\\?\\UNC\\attacker\\share\\a.png>)\n\n",
+            "![file](<file://attacker/share/a.png>)\n",
+        );
+        let (doc, report) = to_html_document_with_local_images(markdown, "UNC", Some(&dir.0));
+        assert_eq!(report.embedded, 0, "{doc}");
+        assert!(!doc.contains("src=\"data:"), "{doc}");
+    }
+
+    #[test]
+    fn rejects_spoofed_non_image_content_with_image_extension() {
+        let dir = TempDir::new("spoof");
+        dir.write("fake.png", b"root:x:0:0:root:/root:/bin/sh");
+        let (doc, report) =
+            to_html_document_with_local_images("![fake](fake.png)", "Spoof", Some(&dir.0));
+        assert_eq!(report.embedded, 0, "{doc}");
+        assert_eq!(report.missing, vec!["fake.png".to_string()], "{doc}");
+        assert!(!doc.contains("src=\"data:"), "{doc}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_images() {
+        let dir = TempDir::new("symlink");
+        let target = dir.write("real.png", PNG_HEADER);
+        let link = dir.0.join("link.png");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let (doc, report) =
+            to_html_document_with_local_images("![link](link.png)", "Symlink", Some(&dir.0));
+        assert_eq!(report.embedded, 0, "{doc}");
+        assert_eq!(report.missing, vec!["link.png".to_string()], "{doc}");
     }
 
     #[test]
@@ -1299,7 +1523,41 @@ mod tests {
             doc.contains("<img src=\"pixel.png\" alt=\"pixel\" />"),
             "{doc}"
         );
-        assert!(!doc.contains("data:"), "{doc}");
+        assert!(!doc.contains("src=\"data:"), "{doc}");
+    }
+
+    #[test]
+    fn standalone_document_includes_csp_and_neutralizes_xss() {
+        let md = concat!(
+            "[bad1](javascript:alert(1))\n\n",
+            "[bad2](<  JaVaScRiPt:alert(1)>)\n\n",
+            "[bad3](<data:text/html,<script>alert(1)</script>>)\n\n",
+            "[ok](https://example.com) [anchor](#sec) [rel](other.md)\n\n",
+            "<img src=x onerror=alert(1)>\n\n",
+            "<svg onload=alert(1)></svg>\n\n",
+            "<details><summary>More</summary><u>hi</u> <sup>2</sup></details>\n",
+        );
+        let csp = "http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'; font-src data:;\"";
+        let docs = [
+            to_html_document(md, "XSS"),
+            to_html_themed(md, "XSS", &HtmlPalette::default()),
+            to_html_document_with_local_images(md, "XSS", None).0,
+        ];
+        for doc in docs {
+            assert!(doc.contains(csp), "missing CSP in {doc}");
+            assert!(!doc.contains("href=\"javascript:"), "{doc}");
+            assert!(!doc.contains("href=\"JaVaScRiPt:"), "{doc}");
+            assert!(!doc.contains("href=\"data:text/html"), "{doc}");
+            assert!(doc.contains("href=\"https://example.com\""), "{doc}");
+            assert!(doc.contains("href=\"#sec\""), "{doc}");
+            assert!(doc.contains("href=\"other.md\""), "{doc}");
+            assert!(doc.contains("&lt;img src=x onerror=alert(1)>"), "{doc}");
+            assert!(doc.contains("&lt;svg onload=alert(1)>"), "{doc}");
+            assert!(
+                doc.contains("<details><summary>More</summary><u>hi</u> <sup>2</sup></details>"),
+                "{doc}"
+            );
+        }
     }
 
     #[test]
@@ -1316,5 +1574,29 @@ mod tests {
             to_html_gfm("**foo *bar **baz**\nbim* bop**"),
             "<p><strong>foo <em>bar <strong>baz</strong>\nbim</em> bop</strong></p>\n"
         );
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn bench_html_export_punctuation_heavy() {
+        fn bench(label: &str, md: &str) {
+            let _ = std::hint::black_box(to_html(md));
+            let mut samples_us = Vec::with_capacity(5);
+            for _ in 0..5 {
+                let start = std::time::Instant::now();
+                let _ = std::hint::black_box(to_html(md));
+                samples_us.push(start.elapsed().as_micros());
+            }
+            samples_us.sort_unstable();
+            println!(
+                "{label}: median={} us [min={}, max={}]",
+                samples_us[2], samples_us[0], samples_us[4]
+            );
+        }
+
+        let stars = "a*".repeat(15_000);
+        let underscores = "a_".repeat(15_000);
+        bench("html_export_stars_30kb", &stars);
+        bench("html_export_underscores_30kb", &underscores);
     }
 }

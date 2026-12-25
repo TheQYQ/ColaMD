@@ -1,6 +1,7 @@
 //! File I/O operations: read, atomic write.
 
-use std::io;
+use std::fs::OpenOptions;
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -32,15 +33,26 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
         TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
 
-    let result = std::fs::write(&temp_path, data).and_then(|()| {
-        // Renaming over the target would otherwise reset its permissions to
-        // the process defaults on Unix.
-        #[cfg(unix)]
-        if let Ok(metadata) = std::fs::metadata(path) {
-            let _ = std::fs::set_permissions(&temp_path, metadata.permissions());
-        }
-        std::fs::rename(&temp_path, path)
-    });
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    // Create the temp file with the target's mode (or 0o600 when new) so a
+    // world-readable window never exists before `rename` on Unix.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mode = std::fs::metadata(path)
+            .map(|meta| meta.permissions().mode() & 0o777)
+            .unwrap_or(0o600);
+        options.mode(mode);
+    }
+
+    let result = options
+        .open(&temp_path)
+        .and_then(|mut file| {
+            file.write_all(data)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temp_path, path));
     if result.is_err() {
         let _ = std::fs::remove_file(&temp_path);
     }

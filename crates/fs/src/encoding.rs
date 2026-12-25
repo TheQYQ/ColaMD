@@ -49,6 +49,23 @@ pub fn decode_file(bytes: &[u8]) -> DetectedEncoding {
 
 /// Encodes text back to bytes, optionally adding a BOM.
 pub fn encode_text(text: &str, encoding: &'static Encoding, add_bom: bool) -> Vec<u8> {
+    if encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE {
+        let mut result =
+            Vec::with_capacity(text.len().saturating_mul(2) + if add_bom { 2 } else { 0 });
+        if add_bom {
+            result.extend_from_slice(encoding_bom(encoding));
+        }
+        let little = encoding == encoding_rs::UTF_16LE;
+        for unit in text.encode_utf16() {
+            let bytes = if little {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            };
+            result.extend_from_slice(&bytes);
+        }
+        return result;
+    }
     let (encoded, _, _) = encoding.encode(text);
     if add_bom {
         let mut result = encoding_bom(encoding).to_vec();
@@ -128,5 +145,36 @@ mod tests {
         let result = decode_file(&bytes);
         assert!(result.had_bom);
         assert_eq!(result.text, text);
+    }
+
+    #[test]
+    fn encode_utf16le_bom_roundtrip() {
+        let text = "Hello, 世界 🚀\r\n";
+        let bytes = encode_text(text, encoding_rs::UTF_16LE, true);
+        assert!(bytes.starts_with(&[0xFF, 0xFE]));
+        let result = decode_file(&bytes);
+        assert_eq!(result.encoding, encoding_rs::UTF_16LE);
+        assert!(result.had_bom);
+        assert_eq!(result.text, text);
+    }
+
+    #[test]
+    fn encode_utf16be_bom_roundtrip() {
+        let text = "Hello, 世界 🚀\r\n";
+        let bytes = encode_text(text, encoding_rs::UTF_16BE, true);
+        assert!(bytes.starts_with(&[0xFE, 0xFF]));
+        let result = decode_file(&bytes);
+        assert_eq!(result.encoding, encoding_rs::UTF_16BE);
+        assert!(result.had_bom);
+        assert_eq!(result.text, text);
+    }
+
+    #[test]
+    fn encode_utf16le_no_bom_roundtrip() {
+        let text = "Hi 世界";
+        let bytes = encode_text(text, encoding_rs::UTF_16LE, false);
+        assert_eq!(bytes, [b'H', 0, b'i', 0, b' ', 0, 0x16, 0x4E, 0x4C, 0x75]);
+        let (decoded, _) = encoding_rs::UTF_16LE.decode_without_bom_handling(&bytes);
+        assert_eq!(decoded, text);
     }
 }

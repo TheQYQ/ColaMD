@@ -758,6 +758,45 @@ mod tests {
         assert_eq!(dracula.name, "Dracula");
         assert!(Tokens::preset("No Such Theme").is_none());
     }
+
+    #[test]
+    fn every_generated_preset_has_visible_borders_and_surfaces() {
+        for theme in Theme::presets() {
+            let tokens = theme.tokens();
+            assert_ne!(
+                tokens.colors.border, tokens.colors.bg,
+                "{}: border equals bg",
+                theme.name
+            );
+            assert_ne!(
+                tokens.colors.surface, tokens.colors.bg,
+                "{}: surface equals bg",
+                theme.name
+            );
+        }
+    }
+
+    #[test]
+    fn rgb_and_hex8_theme_colors_parse_instead_of_grey_fallback() {
+        let grey = Color::from_rgb(0.5, 0.5, 0.5);
+        let presets = Theme::presets();
+        let one_dark = presets
+            .iter()
+            .find(|t| t.name == "One Dark")
+            .expect("One Dark preset");
+        assert!(
+            one_dark.selection.a < 0.99,
+            "One Dark selection lost alpha: {:?}",
+            one_dark.selection
+        );
+        for name in ["Graphite", "Ulysses"] {
+            let theme = presets
+                .iter()
+                .find(|t| t.name == name)
+                .expect("preset exists");
+            assert_ne!(theme.accent, grey, "{name} accent fell back to grey");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -48,6 +48,9 @@ pub struct GridState {
     pub active_range: Option<Range<usize>>,
     /// What the active widget's own undo history was last drawn against.
     pub(super) history: Option<HistoryAnchor>,
+    /// Segment and cell widget ids rendered in the current epoch, purged when
+    /// the epoch advances or the tab closes so old `TextEditState`s do not leak.
+    pub(super) tracked: Vec<Id>,
 }
 
 /// The widget text and document span an undo history belongs to.
@@ -85,6 +88,19 @@ pub fn load_state(ctx: &egui::Context, id: Id) -> GridState {
         .unwrap_or_default()
 }
 
+pub(super) fn history_key(ctx: &egui::Context, id: Id) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let state = load_state(ctx, id);
+    state.epoch.hash(&mut hasher);
+    state.active_segment.hash(&mut hasher);
+    state
+        .active_cell
+        .map(|cell| (cell.table, cell.row, cell.col))
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
 pub fn store_state(ctx: &egui::Context, id: Id, state: GridState) {
     ctx.data_mut(|data| data.insert_temp(state_id(id), state));
 }
@@ -96,9 +112,38 @@ pub fn request_selection(ctx: &egui::Context, id: Id, range: Range<usize>, focus
     store_state(ctx, id, state);
 }
 
+pub(super) fn track_widget(state: &mut GridState, widget: Id) {
+    if !state.tracked.contains(&widget) {
+        state.tracked.push(widget);
+    }
+}
+
+fn purge_tracked(ctx: &egui::Context, tracked: Vec<Id>) {
+    if tracked.is_empty() {
+        return;
+    }
+    ctx.data_mut(|data| {
+        for widget in tracked {
+            data.remove::<TextEditState>(widget);
+        }
+    });
+}
+
+/// Removes all persisted table/segment state and tracked widget buffers for `id`.
+pub fn clear(ctx: &egui::Context, id: Id) {
+    let tracked = ctx
+        .data_mut(|data| data.get_temp::<GridState>(state_id(id)))
+        .map(|state| state.tracked)
+        .unwrap_or_default();
+    purge_tracked(ctx, tracked);
+    ctx.data_mut(|data| data.remove::<GridState>(state_id(id)));
+}
+
 /// Invalidates widget ids after a command changed the table's shape or source.
 pub fn invalidate(ctx: &egui::Context, id: Id, selection: Option<Range<usize>>) {
     let mut state = load_state(ctx, id);
+    let tracked = std::mem::take(&mut state.tracked);
+    purge_tracked(ctx, tracked);
     state.epoch = state.epoch.wrapping_add(1);
     state.active_cell = None;
     state.active_segment = None;
@@ -112,7 +157,9 @@ pub fn invalidate(ctx: &egui::Context, id: Id, selection: Option<Range<usize>>) 
 }
 
 pub fn reset(ctx: &egui::Context, id: Id) {
-    let epoch = load_state(ctx, id).epoch.wrapping_add(1);
+    let prev = load_state(ctx, id);
+    purge_tracked(ctx, prev.tracked);
+    let epoch = prev.epoch.wrapping_add(1);
     store_state(
         ctx,
         id,
@@ -300,6 +347,18 @@ pub fn show_table(
     let column_width = width / columns as f32;
     ui.add_space(tokens.control.space_xs);
 
+    let mut cursor_byte = 0usize;
+    let mut cursor_char = 0usize;
+    let mut char_at = |byte: usize| -> usize {
+        if byte >= cursor_byte {
+            cursor_char += source[cursor_byte..byte].chars().count();
+        } else {
+            cursor_char = source[..byte].chars().count();
+        }
+        cursor_byte = byte;
+        cursor_char
+    };
+
     for (row_index, row) in table_rows(block) {
         let header = row_index == 0;
         let mut rects = Vec::with_capacity(columns);
@@ -315,12 +374,17 @@ pub fn show_table(
                     rects.push(placeholder(ui, tokens, column_width, font_size, header));
                     continue;
                 };
+                let cell_start = char_at(cell.range.start);
+                let base_char = char_at(cell.content.start);
+                let cell_end = char_at(cell.range.end);
                 let (rect, handled, scroll) = show_cell(
                     ui,
                     id,
                     source,
                     location,
                     cell,
+                    base_char,
+                    cell_start..cell_end,
                     block.alignments.get(col).copied().flatten(),
                     header,
                     tokens,
@@ -373,6 +437,8 @@ fn show_cell(
     source: &str,
     location: CellLocation,
     cell: &TableCell,
+    base_char: usize,
+    cell_chars: Range<usize>,
     align: Option<crate::commands::ColumnAlign>,
     header: bool,
     tokens: &Tokens,
@@ -386,15 +452,12 @@ fn show_cell(
     let widget_id = cell_id(id, state.epoch, location);
     let encoded = &source[cell.content.clone()];
     let (mut raw, map) = decode(encoded);
-    let base_char = char_index(source, cell.content.start);
     let pending = pending.cloned();
     let mut handled = false;
     let mut scroll = None;
 
     if let Some(pending) = pending.filter(|pending| {
-        let start = char_index(source, cell.range.start);
-        let end = char_index(source, cell.range.end);
-        start <= pending.range.start && pending.range.end <= end
+        cell_chars.start <= pending.range.start && pending.range.end <= cell_chars.end
     }) {
         let start = map.local_for_source(pending.range.start.saturating_sub(base_char));
         let end = map.local_for_source(pending.range.end.saturating_sub(base_char));
@@ -468,6 +531,7 @@ fn show_cell(
         } else {
             &mut raw
         };
+        track_widget(state, widget_id);
         let response = TextEdit::multiline(text)
             .id(widget_id)
             .font(font)
@@ -1048,22 +1112,25 @@ fn decode(encoded: &str) -> (String, CellMap) {
     let mut source_to_local = vec![0];
     let mut local_to_source = vec![0];
     let mut local = 0usize;
+    let mut source_chars = 0usize;
     let bytes = encoded.as_bytes();
     let mut index = 0;
     while index < encoded.len() {
-        let (source_len, text) = if bytes[index] == b'\\' && bytes.get(index + 1) == Some(&b'|') {
-            (2, "|")
-        } else if encoded[index..].starts_with("<br>") {
-            (4, "\n")
-        } else {
-            let ch = encoded[index..].chars().next().expect("char boundary");
-            (
-                ch.len_utf8(),
-                encoded.get(index..index + ch.len_utf8()).unwrap_or(""),
-            )
-        };
+        let (source_len, source_step, text) =
+            if bytes[index] == b'\\' && bytes.get(index + 1) == Some(&b'|') {
+                (2, 2, "|")
+            } else if encoded[index..].starts_with("<br>") {
+                (4, 4, "\n")
+            } else {
+                let ch = encoded[index..].chars().next().expect("char boundary");
+                (
+                    ch.len_utf8(),
+                    1,
+                    encoded.get(index..index + ch.len_utf8()).unwrap_or(""),
+                )
+            };
         raw.push_str(text);
-        let source_chars = encoded[..index + source_len].chars().count();
+        source_chars += source_step;
         while source_to_local.len() <= source_chars {
             source_to_local.push(local + 1);
         }
@@ -1643,5 +1710,26 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn bench_table_decode_long_cell() {
+        let cell = "中文abc<br>x\\|y ".repeat(1_000);
+        let _ = std::hint::black_box(super::decode(&cell));
+        let mut samples_us = Vec::with_capacity(5);
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            let _ = std::hint::black_box(super::decode(&cell));
+            samples_us.push(start.elapsed().as_micros());
+        }
+        samples_us.sort_unstable();
+        println!(
+            "table_decode_long_cell (bytes={}): median={} us [min={}, max={}]",
+            cell.len(),
+            samples_us[2],
+            samples_us[0],
+            samples_us[4]
+        );
     }
 }

@@ -86,8 +86,9 @@ fn highlight_run(text: &str, run: &[Span], syntaxes: &SyntaxSet) -> Vec<Span> {
         return run.to_vec();
     };
 
+    let fence_len = line.bytes().take_while(|&b| b == fence).count().max(3);
     let content_start = block.start + line_len;
-    let content_end = closing_fence(text, content_start, block.end, fence);
+    let content_end = closing_fence(text, content_start, block.end, fence, fence_len);
     if content_start >= content_end {
         return run.to_vec();
     }
@@ -174,14 +175,30 @@ fn highlight_run(text: &str, run: &[Span], syntaxes: &SyntaxSet) -> Vec<Span> {
 }
 
 /// Where the line closing the block starts: the last line of `from..to` that
-/// opens with `fence`, or `to` when the fence is never closed.
-fn closing_fence(text: &str, from: usize, to: usize, fence: u8) -> usize {
+/// matches a CommonMark closing fence (0..=3 leading spaces, at least
+/// `fence_len` consecutive `fence` bytes, and only trailing whitespace), or
+/// `to` when the fence is never closed.
+fn closing_fence(text: &str, from: usize, to: usize, fence: u8, fence_len: usize) -> usize {
     let bytes = text.as_bytes();
     let mut closing = to;
     let mut at = from;
     while at < to {
         let line_end = text[at..to].find('\n').map_or(to, |offset| at + offset + 1);
-        if bytes[at] == fence {
+        let mut cursor = at;
+        let mut spaces = 0usize;
+        while cursor < line_end && bytes[cursor] == b' ' && spaces < 3 {
+            cursor += 1;
+            spaces += 1;
+        }
+        let mut count = 0usize;
+        while cursor < line_end && bytes[cursor] == fence {
+            cursor += 1;
+            count += 1;
+        }
+        let only_trailing_ws = bytes[cursor..line_end]
+            .iter()
+            .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'));
+        if count >= fence_len && only_trailing_ws {
             closing = at;
         }
         at = line_end;
@@ -362,6 +379,18 @@ mod tests {
         let style = at(&output, inside).expect("covered");
         assert_eq!(style.code_token, Some(CodeToken::String));
         assert!(style.code_block);
+    }
+
+    #[test]
+    fn template_literal_and_inner_fence_do_not_close_outer_fence() {
+        let js = "```js\n`hello`\nconst x = 1;\n```\n";
+        let output = highlighted(js);
+        assert_eq!(token_at(&output, js, "const"), Some(CodeToken::Type));
+        assert_eq!(token_at(&output, js, "1"), Some(CodeToken::Number));
+
+        let md = "````rust\n```\nfn after() {}\n````\n";
+        let output = highlighted(md);
+        assert_eq!(token_at(&output, md, "after"), Some(CodeToken::Function));
     }
 
     #[test]

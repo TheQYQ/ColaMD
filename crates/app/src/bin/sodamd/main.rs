@@ -58,6 +58,9 @@ const INDENT: usize = 2;
 const FONT_SIZE_RANGE: RangeInclusive<f32> = 8.0..=32.0;
 
 fn clamp_font_size(size: f32) -> f32 {
+    if !size.is_finite() {
+        return 16.0;
+    }
     size.clamp(*FONT_SIZE_RANGE.start(), *FONT_SIZE_RANGE.end())
 }
 
@@ -69,8 +72,53 @@ const ZOOM_STEP: f32 = 0.1;
 
 /// Rounding keeps repeated steps and wheel deltas from accumulating float noise.
 fn clamp_zoom_factor(factor: f32) -> f32 {
+    if !factor.is_finite() {
+        return 1.0;
+    }
     let clamped = factor.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
     (clamped * 1000.0).round() / 1000.0
+}
+
+fn clamp_pref_line_height(value: f32) -> f32 {
+    if !value.is_finite() {
+        return sodamd_config::Preferences::default().line_height;
+    }
+    value.clamp(1.2, 2.4)
+}
+
+fn clamp_pref_content_width(value: f32) -> f32 {
+    if !value.is_finite() {
+        return sodamd_config::Preferences::default().content_width;
+    }
+    value.clamp(480.0, 1280.0)
+}
+
+fn clamp_window_size(size: Option<(f32, f32)>) -> egui::Vec2 {
+    match size {
+        Some((w, h)) if w.is_finite() && h.is_finite() => {
+            egui::vec2(w.clamp(640.0, 7680.0), h.clamp(400.0, 4320.0))
+        }
+        _ => egui::vec2(1040.0, 807.0),
+    }
+}
+
+/// Returns `true` when `name` is a single normal path component with no separators.
+fn valid_tree_name(name: &str) -> bool {
+    if name.contains(['/', '\\']) {
+        return false;
+    }
+    let mut components = Path::new(name).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none()
+}
+
+/// Remaps `entry` when it equals `from` or lives under directory `from`.
+fn remap_path_prefix(entry: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    if entry == from {
+        Some(to.to_path_buf())
+    } else {
+        entry.strip_prefix(from).ok().map(|rel| to.join(rel))
+    }
 }
 
 /// The name field of the tree's new-file/new-folder/rename dialog.
@@ -144,7 +192,10 @@ fn main() -> eframe::Result<()> {
             cc.egui_ctx
                 .options_mut(|options| options.zoom_with_keyboard = false);
             cc.egui_ctx.set_zoom_factor(zoom);
-            Ok(Box::new(Shell::new(prefs)) as Box<dyn eframe::App>)
+            let mut shell = Shell::new(prefs);
+            let wake_ctx = cc.egui_ctx.clone();
+            shell.set_repaint_wake(Arc::new(move || wake_ctx.request_repaint()));
+            Ok(Box::new(shell) as Box<dyn eframe::App>)
         }),
     )
 }
@@ -168,12 +219,12 @@ enum SidebarTab {
 /// What waits behind the unsaved-changes prompt.
 #[derive(Clone, PartialEq, Eq)]
 enum Pending {
-    Close(usize),
+    Close(u64),
     Quit,
-    /// Delete this path once its unsaved tabs are settled.
+    /// Open the delete confirmation once this path's unsaved tabs are settled.
     Delete(PathBuf),
     /// Read this tab's file again once its unsaved changes are settled.
-    Reload(usize),
+    Reload(u64),
 }
 
 /// A tree change waiting for a name to be typed.
@@ -489,6 +540,23 @@ struct Find {
     current: usize,
     /// Asks for the keyboard focus after opening.
     focus: bool,
+    /// Cached match list keyed by `(tab_id, revision, query)`.
+    cached_key: Option<(u64, u64, String)>,
+    cached_matches: Vec<Range<usize>>,
+}
+
+impl Find {
+    fn matches_for(&mut self, tab: &Tab) -> &[Range<usize>] {
+        let hit = self
+            .cached_key
+            .as_ref()
+            .is_some_and(|(id, rev, q)| *id == tab.id && *rev == tab.revision && q == &self.query);
+        if !hit {
+            self.cached_matches = editor::find::all(&tab.text, &self.query);
+            self.cached_key = Some((tab.id, tab.revision, self.query.clone()));
+        }
+        &self.cached_matches
+    }
 }
 
 /// The command palette: every command, filtered by what was typed.
@@ -507,6 +575,8 @@ struct Palette {
 struct FolderSearch {
     open: bool,
     query: String,
+    /// Trimmed query that produced `hits`, so typing alone never shows "No results".
+    searched: Option<String>,
     /// Path, 0-based line and the line's text for each hit.
     hits: Vec<(PathBuf, usize, String)>,
     /// Asks for the keyboard focus after opening.
@@ -517,6 +587,12 @@ struct FolderSearch {
 struct Chip {
     response: Response,
     close: Option<Response>,
+}
+
+#[derive(Clone, Copy)]
+struct EditHistoryCache {
+    key: (u64, u64, u64),
+    available: (bool, bool),
 }
 
 struct Shell {
@@ -558,6 +634,8 @@ struct Shell {
     error: Option<(PathBuf, String)>,
     /// A file changed on disk while its tab had unsaved edits.
     conflict: Option<PathBuf>,
+    /// Additional dirty tabs with disk conflicts waiting behind `conflict`.
+    pending_conflicts: std::collections::VecDeque<PathBuf>,
     /// A tree change waiting for its name.
     tree_edit: Option<TreeEdit>,
     /// Asks for the keyboard focus in the tree edit dialog.
@@ -597,6 +675,12 @@ struct Shell {
     versions_open: bool,
     /// Unsaved buffers found in the recovery folder at startup.
     recovered: Vec<tabs::Recovered>,
+    /// Snapshot files corresponding to `recovered` (deleted on restore/discard).
+    recovered_files: Vec<PathBuf>,
+    /// Whether legacy shared recovery files contributed to `recovered`.
+    recovered_legacy: bool,
+    /// Instance-scoped recovery snapshot name so multiple windows never clash.
+    recovery_name: String,
     /// The recovery snapshot exists but could not be read; keep it untouched.
     recovery_unreadable: bool,
     /// When the unsaved buffers were last written to the recovery folder.
@@ -613,18 +697,27 @@ struct Shell {
     resize: Option<egui::viewport::ResizeDirection>,
     /// Whether the native window chrome was applied; it needs a window.
     chrome_applied: bool,
+    /// Closed tab ids whose egui memory entries will be purged on the next frame.
+    evicted_tabs: Vec<u64>,
+    /// Cached Edit-menu undo/redo flags keyed by `(tab_id, revision, history_key)`.
+    edit_history_cache: Option<EditHistoryCache>,
+    /// Repaint callback passed to file watchers so background disk changes wake idle UI.
+    repaint_wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Shell {
     fn new(prefs: sodamd_config::Preferences) -> Self {
         let mut shell = Self::blank(prefs);
-        let recovery_error = match tabs::recover(&recovery_root()) {
-            Ok(entries) => {
-                shell.recovered = entries;
-                None
-            }
-            Err(error) => Some(error),
-        };
+        let recovery_error =
+            match tabs::recover_stale(&recovery_root(), &shell.recovery_name, chrome::pid_alive) {
+                Ok(stale) => {
+                    shell.recovered = stale.entries;
+                    shell.recovered_files = stale.files;
+                    shell.recovered_legacy = stale.legacy;
+                    None
+                }
+                Err(error) => Some(error),
+            };
         // A path on the command line wins over the last session's documents.
         if std::env::args_os().len() > 1 {
             shell.open_arguments();
@@ -644,10 +737,11 @@ impl Shell {
     /// A fresh shell with no documents; [`Shell::new`] restores the session.
     fn blank(mut prefs: sodamd_config::Preferences) -> Self {
         prefs.zoom_factor = clamp_zoom_factor(prefs.zoom_factor);
+        prefs.font_size = clamp_font_size(prefs.font_size);
+        prefs.line_height = clamp_pref_line_height(prefs.line_height);
+        prefs.content_width = clamp_pref_content_width(prefs.content_width);
         let tokens = Tokens::preset(&prefs.theme).unwrap_or_else(Tokens::light);
-        let window_size = prefs
-            .window_size
-            .map_or(egui::vec2(1040.0, 807.0), |(w, h)| egui::vec2(w, h));
+        let window_size = clamp_window_size(prefs.window_size);
         let (font_size, line_height, content_width) =
             (prefs.font_size, prefs.line_height, prefs.content_width);
         Self {
@@ -678,6 +772,7 @@ impl Shell {
             prompt: None,
             error: None,
             conflict: None,
+            pending_conflicts: std::collections::VecDeque::new(),
             tree_edit: None,
             tree_focus: false,
             tree_delete: None,
@@ -698,6 +793,14 @@ impl Shell {
             versions: Vec::new(),
             versions_open: false,
             recovered: Vec::new(),
+            recovered_files: Vec::new(),
+            recovered_legacy: false,
+            recovery_name: tabs::instance_snapshot_name(
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos() as u64),
+            ),
             recovery_unreadable: false,
             backup_at: std::time::Instant::now(),
             autosave_at: std::time::Instant::now(),
@@ -706,6 +809,16 @@ impl Shell {
             export_status: None,
             resize: None,
             chrome_applied: false,
+            evicted_tabs: Vec::new(),
+            edit_history_cache: None,
+            repaint_wake: None,
+        }
+    }
+
+    fn set_repaint_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.repaint_wake = Some(Arc::clone(&wake));
+        for tab in &mut self.tabs {
+            tab.set_wake(Arc::clone(&wake));
         }
     }
 
@@ -1107,6 +1220,8 @@ impl Shell {
         let path = tabs::plain(&path);
         if self.folder.as_ref() != Some(&path) {
             self.expanded.clear();
+            self.search.searched = None;
+            self.search.hits.clear();
         }
         self.folder = Some(path);
         self.refresh_tree();
@@ -1132,7 +1247,7 @@ impl Shell {
             self.activate(index);
             return;
         }
-        let tab = match Tab::open(self.next_id, path.clone()) {
+        let tab = match Tab::open_with_wake(self.next_id, path.clone(), self.repaint_wake.clone()) {
             Ok(tab) => tab,
             Err(error) => {
                 let message = if error.kind() == io::ErrorKind::InvalidData {
@@ -1160,20 +1275,41 @@ impl Shell {
         self.persist();
     }
 
+    /// Promotes the next queued conflict whose tab is still open and dirty.
+    pub(crate) fn promote_next_conflict(&mut self) {
+        while self.conflict.is_none() {
+            let Some(next) = self.pending_conflicts.pop_front() else {
+                break;
+            };
+            let still_dirty = self
+                .tabs
+                .iter()
+                .any(|tab| tab.is_dirty() && tab.path.as_deref() == Some(next.as_path()));
+            if still_dirty {
+                self.conflict = Some(next);
+            }
+        }
+    }
+
     /// Takes in files that changed on disk: a tab without edits reloads, a
-    /// tab with edits asks first.
+    /// tab with edits asks first (queueing additional dirty conflicts).
     fn check_external_change(&mut self, ctx: &egui::Context) {
         for index in 0..self.tabs.len() {
             if !self.tabs[index].externally_modified() {
                 continue;
             }
             if self.tabs[index].is_dirty() {
-                self.conflict = self.tabs[index].path.clone();
+                if let Some(path) = self.tabs[index].path.clone()
+                    && self.conflict.as_deref() != Some(path.as_path())
+                    && !self.pending_conflicts.iter().any(|queued| queued == &path)
+                {
+                    self.pending_conflicts.push_back(path);
+                }
             } else {
                 self.reload(index, ctx);
             }
-            return;
         }
+        self.promote_next_conflict();
     }
 
     /// Reads a tab's file again, replacing its text.
@@ -1182,7 +1318,7 @@ impl Shell {
             return;
         };
         let id = self.tabs[index].id;
-        match Tab::open(id, path.clone()) {
+        match Tab::open_with_wake(id, path.clone(), self.repaint_wake.clone()) {
             Ok(mut tab) => {
                 // Widget memory is keyed by the stable tab id; never let a
                 // replacement buffer reuse the previous revision's spans.
@@ -1201,7 +1337,7 @@ impl Shell {
             return;
         };
         if self.tabs[index].is_dirty() {
-            self.prompt = Some(Pending::Reload(index));
+            self.prompt = Some(Pending::Reload(self.tabs[index].id));
         } else {
             self.reload(index, ctx);
         }
@@ -1266,15 +1402,23 @@ impl Shell {
 
     /// Closes a tab; one with unsaved changes asks first.
     fn close_tab(&mut self, index: usize) {
-        if self.tabs.get(index).is_some_and(Tab::is_dirty) {
-            self.prompt = Some(Pending::Close(index));
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        if tab.is_dirty() {
+            self.prompt = Some(Pending::Close(tab.id));
             return;
         }
         self.remove_tab(index);
     }
 
+    fn tab_index(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+
     fn remove_tab(&mut self, index: usize) {
-        self.tabs.remove(index);
+        let removed = self.tabs.remove(index);
+        self.evicted_tabs.push(removed.id);
         self.active = self.active.and_then(|active| match active.cmp(&index) {
             Ordering::Greater => Some(active - 1),
             Ordering::Equal if self.tabs.is_empty() => None,
@@ -1282,6 +1426,12 @@ impl Shell {
             Ordering::Less => Some(active),
         });
         self.focus = self.active.is_some();
+    }
+
+    fn flush_evicted_tabs(&mut self, ctx: &egui::Context) {
+        for id in self.evicted_tabs.drain(..) {
+            editor::clear_state(ctx, editor::edit_id(id));
+        }
     }
 
     /// Saves the active tab, asking where to put one that was never saved.
@@ -1421,30 +1571,34 @@ impl Shell {
     /// The dirty tab the prompt asks about, if any is left.
     fn prompted(&self) -> Option<usize> {
         match self.prompt.as_ref()? {
-            Pending::Close(index) => self
-                .tabs
-                .get(*index)
-                .filter(|tab| tab.is_dirty())
-                .map(|_| *index),
+            Pending::Close(id) => self
+                .tab_index(*id)
+                .filter(|&index| self.tabs[index].is_dirty()),
             Pending::Quit => self.tabs.iter().position(Tab::is_dirty),
             Pending::Delete(path) => self.tabs.iter().position(|tab| {
                 tab.is_dirty() && tab.path.as_ref().is_some_and(|open| open.starts_with(path))
             }),
-            Pending::Reload(index) => self
-                .tabs
-                .get(*index)
-                .filter(|tab| tab.is_dirty())
-                .map(|_| *index),
+            Pending::Reload(id) => self
+                .tab_index(*id)
+                .filter(|&index| self.tabs[index].is_dirty()),
         }
     }
 
     /// Carries out what the prompt was waiting for.
     fn resolve_prompt(&mut self, ctx: &egui::Context) {
         match self.prompt.take() {
-            Some(Pending::Close(index)) => self.remove_tab(index),
+            Some(Pending::Close(id)) => {
+                if let Some(index) = self.tab_index(id) {
+                    self.remove_tab(index);
+                }
+            }
             Some(Pending::Quit) => ctx.send_viewport_cmd(ViewportCommand::Close),
-            Some(Pending::Delete(path)) => self.delete_tree_path(path),
-            Some(Pending::Reload(index)) => self.reload(index, ctx),
+            Some(Pending::Delete(path)) => self.tree_delete = Some(path),
+            Some(Pending::Reload(id)) => {
+                if let Some(index) = self.tab_index(id) {
+                    self.reload(index, ctx);
+                }
+            }
             None => {}
         }
     }
@@ -1453,6 +1607,18 @@ impl Shell {
     fn apply_tree_edit(&mut self, edit: TreeEdit, name: &str) {
         let name = name.trim();
         if name.is_empty() {
+            return;
+        }
+        if !valid_tree_name(name) {
+            let base = match &edit {
+                TreeEdit::NewFile { dir, .. } | TreeEdit::NewFolder { dir, .. } => dir.clone(),
+                TreeEdit::Rename { path, .. } => path.clone(),
+            };
+            self.error = Some((
+                base,
+                io::Error::new(io::ErrorKind::InvalidInput, format!("invalid name: {name}"))
+                    .to_string(),
+            ));
             return;
         }
         match edit {
@@ -1481,23 +1647,53 @@ impl Shell {
                 if to == path {
                     return;
                 }
+                let moving: Vec<(usize, PathBuf)> = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, tab)| {
+                        tab.path
+                            .as_deref()
+                            .and_then(|open| remap_path_prefix(open, &path, &to))
+                            .map(|moved| (index, moved))
+                    })
+                    .collect();
+                // Windows directory watchers hold a handle inside watched folders,
+                // blocking parent folder renames until dropped.
+                for &(index, _) in &moving {
+                    self.tabs[index].disarm();
+                }
                 match sodamd_fs::rename_path(&path, &to) {
                     Ok(()) => {
-                        for tab in &mut self.tabs {
-                            if tab.path.as_deref() == Some(path.as_path()) {
-                                tab.moved_to(to.clone());
+                        for (index, moved) in moving {
+                            self.tabs[index].moved_to(moved);
+                        }
+                        self.expanded = self
+                            .expanded
+                            .iter()
+                            .map(|entry| {
+                                remap_path_prefix(entry, &path, &to)
+                                    .unwrap_or_else(|| entry.clone())
+                            })
+                            .collect();
+                        let mut recent_changed = false;
+                        for recent in &mut self.prefs.recent_files {
+                            if let Some(moved) = remap_path_prefix(Path::new(recent), &path, &to) {
+                                *recent = moved.to_string_lossy().into_owned();
+                                recent_changed = true;
                             }
                         }
-                        let from = path.to_string_lossy().into_owned();
-                        let into = to.to_string_lossy().into_owned();
-                        for recent in &mut self.prefs.recent_files {
-                            if *recent == from {
-                                *recent = into.clone();
-                            }
+                        if recent_changed {
+                            self.persist();
                         }
                         self.refresh_tree();
                     }
-                    Err(error) => self.error = Some((path, error.to_string())),
+                    Err(error) => {
+                        for (index, _) in moving {
+                            self.tabs[index].rearm();
+                        }
+                        self.error = Some((path, error.to_string()));
+                    }
                 }
             }
         }
@@ -1506,23 +1702,36 @@ impl Shell {
     /// Deletes a path from the folder tree and closes the tabs it held.
     fn delete_tree_path(&mut self, path: PathBuf) {
         self.tree_delete = None;
+        let affected: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| {
+                tab.path
+                    .as_ref()
+                    .is_some_and(|open| open.starts_with(&path))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for &index in &affected {
+            self.tabs[index].disarm();
+        }
         match sodamd_fs::delete_path(&path) {
             Ok(()) => {
-                for index in (0..self.tabs.len()).rev() {
-                    if self.tabs[index]
-                        .path
-                        .as_ref()
-                        .is_some_and(|open| open.starts_with(&path))
-                    {
-                        self.remove_tab(index);
-                    }
+                for &index in affected.iter().rev() {
+                    self.remove_tab(index);
                 }
                 self.prefs
                     .recent_files
                     .retain(|entry| !Path::new(entry).starts_with(&path));
                 self.refresh_tree();
             }
-            Err(error) => self.error = Some((path, error.to_string())),
+            Err(error) => {
+                for index in affected {
+                    self.tabs[index].rearm();
+                }
+                self.error = Some((path, error.to_string()));
+            }
         }
     }
 
@@ -1547,6 +1756,33 @@ impl Shell {
         }
         if self.prompted().is_none() {
             self.resolve_prompt(ctx);
+        }
+    }
+
+    /// Schedules a single wakeup for the next due backup/autosave when any tab
+    /// is dirty, so timers still fire while the window is idle or unfocused.
+    fn schedule_dirty_repaints(&self, ctx: &egui::Context) {
+        if !self.tabs.iter().any(Tab::is_dirty) {
+            return;
+        }
+        let mut next: Option<std::time::Duration> = None;
+        if self.recovered.is_empty() && !self.recovery_unreadable {
+            let rem = std::time::Duration::from_secs(5).saturating_sub(self.backup_at.elapsed());
+            next = Some(rem);
+        }
+        if self.prefs.autosave
+            && self.conflict.is_none()
+            && self.prompt.is_none()
+            && self
+                .tabs
+                .iter()
+                .any(|tab| tab.is_dirty() && tab.path.is_some())
+        {
+            let rem = std::time::Duration::from_secs(2).saturating_sub(self.autosave_at.elapsed());
+            next = Some(next.map_or(rem, |cur| cur.min(rem)));
+        }
+        if let Some(delay) = next {
+            ctx.request_repaint_after(delay.max(std::time::Duration::from_millis(50)));
         }
     }
 
@@ -1757,6 +1993,9 @@ impl Shell {
         });
     }
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.modal_open() || self.palette.open {
+            return;
+        }
         let cmd = Modifiers::COMMAND;
         // Most specific first: `consume_key` ignores extra Shift and Alt.
         let (
@@ -2086,13 +2325,16 @@ impl Shell {
     /// Fills the search window with every hit of the query in the folder.
     fn run_search(&mut self) {
         self.search.hits.clear();
+        self.search.searched = None;
         let Some(folder) = self.folder.clone() else {
             return;
         };
-        let query = self.search.query.to_lowercase();
-        if query.is_empty() {
+        let trimmed = self.search.query.trim().to_owned();
+        if trimmed.is_empty() {
             return;
         }
+        self.search.searched = Some(trimmed.clone());
+        let query = trimmed.to_lowercase();
         for path in files_under(&folder) {
             let text_file = path
                 .extension()
@@ -2565,12 +2807,14 @@ impl Shell {
 
         let (jump, font_size) = (self.jump.take(), self.font_size);
         let found = if self.find.open {
-            self.active_tab().map(|tab| {
-                let matches = editor::find::all(&tab.text, &self.find.query);
-                let current =
-                    (!matches.is_empty()).then(|| self.find.current.min(matches.len() - 1));
-                editor::Found { matches, current }
-            })
+            self.active
+                .and_then(|index| self.tabs.get(index))
+                .map(|tab| {
+                    let matches = self.find.matches_for(tab).to_vec();
+                    let current =
+                        (!matches.is_empty()).then(|| self.find.current.min(matches.len() - 1));
+                    editor::Found { matches, current }
+                })
         } else {
             None
         };
@@ -2639,11 +2883,11 @@ impl Shell {
             return;
         }
         let s = strings(self.lang);
-        let matches = self
-            .active_tab()
-            .map(|tab| editor::find::all(&tab.text, &self.find.query))
-            .unwrap_or_default();
-        let (count, current, replacing) = (matches.len(), self.find.current, self.find.replacing);
+        let count = self
+            .active
+            .and_then(|index| self.tabs.get(index))
+            .map_or(0, |tab| self.find.matches_for(tab).len());
+        let (current, replacing) = (self.find.current, self.find.replacing);
         let focus = std::mem::take(&mut self.find.focus);
         let query = &mut self.find.query;
         let replacement = &mut self.find.replace;
@@ -2819,21 +3063,25 @@ impl Shell {
         self.jump_to_match();
     }
 
-    /// The find bar's matches in the active tab.
-    fn matches(&self) -> Vec<Range<usize>> {
-        self.active_tab()
-            .map(|tab| editor::find::all(&tab.text, &self.find.query))
-            .unwrap_or_default()
+    /// The find bar's matches in the active tab, cached by revision and query.
+    fn matches(&mut self) -> &[Range<usize>] {
+        let Some(tab) = self.active.and_then(|index| self.tabs.get(index)) else {
+            return &[];
+        };
+        self.find.matches_for(tab)
     }
 
     /// Selects the current match and scrolls it into view.
     fn jump_to_match(&mut self) {
+        let current = self.find.current;
         let matches = self.matches();
         if matches.is_empty() {
             return;
         }
-        self.find.current = self.find.current.min(matches.len() - 1);
-        self.jump = Some(editor::Jump::Range(matches[self.find.current].clone()));
+        let clamped = current.min(matches.len() - 1);
+        let range = matches[clamped].clone();
+        self.find.current = clamped;
+        self.jump = Some(editor::Jump::Range(range));
     }
 
     /// Replaces the current match, or every match when `every` is set, and
@@ -2969,13 +3217,11 @@ impl Shell {
                 counts.add(count(status));
             }
             // Hovering the counts gives the rest of the numbers.
-            let chars = tab.text.chars().count();
-            let tight = tab.text.chars().filter(|c| !c.is_whitespace()).count();
             let details = [
                 s.lines(tab.lines),
                 s.words(tab.words),
-                s.characters(chars),
-                s.characters_no_spaces(tight),
+                s.characters(tab.chars),
+                s.characters_no_spaces(tab.non_ws_chars),
             ]
             .join("\n");
             let response = counts.interact(
@@ -3140,13 +3386,18 @@ impl Shell {
             .filter(|command| command.label(self.lang).to_lowercase().contains(&query))
             .collect();
         let last = matches.len().saturating_sub(1);
+        let mut moved_by_key = false;
         // The arrows move the selection before the list is drawn.
         ctx.input_mut(|input| {
             if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
-                self.palette.selected = (self.palette.selected + 1).min(last);
+                let next = (self.palette.selected + 1).min(last);
+                moved_by_key = next != self.palette.selected;
+                self.palette.selected = next;
             }
             if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
-                self.palette.selected = self.palette.selected.saturating_sub(1);
+                let next = self.palette.selected.saturating_sub(1);
+                moved_by_key = next != self.palette.selected || moved_by_key;
+                self.palette.selected = next;
             }
         });
         self.palette.selected = self.palette.selected.min(last);
@@ -3200,9 +3451,16 @@ impl Shell {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 for (index, command) in matches.iter().enumerate() {
                                     let selected = index == self.palette.selected;
-                                    if palette_row(ui, tokens, &command.label(self.lang), selected)
-                                        .clicked()
-                                    {
+                                    let row = palette_row(
+                                        ui,
+                                        tokens,
+                                        &command.label(self.lang),
+                                        selected,
+                                    );
+                                    if selected && moved_by_key {
+                                        row.scroll_to_me(None);
+                                    }
+                                    if row.clicked() {
                                         run = Some(*command);
                                     }
                                 }
@@ -3260,6 +3518,32 @@ impl Shell {
         }
     }
 
+    /// Cached undo/redo availability for the Edit menu so hovering it does not
+    /// clone the full `TextEdit` undoer every frame.
+    fn edit_history_available(&mut self, ctx: &egui::Context) -> (bool, bool) {
+        if self.readonly {
+            return (false, false);
+        }
+        let Some(tab_index) = self.active else {
+            self.edit_history_cache = None;
+            return (false, false);
+        };
+        let Some(tab) = self.tabs.get(tab_index) else {
+            self.edit_history_cache = None;
+            return (false, false);
+        };
+        let id = editor::edit_id(tab.id);
+        let key = (tab.id, tab.revision, editor::history_key(ctx, id));
+        if let Some(cached) = self.edit_history_cache
+            && cached.key == key
+        {
+            return cached.available;
+        }
+        let available = editor::history_available(ctx, id, &tab.text);
+        self.edit_history_cache = Some(EditHistoryCache { key, available });
+        available
+    }
+
     /// Undoes or redoes one step in the focused editor widget.
     fn history(&mut self, ctx: &egui::Context, redo: bool) {
         if self.readonly {
@@ -3272,6 +3556,7 @@ impl Shell {
         if !editor::history_step(ctx, id, &mut tab.text, redo) {
             return;
         }
+        self.edit_history_cache = None;
         tab.edited();
         let selection = editor::selection(ctx, id);
         self.jump = Some(editor::Jump::Range(byte_range(&tab.text, selection)));
@@ -3315,8 +3600,8 @@ impl Shell {
             Command::Cut => self.copy_selection(ctx, true),
             Command::Copy => self.copy_selection(ctx, false),
             Command::SelectAll => self.select_all(ctx),
-            Command::JumpTop => self.jump(ctx, true),
-            Command::JumpBottom => self.jump(ctx, false),
+            Command::JumpTop => self.jump(ctx, false),
+            Command::JumpBottom => self.jump(ctx, true),
             // Everything else rewrites the buffer, and the mapping that says
             // how lives in one place: `Command::text_command`.
             command => {
@@ -4524,6 +4809,7 @@ impl eframe::App for Shell {
         ) {
             return;
         }
+        self.flush_evicted_tabs(ctx);
         if !self.chrome_applied {
             // The window is only shown after the first frame, so this retries.
             self.chrome_applied = chrome::apply();
@@ -4537,16 +4823,16 @@ impl eframe::App for Shell {
             }
         }
         self.wheel_zoom(ctx);
-        // Unsaved buffers are written to the recovery folder now and then, so
-        // a crash does not lose them; a clean run clears it again.
+        // Unsaved buffers are written to this window's recovery snapshot so a
+        // crash does not lose them without interfering with other windows.
         if self.backup_at.elapsed() > std::time::Duration::from_secs(5) {
             self.backup_at = std::time::Instant::now();
             let dir = recovery_root();
             if self.recovered.is_empty()
                 && !self.recovery_unreadable
-                && (self.tabs.iter().any(Tab::is_dirty) || dir.exists())
+                && (self.tabs.iter().any(Tab::is_dirty) || dir.join(&self.recovery_name).exists())
             {
-                let _ = tabs::backup(&dir, &self.tabs);
+                let _ = tabs::backup_instance(&dir, &self.recovery_name, &self.tabs);
             }
         }
         self.sync_theme(ctx);
@@ -4556,6 +4842,7 @@ impl eframe::App for Shell {
         }
         self.check_external_change(ctx);
         self.autosave();
+        self.schedule_dirty_repaints(ctx);
         self.shortcuts(ctx);
         self.paste_image(ctx);
         if self.focus && ctx.input(|input| input.focused) {
@@ -4728,9 +5015,11 @@ impl eframe::App for Shell {
             self.prefs.session = session;
             self.persist();
         }
-        // Answered or nothing to recover: the folder is stale now.
+        // Remove only this window's snapshot so other live windows keep theirs.
         if self.recovered.is_empty() && !self.recovery_unreadable {
-            let _ = std::fs::remove_dir_all(recovery_root());
+            let dir = recovery_root();
+            let _ = std::fs::remove_file(dir.join(&self.recovery_name));
+            let _ = std::fs::remove_dir(dir);
         }
     }
 }
@@ -5051,6 +5340,118 @@ mod tests {
         assert_eq!(clamp_zoom_factor(0.25), 0.5);
         assert_eq!(clamp_zoom_factor(1.23456), 1.235);
         assert_eq!(clamp_zoom_factor(3.0), 2.0);
+        assert_eq!(clamp_zoom_factor(f32::NAN), 1.0);
+        assert_eq!(clamp_zoom_factor(f32::INFINITY), 1.0);
+    }
+
+    #[test]
+    fn blank_shell_clamps_corrupt_preferences() {
+        let defaults = sodamd_config::Preferences::default();
+        let prefs = sodamd_config::Preferences {
+            font_size: f32::NAN,
+            line_height: 99.0,
+            content_width: 10.0,
+            zoom_factor: f32::NEG_INFINITY,
+            window_size: Some((100.0, f32::NAN)),
+            ..defaults.clone()
+        };
+        let shell = Shell::blank(prefs);
+        assert_eq!(shell.font_size, 16.0);
+        assert_eq!(shell.line_height, 2.4);
+        assert_eq!(shell.content_width, 480.0);
+        assert_eq!(shell.prefs.zoom_factor, 1.0);
+        assert_eq!(shell.window_size, egui::vec2(1040.0, 807.0));
+    }
+
+    #[test]
+    fn tree_edit_rejects_traversal_and_separators() {
+        let root = std::env::temp_dir().join(format!("sodamd-tree-val-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        for bad in ["../evil.md", "a/b.md", "a\\b.md", ".", ".."] {
+            shell.error = None;
+            shell.apply_tree_edit(
+                TreeEdit::NewFile {
+                    dir: root.clone(),
+                    name: String::new(),
+                },
+                bad,
+            );
+            assert!(shell.error.is_some(), "expected rejection for {bad:?}");
+        }
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn folder_rename_remaps_descendant_tab_expanded_and_recent() {
+        let root = std::env::temp_dir().join(format!("sodamd-tree-ren-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let old_dir = root.join("old");
+        let sub = old_dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let root = tabs::plain(&root);
+        let old_dir = root.join("old");
+        let sub = old_dir.join("sub");
+        let doc = sub.join("note.md");
+        std::fs::write(&doc, "hello").unwrap();
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(doc.clone());
+        shell.expanded.insert(old_dir.clone());
+        shell.expanded.insert(sub.clone());
+
+        shell.apply_tree_edit(
+            TreeEdit::Rename {
+                path: old_dir.clone(),
+                name: "old".into(),
+            },
+            "new",
+        );
+        let new_dir = root.join("new");
+        let expected_doc = new_dir.join("sub").join("note.md");
+        assert_eq!(shell.tabs[0].path.as_deref(), Some(expected_doc.as_path()));
+        assert!(shell.expanded.contains(&new_dir));
+        assert!(shell.expanded.contains(&new_dir.join("sub")));
+        assert!(!shell.expanded.contains(&old_dir));
+        assert_eq!(
+            shell.prefs.recent_files.first().map(String::as_str),
+            Some(expected_doc.to_string_lossy().as_ref())
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn multiple_external_conflicts_queue_and_promote_in_order() {
+        let root = std::env::temp_dir().join(format!("sodamd-conflict-q-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = tabs::plain(&root);
+        let a = root.join("a.md");
+        let b = root.join("b.md");
+        std::fs::write(&a, "a1").unwrap();
+        std::fs::write(&b, "b1").unwrap();
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(a.clone());
+        shell.open_file(b.clone());
+        shell.tabs[0].edited();
+        shell.tabs[1].edited();
+
+        shell.pending_conflicts.push_back(a.clone());
+        shell.pending_conflicts.push_back(b.clone());
+        shell.promote_next_conflict();
+        assert_eq!(shell.conflict.as_deref(), Some(a.as_path()));
+
+        shell.conflict = None;
+        shell.promote_next_conflict();
+        assert_eq!(shell.conflict.as_deref(), Some(b.as_path()));
+
+        shell.conflict = None;
+        shell.promote_next_conflict();
+        assert_eq!(shell.conflict, None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -5844,5 +6245,220 @@ mod tests {
             }
         ));
         assert!(matches!(events[1], egui::Event::Ime(_)));
+    }
+
+    #[test]
+    fn pending_close_survives_earlier_tab_removal_without_panic() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let first = Tab::new(1);
+        let mut second = Tab::new(2);
+        second.text = "dirty".to_owned();
+        second.edited();
+        shell.tabs = vec![first, second];
+        shell.active = Some(0);
+        shell.next_id = 3;
+
+        let ctx = egui::Context::default();
+        shell.close_tab(1);
+        // Closing tab 0 while the prompt for tab 1 is open shifts tab 1 down.
+        shell.remove_tab(0);
+        assert_eq!(shell.prompted(), Some(0));
+        shell.tabs[0].discard();
+        shell.resolve_prompt(&ctx);
+        assert!(shell.tabs.is_empty());
+
+        // Removing the prompted tab itself turns resolve_prompt into a no-op.
+        let mut tab = Tab::new(3);
+        tab.text = "dirty again".to_owned();
+        tab.edited();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        shell.close_tab(0);
+        shell.remove_tab(0);
+        assert_eq!(shell.prompted(), None);
+        shell.resolve_prompt(&ctx);
+        assert!(shell.tabs.is_empty());
+    }
+
+    #[test]
+    fn shortcuts_are_blocked_while_modal_is_open() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let first = Tab::new(1);
+        let mut second = Tab::new(2);
+        second.text = "dirty".to_owned();
+        second.edited();
+        shell.tabs = vec![first, second];
+        shell.active = Some(0);
+        shell.next_id = 3;
+        shell.close_tab(1);
+        assert!(shell.modal_open());
+
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::W,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| {
+            shell.shortcuts(ctx);
+        });
+        assert_eq!(shell.tabs.len(), 2);
+    }
+
+    #[test]
+    fn pending_delete_transitions_to_delete_confirmation() {
+        let dir = std::env::temp_dir().join(format!(
+            "sodamd-pending-delete-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("note.md");
+        std::fs::write(&path, "original").expect("seed file");
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(path.clone());
+        shell.tabs[0].text = "updated".to_owned();
+        shell.tabs[0].edited();
+        shell.prompt = Some(Pending::Delete(path.clone()));
+
+        let ctx = egui::Context::default();
+        shell.save_prompted(&ctx, 0);
+
+        let exists = path.exists();
+        let disk = std::fs::read_to_string(&path).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(exists, "saving a dirty file must not delete it immediately");
+        assert_eq!(disk.as_deref(), Some("updated"));
+        assert!(shell.prompt.is_none());
+        assert_eq!(shell.tree_delete, Some(path));
+    }
+
+    #[test]
+    fn remove_tab_schedules_and_flushes_editor_state_cleanup() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let tab = Tab::new(77);
+        let id = editor::edit_id(tab.id);
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        egui::widgets::text_edit::TextEditState::default().store(&ctx, id);
+
+        shell.remove_tab(0);
+        assert_eq!(shell.evicted_tabs, vec![77]);
+        shell.flush_evicted_tabs(&ctx);
+        assert!(shell.evicted_tabs.is_empty());
+        assert!(egui::widgets::text_edit::TextEditState::load(&ctx, id).is_none());
+    }
+
+    #[test]
+    fn edit_history_cache_invalidates_on_revision_change() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut tab = Tab::new(90);
+        tab.text = "hello".to_owned();
+        let id = editor::edit_id(tab.id);
+        let mut state = egui::widgets::text_edit::TextEditState::default();
+        let mut undoer = state.undoer();
+        undoer.add_undo(&(
+            egui::text_selection::CCursorRange::one(egui::text::CCursor::new(0)),
+            "old".to_owned(),
+        ));
+        state.set_undoer(undoer);
+        state.store(&ctx, id);
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+
+        assert_eq!(shell.edit_history_available(&ctx), (true, false));
+        // Replace undoer without bumping revision: cache serves the old value.
+        egui::widgets::text_edit::TextEditState::default().store(&ctx, id);
+        assert_eq!(shell.edit_history_available(&ctx), (true, false));
+        // Bumping revision invalidates the cache and reads the new undoer.
+        shell.tabs[0].edited();
+        assert_eq!(shell.edit_history_available(&ctx), (false, false));
+    }
+
+    #[test]
+    fn command_palette_jump_top_and_bottom_go_to_expected_ends() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut tab = Tab::new(91);
+        tab.text = "alpha\nbeta\ngamma".to_owned();
+        let len = tab.text.chars().count();
+        let id = editor::edit_id(tab.id);
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+
+        shell.run_command(Command::JumpBottom, &ctx);
+        assert_eq!(editor::selection(&ctx, id), len..len);
+        shell.run_command(Command::JumpTop, &ctx);
+        assert_eq!(editor::selection(&ctx, id), 0..0);
+    }
+
+    #[test]
+    fn find_cache_invalidates_on_revision_and_query_change() {
+        let mut find = Find {
+            open: true,
+            query: "foo".to_owned(),
+            ..Default::default()
+        };
+        let mut tab = Tab::new(92);
+        tab.text = "foo bar foo".to_owned();
+        tab.edited();
+        assert_eq!(find.matches_for(&tab).len(), 2);
+
+        tab.text = "foo bar foo foo".to_owned();
+        tab.edited();
+        assert_eq!(find.matches_for(&tab).len(), 3);
+
+        find.query = "bar".to_owned();
+        assert_eq!(find.matches_for(&tab).len(), 1);
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn bench_edit_menu_history_check() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut tab = Tab::new(88);
+        tab.text = "a".repeat(500_000);
+        let id = editor::edit_id(tab.id);
+        let mut state = egui::widgets::text_edit::TextEditState::default();
+        let mut undoer = state.undoer();
+        for i in 0..50 {
+            let mut snapshot = "a".repeat(500_000 - 4);
+            snapshot.push_str(&format!("{i:04}"));
+            undoer.add_undo(&(
+                egui::text_selection::CCursorRange::one(egui::text::CCursor::new(0)),
+                snapshot,
+            ));
+        }
+        state.set_undoer(undoer);
+        state.store(&ctx, id);
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+
+        let _ = std::hint::black_box(shell.edit_history_available(&ctx));
+        let mut samples_us = Vec::with_capacity(5);
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            for _ in 0..60 {
+                let _ = std::hint::black_box(shell.edit_history_available(&ctx));
+            }
+            samples_us.push(start.elapsed().as_micros());
+        }
+        samples_us.sort_unstable();
+        println!(
+            "edit_menu_history_60_frames (bytes=500000, undo_steps=50): median={} us [min={}, max={}]",
+            samples_us[2], samples_us[0], samples_us[4]
+        );
     }
 }
