@@ -10,11 +10,13 @@
 
 mod chrome;
 mod commands;
+mod dialogs;
 mod editor;
 mod fonts;
 #[path = "../../i18n.rs"]
 mod i18n;
 mod icons;
+mod menus;
 #[path = "pdf_export.rs"]
 mod pdf_export;
 mod style;
@@ -35,9 +37,10 @@ use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
     self, Align, Align2, Color32, Event, FontFamily, FontId, Key, Layout, Modifiers, Painter, Pos2,
     Rect, Response, RichText, Rounding, ScrollArea, Sense, Stroke, TextFormat, TextStyle, Theme,
-    Ui, UiBuilder, ViewportCommand, Widget,
+    Ui, UiBuilder, ViewportCommand,
 };
 use i18n::{Lang, strings};
+use menus::menu_item;
 use sodamd_document::{
     history::{HistoryEntry, VersionHistory},
     outline::Heading,
@@ -349,6 +352,53 @@ impl Command {
         Command::JumpTop,
         Command::JumpBottom,
     ];
+
+    /// What this command does to the buffer, if anything.
+    ///
+    /// This is the one place that maps an application command to a text
+    /// command, so the menus, the shortcuts and the command palette cannot
+    /// drift apart.
+    fn text_command(self) -> Option<TextCommand> {
+        Some(match self {
+            Command::TableRow => TextCommand::TableRow,
+            Command::TableColumn => TextCommand::TableColumn,
+            Command::TableRowDelete => TextCommand::TableRowDelete,
+            Command::TableColumnDelete => TextCommand::TableColumnDelete,
+            Command::AlignLeft => TextCommand::AlignColumn(commands::ColumnAlign::Left),
+            Command::AlignCenter => TextCommand::AlignColumn(commands::ColumnAlign::Center),
+            Command::AlignRight => TextCommand::AlignColumn(commands::ColumnAlign::Right),
+            Command::Heading(level) => TextCommand::Heading(Some(level)),
+            Command::Paragraph => TextCommand::Heading(None),
+            Command::HeadingUp => TextCommand::ShiftHeading(1),
+            Command::HeadingDown => TextCommand::ShiftHeading(-1),
+            Command::BulletList => TextCommand::LinePrefix("- "),
+            Command::OrderedList => TextCommand::LinePrefix("1. "),
+            Command::TaskList => TextCommand::LinePrefix("- [ ] "),
+            Command::TaskStatus => TextCommand::TaskStatus,
+            Command::BlockQuote => TextCommand::LinePrefix("> "),
+            Command::CodeBlock => TextCommand::Wrap("```\n", "\n```"),
+            Command::MathBlock => TextCommand::InsertBlock("$$\n\n$$", 3),
+            Command::Table => TextCommand::Table,
+            Command::HorizontalRule => TextCommand::InsertBlock("---", 3),
+            Command::TableOfContents => TextCommand::InsertBlock("[TOC]", 5),
+            Command::Indent => TextCommand::Indent,
+            Command::Outdent => TextCommand::Outdent,
+            Command::Bold => TextCommand::Wrap("**", "**"),
+            Command::Italic => TextCommand::Wrap("*", "*"),
+            Command::Underline => TextCommand::Wrap("<u>", "</u>"),
+            Command::Strikethrough => TextCommand::Wrap("~~", "~~"),
+            Command::InlineCode => TextCommand::Wrap("`", "`"),
+            Command::InlineMath => TextCommand::Wrap("$", "$"),
+            Command::Superscript => TextCommand::Wrap("<sup>", "</sup>"),
+            Command::Subscript => TextCommand::Wrap("<sub>", "</sub>"),
+            Command::Link => TextCommand::Link,
+            Command::Comment => TextCommand::Wrap("<!-- ", " -->"),
+            Command::MoveLineUp => TextCommand::MoveLines(true),
+            Command::MoveLineDown => TextCommand::MoveLines(false),
+            Command::DeleteLine => TextCommand::DeleteLine,
+            _ => return None,
+        })
+    }
 
     /// What the palette lists it as.
     fn label(self, lang: Lang) -> Cow<'static, str> {
@@ -1818,28 +1868,28 @@ impl Shell {
             self.open_palette();
         }
         if indent {
-            self.apply_command(ctx, TextCommand::Indent);
+            self.run_command(Command::Indent, ctx);
         }
         if outdent {
-            self.apply_command(ctx, TextCommand::Outdent);
+            self.run_command(Command::Outdent, ctx);
         }
         if bold {
-            self.apply_command(ctx, TextCommand::Wrap("**", "**"));
+            self.run_command(Command::Bold, ctx);
         }
         if italic {
-            self.apply_command(ctx, TextCommand::Wrap("*", "*"));
+            self.run_command(Command::Italic, ctx);
         }
         if link {
-            self.apply_command(ctx, TextCommand::Link);
+            self.run_command(Command::Link, ctx);
         }
         if math_block {
-            self.apply_command(ctx, TextCommand::InsertBlock("$$\n\n$$", 3));
+            self.run_command(Command::MathBlock, ctx);
         }
         if move_up {
-            self.apply_command(ctx, TextCommand::MoveLines(true));
+            self.run_command(Command::MoveLineUp, ctx);
         }
         if move_down {
-            self.apply_command(ctx, TextCommand::MoveLines(false));
+            self.run_command(Command::MoveLineDown, ctx);
         }
         self.handle_tab(ctx);
         self.handle_enter(ctx);
@@ -1892,13 +1942,13 @@ impl Shell {
         if segmented && table {
             self.apply_command(ctx, TextCommand::TableCell(backward));
         } else {
-            self.apply_command(
-                ctx,
+            self.run_command(
                 if backward {
-                    TextCommand::Outdent
+                    Command::Outdent
                 } else {
-                    TextCommand::Indent
+                    Command::Indent
                 },
+                ctx,
             );
         }
     }
@@ -2067,130 +2117,6 @@ impl Shell {
         }
     }
 
-    /// The folder-wide search window: query, then the hits.
-    fn folder_search(&mut self, ctx: &egui::Context, tokens: &Tokens) {
-        if !self.search.open {
-            return;
-        }
-        let s = strings(self.lang);
-        let (mut run, mut opened, mut close) = (false, None, false);
-        let shown = overlay_dialog(
-            ctx,
-            tokens,
-            "folder search",
-            s.item_search_folder,
-            s.close,
-            tokens.layout.sidebar_width * 2.2,
-            |ui| {
-                let (control, colors, typography) =
-                    (&tokens.control, &tokens.colors, &tokens.typography);
-                ui.horizontal(|ui| {
-                    let gap = ui.spacing().item_spacing.x;
-                    let button_text_width = ui
-                        .painter()
-                        .layout_no_wrap(
-                            s.item_find.to_owned(),
-                            FontId::new(typography.ui, FontFamily::Proportional),
-                            style::color(colors.on_accent),
-                        )
-                        .size()
-                        .x;
-                    let button_width =
-                        (button_text_width + 2.0 * control.space_md).max(control.space_xl * 2.5);
-                    let field_width =
-                        (ui.available_width() - button_width - gap - 2.0 * control.space_md)
-                            .max(control.hit_min * 3.0);
-                    let field = text_input(
-                        ui,
-                        tokens,
-                        &mut self.search.query,
-                        TextInputOptions {
-                            id: "folder search query",
-                            hint: s.search_placeholder,
-                            width: field_width,
-                            font_size: typography.ui,
-                            leading: Some(icons::search),
-                        },
-                    );
-                    if self.search.focus {
-                        field.request_focus();
-                        self.search.focus = false;
-                    }
-                    if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
-                        run = true;
-                        field.request_focus();
-                    }
-                    if style::primary_button(
-                        ui,
-                        tokens,
-                        s.item_find,
-                        egui::vec2(button_width, control.button_height),
-                    )
-                    .clicked()
-                    {
-                        run = true;
-                    }
-                });
-                ui.add_space(control.space_sm);
-                if self.search.query.trim().is_empty() {
-                    ui.add_space(control.space_xl);
-                    ui.vertical_centered(|ui| {
-                        dialog_copy(ui, tokens, s.folder_search_prompt);
-                    });
-                    ui.add_space(control.space_xl);
-                } else if self.search.hits.is_empty() {
-                    ui.add_space(control.space_xl);
-                    ui.vertical_centered(|ui| {
-                        dialog_copy(ui, tokens, s.no_results);
-                    });
-                    ui.add_space(control.space_xl);
-                } else {
-                    ui.label(
-                        RichText::new(s.match_count(self.search.hits.len()))
-                            .font(FontId::proportional(typography.caption))
-                            .color(style::color(colors.text_tertiary)),
-                    );
-                    egui::ScrollArea::vertical()
-                        .id_salt("folder search results")
-                        .max_height(tokens.layout.sidebar_width * 1.65)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = control.space_xs;
-                            for (path, line, text) in &self.search.hits {
-                                let name = path.file_name().map_or_else(
-                                    || String::from("?"),
-                                    |name| name.to_string_lossy().into_owned(),
-                                );
-                                if search_result_row(ui, tokens, &name, *line, text).clicked() {
-                                    opened = Some((path.clone(), *line));
-                                }
-                            }
-                        });
-                }
-                dialog_footer(ui, tokens, |ui| {
-                    if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
-                        close = true;
-                    }
-                });
-            },
-        );
-        if shown.is_some_and(|(_, closed)| closed)
-            || ctx.input(|input| input.key_pressed(Key::Escape))
-        {
-            close = true;
-        }
-        if close {
-            self.search.open = false;
-        }
-        if run {
-            self.run_search();
-        }
-        if let Some((path, line)) = opened {
-            self.search.open = false;
-            self.open_file(path);
-            self.jump = Some(editor::Jump::Line(line));
-        }
-    }
-
     fn close_find(&mut self, ctx: &egui::Context) {
         self.find.open = false;
         self.find.focus = false;
@@ -2290,526 +2216,6 @@ impl Shell {
     }
 
     // ── Menus ─────────────────────────────────────────────────────────
-
-    fn menu_bar(&mut self, ui: &mut Ui) {
-        let s = strings(self.lang);
-        ui.menu_button(s.menu_file, |ui| {
-            menu_frame(ui, |ui| self.file_menu_items(ui))
-        });
-        ui.menu_button(s.menu_edit, |ui| menu_frame(ui, |ui| self.edit_menu(ui)));
-        ui.menu_button(s.menu_paragraph, |ui| {
-            menu_frame(ui, |ui| self.paragraph_menu(ui))
-        });
-        ui.menu_button(s.menu_format, |ui| {
-            menu_frame(ui, |ui| self.format_menu(ui))
-        });
-        ui.menu_button(s.menu_view, |ui| menu_frame(ui, |ui| self.view_menu(ui)));
-        ui.menu_button(s.theme, |ui| menu_frame(ui, |ui| self.theme_menu(ui)));
-        ui.menu_button(s.menu_help, |ui| menu_frame(ui, |ui| self.help_menu(ui)));
-    }
-
-    fn file_menu_items(&mut self, ui: &mut Ui) {
-        let s = strings(self.lang);
-        let muted = style::color(self.tokens().colors.text_tertiary);
-        let (active, tabs) = (self.active.is_some(), !self.tabs.is_empty());
-        let can_cleanup = self.active_tab().is_some_and(|tab| tab.path.is_some());
-        if ui.add(menu_item(s.item_new_file, "Ctrl+N")).clicked() {
-            self.new_file();
-        }
-        if ui.add(menu_item(s.item_open, "Ctrl+O")).clicked() {
-            self.pick_file();
-        }
-        if ui.add(menu_item(s.item_open_folder, "")).clicked() {
-            self.pick_folder();
-        }
-        if ui.add(menu_item(s.item_new_window, "")).clicked() {
-            self.new_window();
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_save, "Ctrl+S"))
-            .clicked()
-        {
-            self.save();
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_save_as, "Ctrl+Shift+S"))
-            .clicked()
-        {
-            self.save_as_active();
-        }
-        let unsaved = self
-            .tabs
-            .iter()
-            .any(|tab| tab.is_dirty() && tab.path.is_some());
-        if ui
-            .add_enabled(unsaved, menu_item(s.item_save_all, ""))
-            .clicked()
-        {
-            self.save_all();
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(can_cleanup, menu_item(s.item_cleanup_assets, ""))
-            .clicked()
-        {
-            self.request_asset_cleanup();
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_reload, ""))
-            .clicked()
-        {
-            self.reload_active(ui.ctx());
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_open_location, ""))
-            .clicked()
-        {
-            self.reveal_active();
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_export_html, "Ctrl+Shift+E"))
-            .clicked()
-        {
-            self.export_html();
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_export_pdf, ""))
-            .clicked()
-        {
-            self.export_pdf();
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_print, "Ctrl+Shift+Alt+P"))
-            .clicked()
-        {
-            self.print_pdf();
-        }
-        if ui
-            .add_enabled(active, menu_item(s.version_history, ""))
-            .clicked()
-        {
-            self.open_versions();
-        }
-        if ui
-            .add_enabled(tabs, menu_item(s.item_close_tab, "Ctrl+W"))
-            .clicked()
-            && let Some(index) = self.active
-        {
-            self.close_tab(index);
-        }
-        menu_separator(ui);
-        if ui.add(menu_item(s.settings, "Ctrl+,")).clicked() {
-            self.settings = true;
-        }
-        if !self.prefs.recent_files.is_empty() {
-            menu_separator(ui);
-            ui.add(egui::Label::new(
-                RichText::new(s.recent_files)
-                    .text_style(TextStyle::Small)
-                    .color(muted),
-            ));
-            let recent = self.prefs.recent_files.clone();
-            for entry in recent.iter().take(6) {
-                let name = Path::new(entry)
-                    .file_name()
-                    .map(|name| name.to_string_lossy())
-                    .unwrap_or_default();
-                if ui.add(menu_item(&name, "")).clicked() {
-                    self.open_file(PathBuf::from(entry));
-                }
-            }
-            if ui.add(menu_item(s.clear_recent, "")).clicked() {
-                self.prefs.recent_files.clear();
-                self.persist();
-            }
-        }
-    }
-
-    fn view_menu(&mut self, ui: &mut Ui) {
-        let s = strings(self.lang);
-        if ui.add(menu_item(s.item_new_tab, "Ctrl+T")).clicked() {
-            self.new_file();
-        }
-        menu_separator(ui);
-        if ui.add(menu_item(s.item_zoom_in, "Ctrl+=")).clicked() {
-            self.zoom(ui.ctx(), ZOOM_STEP);
-        }
-        if ui.add(menu_item(s.item_zoom_out, "Ctrl+-")).clicked() {
-            self.zoom(ui.ctx(), -ZOOM_STEP);
-        }
-        if ui.add(menu_item(s.item_zoom_reset, "Ctrl+0")).clicked() {
-            self.reset_zoom(ui.ctx());
-        }
-        if ui.add(menu_item(s.item_fullscreen, "F11")).clicked() {
-            toggle_fullscreen(ui.ctx());
-        }
-        menu_separator(ui);
-        if check_item(
-            ui,
-            self.sidebar_visible,
-            s.item_toggle_sidebar,
-            "Ctrl+Shift+B",
-        ) {
-            self.set_sidebar(!self.sidebar_visible);
-        }
-        let outline = self.sidebar_visible && self.sidebar_tab == SidebarTab::Outline;
-        if check_item(ui, outline, s.outline, "") {
-            self.toggle_outline();
-        }
-        let source = self.source;
-        if check_item(ui, source, s.item_source_mode, "Ctrl+/") {
-            self.source = !source;
-        }
-        let focus = self.focus_mode;
-        if check_item(ui, focus, s.item_focus_mode, "") {
-            self.focus_mode = !focus;
-        }
-        let typewriter = self.typewriter;
-        if check_item(ui, typewriter, s.item_typewriter_mode, "") {
-            self.typewriter = !typewriter;
-        }
-        let readonly = self.readonly;
-        if check_item(ui, readonly, s.item_readonly_mode, "") {
-            self.readonly = !readonly;
-        }
-        let statusbar = self.statusbar;
-        if check_item(ui, statusbar, s.item_status_bar, "") {
-            self.statusbar = !statusbar;
-        }
-        if ui
-            .add(menu_item(s.command_palette, "Ctrl+Shift+P"))
-            .clicked()
-        {
-            self.open_palette();
-        }
-    }
-
-    fn edit_menu(&mut self, ui: &mut Ui) {
-        let s = strings(self.lang);
-        let active = self.active.is_some();
-        let (undo, redo) = match self.active_tab() {
-            Some(tab) if !self.readonly => {
-                editor::history_available(ui.ctx(), editor::edit_id(tab.id), &tab.text)
-            }
-            _ => (false, false),
-        };
-        if ui
-            .add_enabled(undo, menu_item(s.item_undo, "Ctrl+Z"))
-            .clicked()
-        {
-            self.history(ui.ctx(), false);
-        }
-        if ui
-            .add_enabled(redo, menu_item(s.item_redo, "Ctrl+Y"))
-            .clicked()
-        {
-            self.history(ui.ctx(), true);
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_copy, "Ctrl+C"))
-            .clicked()
-        {
-            self.copy_selection(ui.ctx(), false);
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_cut, "Ctrl+X"))
-            .clicked()
-        {
-            self.copy_selection(ui.ctx(), true);
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_select_all, "Ctrl+A"))
-            .clicked()
-        {
-            self.select_all(ui.ctx());
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_move_line_up, "Alt+↑"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::MoveLines(true));
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_move_line_down, "Alt+↓"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::MoveLines(false));
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_delete_line, ""))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::DeleteLine);
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_jump_top, "Ctrl+Home"))
-            .clicked()
-        {
-            self.jump(ui.ctx(), false);
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_jump_bottom, "Ctrl+End"))
-            .clicked()
-        {
-            self.jump(ui.ctx(), true);
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_find, "Ctrl+F"))
-            .clicked()
-        {
-            self.open_find();
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_replace, "Ctrl+H"))
-            .clicked()
-        {
-            self.open_replace();
-        }
-        if ui
-            .add_enabled(
-                self.folder.is_some(),
-                menu_item(s.item_search_folder, "Ctrl+Shift+F"),
-            )
-            .clicked()
-        {
-            self.open_search();
-        }
-    }
-
-    /// Undoes or redoes one step in the focused editor widget.
-    fn history(&mut self, ctx: &egui::Context, redo: bool) {
-        if self.readonly {
-            return;
-        }
-        let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) else {
-            return;
-        };
-        let id = editor::edit_id(tab.id);
-        if !editor::history_step(ctx, id, &mut tab.text, redo) {
-            return;
-        }
-        tab.edited();
-        let selection = editor::selection(ctx, id);
-        self.jump = Some(editor::Jump::Range(byte_range(&tab.text, selection)));
-        self.focus = true;
-    }
-
-    fn paragraph_menu(&mut self, ui: &mut Ui) {
-        let s = strings(self.lang);
-        let active = self.active.is_some();
-        for level in 1..=6u8 {
-            let label = s.heading(level);
-            if ui
-                .add_enabled(
-                    active,
-                    menu_item(&label, "").marker(HEADING_MARKERS[level as usize - 1]),
-                )
-                .clicked()
-            {
-                self.apply_command(ui.ctx(), TextCommand::Heading(Some(level)));
-            }
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_paragraph, "").marker("¶"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::Heading(None));
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_heading_up, "").marker("↑"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::ShiftHeading(1));
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_heading_down, "").marker("↓"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::ShiftHeading(-1));
-        }
-        menu_separator(ui);
-        let prefixes = [
-            (s.item_bullet_list, "- ", "•"),
-            (s.item_ordered_list, "1. ", "1."),
-            (s.item_task_list, "- [ ] ", "[ ]"),
-            (s.item_block_quote, "> ", ">"),
-        ];
-        for (label, prefix, marker) in prefixes {
-            if ui
-                .add_enabled(active, menu_item(label, "").marker(marker))
-                .clicked()
-            {
-                self.apply_command(ui.ctx(), TextCommand::LinePrefix(prefix));
-            }
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_task_status, "").marker("[x]"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::TaskStatus);
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_code_block, "").marker("</>"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::Wrap("```\n", "\n```"));
-        }
-        if ui
-            .add_enabled(
-                active,
-                menu_item(s.item_math_block, "Ctrl+Shift+M").marker("$$"),
-            )
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::InsertBlock("$$\n\n$$", 3));
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_table, "").marker("T"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::Table);
-        }
-        for (label, command) in [
-            (s.item_table_row, TextCommand::TableRow),
-            (s.item_table_column, TextCommand::TableColumn),
-            (s.item_table_row_delete, TextCommand::TableRowDelete),
-            (s.item_table_column_delete, TextCommand::TableColumnDelete),
-        ] {
-            if ui.add_enabled(active, menu_item(label, "")).clicked() {
-                self.apply_command(ui.ctx(), command);
-            }
-        }
-        for (label, align) in [
-            (s.item_align_left, commands::ColumnAlign::Left),
-            (s.item_align_center, commands::ColumnAlign::Center),
-            (s.item_align_right, commands::ColumnAlign::Right),
-        ] {
-            if ui.add_enabled(active, menu_item(label, "")).clicked() {
-                self.apply_command(ui.ctx(), TextCommand::AlignColumn(align));
-            }
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_horizontal_rule, "").marker("---"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::InsertBlock("---", 3));
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_toc, "").marker("TOC"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::InsertBlock("[TOC]", 5));
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_indent, "Ctrl+]"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::Indent);
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_outdent, "Ctrl+["))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::Outdent);
-        }
-    }
-
-    fn format_menu(&mut self, ui: &mut Ui) {
-        let s = strings(self.lang);
-        let active = self.active.is_some();
-        let items = [
-            (s.item_bold, "Ctrl+B", "B", TextCommand::Wrap("**", "**")),
-            (s.item_italic, "Ctrl+I", "I", TextCommand::Wrap("*", "*")),
-            (s.item_underline, "", "U", TextCommand::Wrap("<u>", "</u>")),
-            (s.item_strikethrough, "", "S", TextCommand::Wrap("~~", "~~")),
-            (s.item_inline_code, "", "</>", TextCommand::Wrap("`", "`")),
-            (s.item_inline_math, "", "$$", TextCommand::Wrap("$", "$")),
-            (
-                s.item_superscript,
-                "",
-                "x²",
-                TextCommand::Wrap("<sup>", "</sup>"),
-            ),
-            (
-                s.item_subscript,
-                "",
-                "x₂",
-                TextCommand::Wrap("<sub>", "</sub>"),
-            ),
-            (s.item_link, "Ctrl+K", "→", TextCommand::Link),
-        ];
-        for (label, shortcut, marker, command) in items {
-            if ui
-                .add_enabled(active, menu_item(label, shortcut).marker(marker))
-                .clicked()
-            {
-                self.apply_command(ui.ctx(), command);
-            }
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_image, "").marker("img"))
-            .clicked()
-        {
-            self.insert_image(ui.ctx());
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_comment, ""))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::Wrap("<!-- ", " -->"));
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_line_ending, ""))
-            .clicked()
-        {
-            self.toggle_line_ending();
-        }
-    }
-
-    fn theme_menu(&mut self, ui: &mut Ui) {
-        let s = strings(self.lang);
-        let current = self.prefs.theme.as_str();
-        let mut chosen = None;
-        if check_item(ui, current == "Light", s.light, "") {
-            chosen = Some("Light");
-        }
-        if check_item(ui, current == "Dark", s.dark, "") {
-            chosen = Some("Dark");
-        }
-        menu_separator(ui);
-        // The menu frame already scrolls, so the preset catalog just flows.
-        for theme in sodamd_theme::Theme::presets().into_iter().skip(2) {
-            if check_item(ui, current == theme.name, theme.name, "") {
-                chosen = Some(theme.name);
-            }
-        }
-        if let Some(name) = chosen {
-            self.set_theme(name);
-        }
-    }
-
-    fn help_menu(&mut self, ui: &mut Ui) {
-        let s = strings(self.lang);
-        if ui.add(menu_item(s.item_shortcuts, "")).clicked() {
-            self.shortcuts_help = true;
-        }
-        if ui.add(menu_item(s.item_about, "")).clicked() {
-            self.about = true;
-        }
-    }
 
     // ── Row under the menu bar ────────────────────────────────────────
 
@@ -3640,58 +3046,6 @@ impl Shell {
 
     // ── Dialogs ───────────────────────────────────────────────────────
 
-    /// The active document's saved versions, with a way back.
-    fn versions(&mut self, ctx: &egui::Context, tokens: &Tokens) {
-        if !self.versions_open {
-            return;
-        }
-        let s = strings(self.lang);
-        let mut restore = None;
-        let mut close = false;
-        let shown = overlay_dialog(
-            ctx,
-            tokens,
-            "version history",
-            s.version_history,
-            s.close,
-            tokens.layout.sidebar_width * 1.8,
-            |ui| {
-                if self.versions.is_empty() {
-                    ui.add_space(tokens.control.space_lg);
-                    ui.vertical_centered(|ui| {
-                        dialog_copy(ui, tokens, s.no_history);
-                    });
-                    ui.add_space(tokens.control.space_lg);
-                } else {
-                    egui::ScrollArea::vertical()
-                        .id_salt("version list")
-                        .max_height(tokens.layout.sidebar_width * 1.7)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
-                            for entry in &self.versions {
-                                let when = time_ago(entry.timestamp, self.lang);
-                                if version_row(ui, tokens, &when, &size(entry.bytes), s.restore) {
-                                    restore = Some(entry.id.clone());
-                                }
-                            }
-                        });
-                }
-                dialog_footer(ui, tokens, |ui| {
-                    if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
-                        close = true;
-                    }
-                });
-            },
-        );
-        let header_closed = shown.is_some_and(|(_, closed)| closed);
-        if close || header_closed || ctx.input(|input| input.key_pressed(Key::Escape)) {
-            self.versions_open = false;
-        }
-        if let Some(id) = restore {
-            self.restore_version(&id, ctx);
-        }
-    }
-
     /// Loads the active document's versions and opens the window on them.
     fn open_versions(&mut self) {
         self.versions = self
@@ -3742,643 +3096,16 @@ impl Shell {
             || !self.recovered.is_empty()
     }
 
+    /// Draws the modal dialogs and the overlay windows above the page.
     fn dialogs(&mut self, ctx: &egui::Context, tokens: &Tokens) {
-        let s = strings(self.lang);
-        let any_modal = self.modal_open();
-        if any_modal {
+        if self.modal_open() {
             modal_backdrop(ctx, tokens, "dialog backdrop");
         }
         let escape = ctx.input(|input| input.key_pressed(Key::Escape));
-
-        if let Some(index) = self.prompted() {
-            // Escape answers "cancel".
-            let mut decision = ctx
-                .input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
-                .then_some(Decision::Cancel);
-            let name = self.tabs[index].name(s.untitled).to_owned();
-            let shown = overlay_dialog(
-                ctx,
-                tokens,
-                "unsaved changes",
-                s.unsaved_title,
-                s.close,
-                tokens.layout.sidebar_width * 1.6,
-                |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(name.as_str())
-                                .font(FontId::new(
-                                    tokens.typography.body,
-                                    FontFamily::Name(fonts::BOLD.into()),
-                                ))
-                                .color(style::color(tokens.colors.text)),
-                        )
-                        .truncate(),
-                    )
-                    .on_hover_text(name.clone());
-                    ui.add_space(tokens.control.space_xs);
-                    dialog_copy(ui, tokens, s.unsaved_body);
-                    dialog_footer(ui, tokens, |ui| {
-                        if style::primary_button(ui, tokens, s.save, egui::Vec2::ZERO).clicked() {
-                            decision = Some(Decision::Save);
-                        }
-                        if style::secondary_button(ui, tokens, s.dont_save, egui::Vec2::ZERO)
-                            .clicked()
-                        {
-                            decision = Some(Decision::Discard);
-                        }
-                        if style::ghost_button(ui, tokens, s.cancel, egui::Vec2::ZERO).clicked() {
-                            decision = Some(Decision::Cancel);
-                        }
-                    });
-                },
-            );
-            if shown.is_some_and(|(_, closed)| closed) {
-                decision = Some(Decision::Cancel);
-            }
-            match decision {
-                Some(Decision::Cancel) => self.prompt = None,
-                Some(Decision::Discard) => {
-                    self.tabs[index].discard();
-                    self.resolve_prompt(ctx);
-                }
-                Some(Decision::Save) => self.save_prompted(ctx, index),
-                None => {}
-            }
-        }
-
-        if let Some((path, error)) = &self.error {
-            let mut close = escape;
-            let path = path.to_string_lossy().into_owned();
-            let shown = overlay_dialog(
-                ctx,
-                tokens,
-                "error",
-                s.error_title,
-                s.close,
-                tokens.layout.sidebar_width * 1.6,
-                |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(path.as_str())
-                                .monospace()
-                                .color(style::color(tokens.colors.text_secondary)),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(tokens.control.space_xs);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(error.as_str())
-                                .font(FontId::proportional(tokens.typography.ui))
-                                .color(style::color(tokens.colors.error_text)),
-                        )
-                        .wrap(),
-                    );
-                    dialog_footer(ui, tokens, |ui| {
-                        if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
-                            close = true;
-                        }
-                    });
-                },
-            );
-            if shown.is_some_and(|(_, closed)| closed) {
-                close = true;
-            }
-            if close {
-                self.error = None;
-            }
-        }
-
-        if let Some(path) = self.conflict.clone() {
-            let mut dismiss = escape;
-            let (mut reload, mut keep) = (false, false);
-            let shown = overlay_dialog(
-                ctx,
-                tokens,
-                "file conflict",
-                s.conflict_title,
-                s.close,
-                tokens.layout.sidebar_width * 1.7,
-                |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(path.to_string_lossy().into_owned())
-                                .monospace()
-                                .color(style::color(tokens.colors.text_secondary)),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(tokens.control.space_xs);
-                    dialog_copy(ui, tokens, s.conflict_body);
-                    dialog_footer(ui, tokens, |ui| {
-                        if style::primary_button(ui, tokens, s.reload, egui::Vec2::ZERO).clicked() {
-                            reload = true;
-                        }
-                        if style::secondary_button(ui, tokens, s.keep_mine, egui::Vec2::ZERO)
-                            .clicked()
-                        {
-                            keep = true;
-                        }
-                    });
-                },
-            );
-            if shown.is_some_and(|(_, closed)| closed) {
-                dismiss = true;
-            }
-            if reload || keep || dismiss {
-                self.conflict = None;
-                if let Some(index) = self
-                    .tabs
-                    .iter()
-                    .position(|tab| tab.path.as_deref() == Some(path.as_path()))
-                {
-                    if reload {
-                        self.reload(index, ctx);
-                    } else {
-                        // Keep the edits; watch for the next change.
-                        self.tabs[index].rearm();
-                    }
-                }
-            }
-        }
-
-        if self.about {
-            let mut close = escape;
-            let shown = overlay_dialog(
-                ctx,
-                tokens,
-                "about",
-                s.item_about,
-                s.close,
-                tokens.layout.sidebar_width * 1.5,
-                |ui| {
-                    ui.add_space(tokens.control.space_xs);
-                    ui.vertical_centered(|ui| {
-                        let side = tokens.control.space_xl * 2.25;
-                        let (mark, _) =
-                            ui.allocate_exact_size(egui::vec2(side, side), Sense::hover());
-                        icons::brand_mark(ui.painter(), mark, tokens);
-                        ui.add_space(tokens.control.space_md);
-                        ui.label(
-                            RichText::new(s.about_title)
-                                .font(FontId::new(
-                                    tokens.typography.h2,
-                                    FontFamily::Name(fonts::BOLD.into()),
-                                ))
-                                .color(style::color(tokens.colors.text)),
-                        );
-                        ui.add_space(tokens.control.space_xs);
-                        ui.label(
-                            RichText::new(s.about_subtitle)
-                                .font(FontId::proportional(tokens.typography.ui))
-                                .color(style::color(tokens.colors.text_secondary)),
-                        );
-                        ui.add_space(tokens.control.space_lg);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(s.about_tagline)
-                                    .font(FontId::proportional(tokens.typography.body))
-                                    .color(style::color(tokens.colors.text_secondary)),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(tokens.control.space_sm);
-                        ui.label(
-                            RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
-                                .font(FontId::monospace(tokens.typography.caption))
-                                .color(style::color(tokens.colors.text_tertiary)),
-                        );
-                    });
-                    dialog_footer(ui, tokens, |ui| {
-                        if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
-                            close = true;
-                        }
-                    });
-                },
-            );
-            if shown.is_some_and(|(_, closed)| closed) {
-                close = true;
-            }
-            if close {
-                self.about = false;
-            }
-        }
-
-        if self.shortcuts_help {
-            let mut close = escape;
-            let list_max_height = (ctx.screen_rect().height()
-                - tokens.control.space_xl * 5.0
-                - tokens.typography.h4 * 2.0
-                - tokens.control.button_height)
-                .max(tokens.control.space_xl * 6.0);
-            let shown = overlay_dialog(
-                ctx,
-                tokens,
-                "shortcuts",
-                s.item_shortcuts,
-                s.close,
-                tokens.layout.sidebar_width * 2.2,
-                |ui| {
-                    let left = [
-                        (s.menu_file, ""),
-                        (s.new_file, "Ctrl+N"),
-                        (s.open_file, "Ctrl+O"),
-                        (s.save, "Ctrl+S"),
-                        (s.item_save_as, "Ctrl+Shift+S"),
-                        (s.item_export_html, "Ctrl+Shift+E"),
-                        (s.item_export_pdf, ""),
-                        (s.item_print, "Ctrl+Shift+Alt+P"),
-                        (s.item_close_tab, "Ctrl+W"),
-                        (s.settings, "Ctrl+,"),
-                        (s.menu_edit, ""),
-                        (s.item_find, "Ctrl+F"),
-                        (s.replace, "Ctrl+H"),
-                        (s.item_search_folder, "Ctrl+Shift+F"),
-                        (s.command_palette, "Ctrl+Shift+P"),
-                        (s.item_undo, "Ctrl+Z"),
-                        (s.item_redo, "Ctrl+Y"),
-                    ];
-                    let right = [
-                        (s.menu_paragraph, ""),
-                        (s.item_indent, "Ctrl+]"),
-                        (s.item_outdent, "Ctrl+["),
-                        (s.item_math_block, "Ctrl+Shift+M"),
-                        (s.menu_format, ""),
-                        (s.item_bold, "Ctrl+B"),
-                        (s.item_italic, "Ctrl+I"),
-                        (s.item_link, "Ctrl+K"),
-                        (s.menu_view, ""),
-                        (s.item_toggle_sidebar, "Ctrl+Shift+B"),
-                        (s.item_source_mode, "Ctrl+/"),
-                        (s.item_zoom_in, "Ctrl+="),
-                        (s.item_zoom_out, "Ctrl+-"),
-                        (s.item_zoom_reset, "Ctrl+0"),
-                        (s.item_fullscreen, "F11"),
-                    ];
-                    egui::ScrollArea::vertical()
-                        .id_salt("shortcut list")
-                        .max_height(list_max_height)
-                        .show(ui, |ui| {
-                            ui.horizontal_top(|ui| {
-                                shortcut_grid(ui, tokens, "shortcuts", &left);
-                                ui.add_space(tokens.control.space_xl);
-                                shortcut_grid(ui, tokens, "shortcuts right", &right);
-                            });
-                        });
-                    dialog_footer(ui, tokens, |ui| {
-                        if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
-                            close = true;
-                        }
-                    });
-                },
-            );
-            if shown.is_some_and(|(_, closed)| closed) {
-                close = true;
-            }
-            if close {
-                self.shortcuts_help = false;
-            }
-        }
-
-        if self.settings {
-            let (mut lang, mut dark, mut sidebar) =
-                (self.lang, self.is_dark(), self.sidebar_visible);
-            let (mut font_size, mut line_height, mut content_width) =
-                (self.font_size, self.line_height, self.content_width);
-            let mut autosave = self.prefs.autosave;
-            let mut close = escape;
-            let shown = overlay_dialog(
-                ctx,
-                tokens,
-                "settings",
-                s.settings,
-                s.close,
-                tokens.layout.sidebar_width * 1.65,
-                |ui| {
-                    settings_label(ui, tokens, s.language);
-                    if let Some(index) = segmented(
-                        ui,
-                        tokens,
-                        &[Lang::Zh.native_name(), Lang::En.native_name()],
-                        usize::from(lang != Lang::Zh),
-                    ) {
-                        lang = if index == 0 { Lang::Zh } else { Lang::En };
-                    }
-                    ui.add_space(tokens.control.space_lg);
-                    settings_label(ui, tokens, s.theme);
-                    if let Some(index) =
-                        segmented(ui, tokens, &[s.light, s.dark], usize::from(dark))
-                    {
-                        dark = index == 1;
-                    }
-                    ui.add_space(tokens.control.space_lg);
-                    stepper_row(
-                        ui,
-                        tokens,
-                        s.font_size,
-                        &mut font_size,
-                        FONT_SIZE_RANGE,
-                        1.0,
-                        0,
-                    );
-                    ui.add_space(tokens.control.space_lg);
-                    stepper_row(
-                        ui,
-                        tokens,
-                        s.line_height,
-                        &mut line_height,
-                        1.2..=2.4,
-                        0.05,
-                        2,
-                    );
-                    ui.add_space(tokens.control.space_lg);
-                    stepper_row(
-                        ui,
-                        tokens,
-                        s.page_width,
-                        &mut content_width,
-                        480.0..=1280.0,
-                        40.0,
-                        0,
-                    );
-                    ui.add_space(tokens.control.space_lg);
-                    switch_row(ui, tokens, s.show_sidebar, &mut sidebar);
-                    ui.add_space(tokens.control.space_lg);
-                    switch_row(ui, tokens, s.autosave, &mut autosave);
-                    dialog_footer(ui, tokens, |ui| {
-                        if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
-                            close = true;
-                        }
-                    });
-                },
-            );
-            if shown.is_some_and(|(_, closed)| closed) {
-                close = true;
-            }
-            if lang != self.lang {
-                self.set_lang(lang);
-            }
-            if dark != self.is_dark() {
-                self.set_dark(dark);
-            }
-            if sidebar != self.sidebar_visible {
-                self.set_sidebar(sidebar);
-            }
-            if font_size != self.font_size {
-                self.set_font_size(font_size);
-            }
-            if line_height != self.line_height {
-                self.set_line_height(line_height);
-            }
-            if content_width != self.content_width {
-                self.set_content_width(content_width);
-            }
-            if autosave != self.prefs.autosave {
-                self.set_autosave(autosave);
-            }
-            if close {
-                self.settings = false;
-            }
-        }
-        if let Some(edit) = &self.tree_edit {
-            let (id, title, name) = match edit {
-                TreeEdit::NewFile { name, .. } => ("new file", s.item_new_file, name),
-                TreeEdit::NewFolder { name, .. } => ("new folder", s.item_new_folder, name),
-                TreeEdit::Rename { name, .. } => ("rename", s.item_rename, name),
-            };
-            let mut name = name.clone();
-            let (mut commit, mut cancel) = (false, escape);
-            let mut focus = self.tree_focus;
-            let shown = overlay_dialog(
-                ctx,
-                tokens,
-                id,
-                title,
-                s.cancel,
-                tokens.layout.sidebar_width * 1.6,
-                |ui| {
-                    let field = text_input(
-                        ui,
-                        tokens,
-                        &mut name,
-                        TextInputOptions {
-                            id: TREE_INPUT_ID,
-                            hint: "",
-                            width: ui.available_width() - 2.0 * tokens.control.space_md,
-                            font_size: tokens.typography.ui,
-                            leading: None,
-                        },
-                    );
-                    if focus {
-                        field.request_focus();
-                        focus = false;
-                    }
-                    if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
-                        commit = true;
-                    }
-                    dialog_footer(ui, tokens, |ui| {
-                        if style::primary_button(ui, tokens, s.confirm, egui::Vec2::ZERO).clicked()
-                        {
-                            commit = true;
-                        }
-                        if style::ghost_button(ui, tokens, s.cancel, egui::Vec2::ZERO).clicked() {
-                            cancel = true;
-                        }
-                    });
-                },
-            );
-            self.tree_focus = focus;
-            if shown.is_some_and(|(_, closed)| closed) {
-                cancel = true;
-            }
-            if commit {
-                if let Some(edit) = self.tree_edit.take() {
-                    self.apply_tree_edit(edit, &name);
-                }
-            } else if cancel {
-                self.tree_edit = None;
-            } else if let Some(edit) = self.tree_edit.as_mut() {
-                match edit {
-                    TreeEdit::NewFile { name: current, .. }
-                    | TreeEdit::NewFolder { name: current, .. }
-                    | TreeEdit::Rename { name: current, .. } => *current = name,
-                }
-            }
-        }
-
-        if let Some(path) = self.tree_delete.clone() {
-            let mut confirm = false;
-            let mut cancel = escape;
-            let name = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            let shown = overlay_dialog(
-                ctx,
-                tokens,
-                "delete",
-                s.item_delete,
-                s.cancel,
-                tokens.layout.sidebar_width * 1.6,
-                |ui| {
-                    dialog_copy(ui, tokens, &name);
-                    ui.add_space(tokens.control.space_xs);
-                    dialog_copy(ui, tokens, s.delete_body);
-                    dialog_footer(ui, tokens, |ui| {
-                        if style::primary_button(ui, tokens, s.confirm_delete, egui::Vec2::ZERO)
-                            .clicked()
-                        {
-                            confirm = true;
-                        }
-                        if style::ghost_button(ui, tokens, s.cancel, egui::Vec2::ZERO).clicked() {
-                            cancel = true;
-                        }
-                    });
-                },
-            );
-            if shown.is_some_and(|(_, closed)| closed) {
-                cancel = true;
-            }
-            if confirm {
-                self.delete_tree_path(path);
-            } else if cancel {
-                self.tree_delete = None;
-            }
-        }
-
-        if let Some(plan) = self.asset_cleanup.clone() {
-            let (mut confirm, mut cancel) = (false, escape);
-            let shown = overlay_dialog(
-                ctx,
-                tokens,
-                "asset cleanup",
-                s.asset_cleanup_title,
-                "",
-                tokens.layout.sidebar_width * 2.0,
-                |ui| {
-                    let body = s.asset_cleanup_body(plan.orphans.len());
-                    dialog_copy(ui, tokens, &body);
-                    ui.add_space(tokens.control.space_sm);
-                    egui::ScrollArea::vertical()
-                        .id_salt("unused images")
-                        .max_height(tokens.layout.sidebar_width * 0.9)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
-                            for path in &plan.orphans {
-                                let name = path
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into_owned();
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(name)
-                                            .font(FontId::monospace(tokens.typography.caption))
-                                            .color(style::color(tokens.colors.text_secondary)),
-                                    )
-                                    .truncate(),
-                                );
-                            }
-                        });
-                    ui.add_space(tokens.control.space_sm);
-                    dialog_copy(ui, tokens, s.asset_cleanup_hint);
-                    dialog_footer(ui, tokens, |ui| {
-                        if style::primary_button(
-                            ui,
-                            tokens,
-                            s.asset_cleanup_confirm,
-                            egui::Vec2::ZERO,
-                        )
-                        .clicked()
-                        {
-                            confirm = true;
-                        }
-                        if style::secondary_button(ui, tokens, s.cancel, egui::Vec2::ZERO).clicked()
-                        {
-                            cancel = true;
-                        }
-                    });
-                },
-            );
-            if shown.is_some_and(|(_, closed)| closed) {
-                cancel = true;
-            }
-            if confirm {
-                match sodamd_fs::quarantine_images(&plan.document, &plan.orphans) {
-                    Ok(done) => {
-                        self.export_status =
-                            Some(strings(self.lang).assets_quarantined(done.moved.len()));
-                    }
-                    Err(error) => {
-                        self.error = Some((plan.document.clone(), error.to_string()));
-                    }
-                }
-                self.asset_cleanup = None;
-            } else if cancel {
-                self.asset_cleanup = None;
-            }
-        }
-
+        dialogs::show(self, ctx, tokens, escape);
         self.versions(ctx, tokens);
         self.folder_search(ctx, tokens);
-
-        if !self.recovered.is_empty() {
-            let (mut restore, mut discard) = (false, false);
-            overlay_dialog(
-                ctx,
-                tokens,
-                "recovery",
-                s.recovery_title,
-                "",
-                tokens.layout.sidebar_width * 2.0,
-                |ui| {
-                    dialog_copy(ui, tokens, s.recovery_body);
-                    ui.add_space(tokens.control.space_sm);
-                    egui::ScrollArea::vertical()
-                        .id_salt("recovered files")
-                        .max_height(tokens.layout.sidebar_width * 0.9)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = tokens.control.space_xs;
-                            for entry in &self.recovered {
-                                let name = entry.path.as_ref().map_or_else(
-                                    || entry.name.clone(),
-                                    |path| path.to_string_lossy().into_owned(),
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(name)
-                                            .font(FontId::monospace(tokens.typography.caption))
-                                            .color(style::color(tokens.colors.text_secondary)),
-                                    )
-                                    .truncate(),
-                                );
-                            }
-                        });
-                    dialog_footer(ui, tokens, |ui| {
-                        if style::primary_button(ui, tokens, s.restore, egui::Vec2::ZERO).clicked()
-                        {
-                            restore = true;
-                        }
-                        if style::secondary_button(ui, tokens, s.discard, egui::Vec2::ZERO)
-                            .clicked()
-                        {
-                            discard = true;
-                        }
-                    });
-                },
-            );
-            if restore {
-                for entry in std::mem::take(&mut self.recovered) {
-                    self.restore(entry);
-                }
-                let _ = std::fs::remove_dir_all(recovery_root());
-            } else if discard {
-                self.recovered.clear();
-                let _ = std::fs::remove_dir_all(recovery_root());
-            }
-        }
+        dialogs::recovery(self, ctx, tokens);
     }
 
     /// Reopens a buffer from the recovery folder: in its file when that still
@@ -4533,6 +3260,24 @@ impl Shell {
         }
     }
 
+    /// Undoes or redoes one step in the focused editor widget.
+    fn history(&mut self, ctx: &egui::Context, redo: bool) {
+        if self.readonly {
+            return;
+        }
+        let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) else {
+            return;
+        };
+        let id = editor::edit_id(tab.id);
+        if !editor::history_step(ctx, id, &mut tab.text, redo) {
+            return;
+        }
+        tab.edited();
+        let selection = editor::selection(ctx, id);
+        self.jump = Some(editor::Jump::Range(byte_range(&tab.text, selection)));
+        self.focus = true;
+    }
+
     /// Runs a palette command; the menus offer the same actions.
     fn run_command(&mut self, command: Command, ctx: &egui::Context) {
         match command {
@@ -4564,196 +3309,26 @@ impl Shell {
                     self.close_tab(index);
                 }
             }
-            Command::TableRow => self.apply_command(ctx, TextCommand::TableRow),
-            Command::TableColumn => self.apply_command(ctx, TextCommand::TableColumn),
-            Command::TableRowDelete => self.apply_command(ctx, TextCommand::TableRowDelete),
-            Command::TableColumnDelete => self.apply_command(ctx, TextCommand::TableColumnDelete),
-            Command::LineEnding => {
-                self.toggle_line_ending();
-            }
-            Command::AlignLeft => {
-                self.apply_command(ctx, TextCommand::AlignColumn(commands::ColumnAlign::Left));
-            }
-            Command::AlignCenter => {
-                self.apply_command(ctx, TextCommand::AlignColumn(commands::ColumnAlign::Center));
-            }
-            Command::AlignRight => {
-                self.apply_command(ctx, TextCommand::AlignColumn(commands::ColumnAlign::Right));
-            }
-            Command::Heading(level) => {
-                self.apply_command(ctx, TextCommand::Heading(Some(level)));
-            }
-            Command::Paragraph => self.apply_command(ctx, TextCommand::Heading(None)),
-            Command::HeadingUp => self.apply_command(ctx, TextCommand::ShiftHeading(1)),
-            Command::HeadingDown => self.apply_command(ctx, TextCommand::ShiftHeading(-1)),
-            Command::BulletList => self.apply_command(ctx, TextCommand::LinePrefix("- ")),
-            Command::OrderedList => self.apply_command(ctx, TextCommand::LinePrefix("1. ")),
-            Command::TaskList => self.apply_command(ctx, TextCommand::LinePrefix("- [ ] ")),
-            Command::TaskStatus => self.apply_command(ctx, TextCommand::TaskStatus),
-            Command::BlockQuote => self.apply_command(ctx, TextCommand::LinePrefix("> ")),
-            Command::CodeBlock => self.apply_command(ctx, TextCommand::Wrap("```\n", "\n```")),
-            Command::MathBlock => self.apply_command(ctx, TextCommand::InsertBlock("$$\n\n$$", 3)),
-            Command::Table => self.apply_command(ctx, TextCommand::Table),
-            Command::HorizontalRule => {
-                self.apply_command(ctx, TextCommand::InsertBlock("---", 3));
-            }
-            Command::TableOfContents => {
-                self.apply_command(ctx, TextCommand::InsertBlock("[TOC]", 5));
-            }
-            Command::Indent => self.apply_command(ctx, TextCommand::Indent),
-            Command::Outdent => self.apply_command(ctx, TextCommand::Outdent),
-            Command::Bold => self.apply_command(ctx, TextCommand::Wrap("**", "**")),
-            Command::Italic => self.apply_command(ctx, TextCommand::Wrap("*", "*")),
-            Command::Underline => self.apply_command(ctx, TextCommand::Wrap("<u>", "</u>")),
-            Command::Strikethrough => self.apply_command(ctx, TextCommand::Wrap("~~", "~~")),
-            Command::InlineCode => self.apply_command(ctx, TextCommand::Wrap("`", "`")),
-            Command::InlineMath => self.apply_command(ctx, TextCommand::Wrap("$", "$")),
-            Command::Superscript => {
-                self.apply_command(ctx, TextCommand::Wrap("<sup>", "</sup>"));
-            }
-            Command::Subscript => {
-                self.apply_command(ctx, TextCommand::Wrap("<sub>", "</sub>"));
-            }
-            Command::Link => self.apply_command(ctx, TextCommand::Link),
+            Command::LineEnding => self.toggle_line_ending(),
             Command::Image => self.insert_image(ctx),
             Command::CleanupAssets => self.request_asset_cleanup(),
-            Command::Comment => self.apply_command(ctx, TextCommand::Wrap("<!-- ", " -->")),
             Command::Cut => self.copy_selection(ctx, true),
             Command::Copy => self.copy_selection(ctx, false),
             Command::SelectAll => self.select_all(ctx),
-            Command::MoveLineUp => self.apply_command(ctx, TextCommand::MoveLines(true)),
-            Command::MoveLineDown => self.apply_command(ctx, TextCommand::MoveLines(false)),
-            Command::DeleteLine => self.apply_command(ctx, TextCommand::DeleteLine),
             Command::JumpTop => self.jump(ctx, true),
             Command::JumpBottom => self.jump(ctx, false),
+            // Everything else rewrites the buffer, and the mapping that says
+            // how lives in one place: `Command::text_command`.
+            command => {
+                if let Some(text) = command.text_command() {
+                    self.apply_command(ctx, text);
+                }
+            }
         }
     }
 }
 
 // ── Small parts ────────────────────────────────────────────────────────
-
-/// One entry of a dropdown menu: a full-width row with a marker gutter, the
-/// label and a right-aligned shortcut. Menus draw these instead of buttons so
-/// every entry lines up, rows stay compact and shortcuts share one edge.
-struct MenuRow<'a> {
-    label: &'a str,
-    shortcut: &'a str,
-    marker: &'a str,
-    checked: bool,
-}
-
-impl MenuRow<'_> {
-    /// Puts a short glyph (`H1`, `•`, `$$`, ...) in the left gutter.
-    fn marker(mut self, marker: &'static str) -> Self {
-        self.marker = marker;
-        self
-    }
-}
-
-impl Widget for MenuRow<'_> {
-    fn ui(self, ui: &mut Ui) -> Response {
-        let spacing = ui.spacing().clone();
-        let height = spacing.interact_size.y;
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
-        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-        if !ui.is_rect_visible(rect) {
-            return response;
-        }
-        let visuals = ui.visuals().clone();
-        let enabled = ui.is_enabled();
-        if enabled && response.hovered() {
-            ui.painter().rect_filled(
-                rect,
-                visuals.widgets.hovered.rounding,
-                visuals.widgets.hovered.weak_bg_fill,
-            );
-        }
-        let text_color = if enabled {
-            visuals.widgets.inactive.fg_stroke.color
-        } else {
-            visuals.weak_text_color()
-        };
-        let muted = visuals.weak_text_color();
-        let (label_font, small_font) = (
-            TextStyle::Button.resolve(ui.style()),
-            TextStyle::Small.resolve(ui.style()),
-        );
-        // Wide enough for a three-character marker (`[ ]`, `</>`, `TOC`)
-        // while keeping every label on one column.
-        let gutter = spacing.interact_size.y;
-        let left = rect.left() + spacing.button_padding.x;
-        let middle = rect.center().y;
-        let painter = ui.painter();
-        if self.checked {
-            icons::check(painter, egui::pos2(left + gutter / 2.0, middle), text_color);
-        } else if !self.marker.is_empty() {
-            let marker = painter.layout_no_wrap(self.marker.to_owned(), small_font.clone(), muted);
-            painter.galley(
-                egui::pos2(
-                    left + (gutter - marker.size().x) / 2.0,
-                    middle - marker.size().y / 2.0,
-                ),
-                marker,
-                muted,
-            );
-        }
-        let label = painter.layout_no_wrap(self.label.to_owned(), label_font, text_color);
-        painter.galley(
-            egui::pos2(left + gutter, middle - label.size().y / 2.0),
-            label,
-            text_color,
-        );
-        if !self.shortcut.is_empty() {
-            let shortcut = painter.layout_no_wrap(self.shortcut.to_owned(), small_font, muted);
-            painter.galley(
-                egui::pos2(
-                    rect.right() - spacing.button_padding.x - shortcut.size().x,
-                    middle - shortcut.size().y / 2.0,
-                ),
-                shortcut,
-                muted,
-            );
-        }
-        if response.clicked() {
-            ui.close_menu();
-        }
-        response
-    }
-}
-
-fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> MenuRow<'a> {
-    MenuRow {
-        label,
-        shortcut,
-        marker: "",
-        checked: false,
-    }
-}
-
-/// One dropdown's body: rows sit flush (each keeps its own hit area), the
-/// popup has a stable width, and a menu taller than the window scrolls instead
-/// of running off the screen.
-fn menu_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let screen = ui.ctx().screen_rect();
-    let width = (screen.width() / 4.0).clamp(220.0, 320.0);
-    ui.set_min_width(width);
-    ui.set_max_width(width);
-    let height = (screen.height() - 90.0).max(200.0);
-    // A popup starts as a small default Area on its first frame; without
-    // growing the body the scroll area would measure against that first guess
-    // and the Area would keep the same size forever.
-    ui.set_max_height(ui.available_height().max(height));
-    egui::ScrollArea::vertical()
-        .max_height(height)
-        .show(ui, add);
-}
-
-/// A group divider with its own breathing room, since rows sit flush.
-fn menu_separator(ui: &mut Ui) {
-    ui.add(egui::Separator::default().spacing(ui.spacing().interact_size.y * 0.4));
-}
 
 /// Gutter markers for the six heading levels.
 const HEADING_MARKERS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
@@ -4901,18 +3476,6 @@ fn palette_row(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool) -> Res
         style::color(color),
     );
     response
-}
-
-/// A toggling menu entry: a plain check mark in the gutter when `checked`,
-/// with no box around it. Returns whether it was clicked.
-fn check_item(ui: &mut Ui, checked: bool, label: &str, shortcut: &str) -> bool {
-    let row = MenuRow {
-        label,
-        shortcut,
-        marker: "",
-        checked,
-    };
-    ui.add(row).clicked()
 }
 
 /// A dialog's button row, right-aligned: a bare right-to-left layout would
@@ -5225,41 +3788,6 @@ fn segmented_compact(
     )
 }
 
-/// A compact on/off switch; the whole 40-point row is clickable.
-fn toggle_switch(ui: &mut Ui, tokens: &Tokens, on: bool) -> Response {
-    let control = &tokens.control;
-    let track = egui::vec2(
-        control.hit_min + control.space_sm,
-        control.space_xl - control.space_xs,
-    );
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(track.x, control.hit_min), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if !ui.is_rect_visible(rect) {
-        return response;
-    }
-    let track_rect = Rect::from_center_size(rect.center(), track);
-    let color = if on {
-        tokens.colors.accent_fill
-    } else {
-        tokens.colors.border_strong
-    };
-    ui.painter().rect_filled(
-        track_rect,
-        Rounding::same(track.y / 2.0),
-        style::color(color),
-    );
-    let radius = (track.y - control.space_xs) / 2.0;
-    let travel = track.x / 2.0 - track.y / 2.0;
-    let x = rect.center().x + if on { travel } else { -travel };
-    ui.painter().circle_filled(
-        egui::pos2(x, rect.center().y),
-        radius,
-        style::color(tokens.colors.on_accent),
-    );
-    response
-}
-
 /// A small keycap. Used for shortcut hints in the palette and shortcut sheet.
 fn kbd(ui: &mut Ui, tokens: &Tokens, label: &str) {
     let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
@@ -5334,109 +3862,6 @@ fn version_row(ui: &mut Ui, tokens: &Tokens, age: &str, bytes: &str, restore: &s
             .clicked();
     });
     clicked
-}
-
-/// Small bold label above a settings control.
-fn settings_label(ui: &mut Ui, tokens: &Tokens, label: &str) {
-    ui.add(egui::Label::new(
-        RichText::new(label)
-            .font(FontId::new(
-                tokens.typography.ui,
-                FontFamily::Name(fonts::BOLD.into()),
-            ))
-            .color(style::color(tokens.colors.text)),
-    ));
-}
-
-/// A settings row with its switch pushed to the trailing edge.
-fn switch_row(ui: &mut Ui, tokens: &Tokens, label: &str, on: &mut bool) {
-    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
-    let width = ui.available_width();
-    ui.allocate_ui_with_layout(
-        egui::vec2(width, control.button_height),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.add(egui::Label::new(
-                RichText::new(label)
-                    .font(FontId::proportional(typography.ui))
-                    .color(style::color(colors.text)),
-            ));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if toggle_switch(ui, tokens, *on).clicked() {
-                    *on = !*on;
-                }
-            });
-        },
-    );
-}
-
-/// A settings row with a label and a `− value +` stepper at the trailing edge.
-fn stepper_row(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    label: &str,
-    value: &mut f32,
-    range: std::ops::RangeInclusive<f32>,
-    step: f32,
-    decimals: usize,
-) {
-    let (control, colors, typography) = (&tokens.control, &tokens.colors, &tokens.typography);
-    let width = ui.available_width();
-    ui.allocate_ui_with_layout(
-        egui::vec2(width, control.button_height),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.add(egui::Label::new(
-                RichText::new(label)
-                    .font(FontId::proportional(typography.ui))
-                    .color(style::color(colors.text)),
-            ));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let size = egui::vec2(control.hit_min, control.hit_min);
-                // Steps land on clean numbers, not on float drift.
-                let quantize = |value: f32| {
-                    let scale = 10f32.powi(decimals as i32);
-                    (value * scale).round() / scale
-                };
-                if style::ghost_button(ui, tokens, "+", size).clicked() {
-                    *value = quantize((*value + step).min(*range.end()));
-                }
-                ui.add_sized(
-                    [control.space_xl * 2.0, control.button_height],
-                    egui::Label::new(
-                        RichText::new(format!("{value:.decimals$}"))
-                            .font(FontId::new(
-                                typography.ui,
-                                FontFamily::Name(fonts::BOLD.into()),
-                            ))
-                            .color(style::color(colors.text_secondary)),
-                    ),
-                );
-                if style::ghost_button(ui, tokens, "−", size).clicked() {
-                    *value = quantize((*value - step).max(*range.start()));
-                }
-            });
-        },
-    );
-}
-
-/// One column of the shortcut sheet: a section name, then its actions.
-fn shortcut_grid(ui: &mut Ui, tokens: &Tokens, id: &str, rows: &[(&str, &str)]) {
-    let bold = FontId::new(tokens.typography.ui, FontFamily::Name(fonts::BOLD.into()));
-    egui::Grid::new(id)
-        .num_columns(2)
-        .spacing([tokens.control.space_xl, tokens.control.space_xs])
-        .show(ui, |ui| {
-            for (label, keys) in rows {
-                if keys.is_empty() {
-                    ui.label(RichText::new(*label).font(bold.clone()));
-                } else {
-                    ui.label(*label);
-                    kbd(ui, tokens, keys);
-                }
-                ui.end_row();
-            }
-        });
 }
 
 /// Flips the window between fullscreen and normal.
@@ -6314,6 +4739,267 @@ impl eframe::App for Shell {
 mod tests {
     use super::*;
 
+    /// The one place that maps an application command to a text edit. The
+    /// menus, the shortcuts and the command palette all read it, so a change
+    /// here moves every entry point at once. This test locks the mapping.
+    #[test]
+    fn the_text_mapping_is_the_one_the_menus_use() {
+        fn wrap(command: Command) -> (&'static str, &'static str) {
+            match command.text_command() {
+                Some(TextCommand::Wrap(prefix, suffix)) => (prefix, suffix),
+                _ => panic!("{command:?} does not wrap the selection"),
+            }
+        }
+        fn line_prefix(command: Command) -> &'static str {
+            match command.text_command() {
+                Some(TextCommand::LinePrefix(prefix)) => prefix,
+                _ => panic!("{command:?} does not set a line prefix"),
+            }
+        }
+        fn insert_block(command: Command) -> (&'static str, usize) {
+            match command.text_command() {
+                Some(TextCommand::InsertBlock(block, caret)) => (block, caret),
+                _ => panic!("{command:?} does not insert a block"),
+            }
+        }
+
+        assert_eq!(wrap(Command::Bold), ("**", "**"));
+        assert_eq!(wrap(Command::Italic), ("*", "*"));
+        assert_eq!(wrap(Command::Underline), ("<u>", "</u>"));
+        assert_eq!(wrap(Command::Strikethrough), ("~~", "~~"));
+        assert_eq!(wrap(Command::InlineCode), ("`", "`"));
+        assert_eq!(wrap(Command::InlineMath), ("$", "$"));
+        assert_eq!(wrap(Command::Superscript), ("<sup>", "</sup>"));
+        assert_eq!(wrap(Command::Subscript), ("<sub>", "</sub>"));
+        assert_eq!(wrap(Command::Comment), ("<!-- ", " -->"));
+        assert_eq!(wrap(Command::CodeBlock), ("```\n", "\n```"));
+        assert_eq!(line_prefix(Command::BulletList), "- ");
+        assert_eq!(line_prefix(Command::OrderedList), "1. ");
+        assert_eq!(line_prefix(Command::TaskList), "- [ ] ");
+        assert_eq!(line_prefix(Command::BlockQuote), "> ");
+        assert_eq!(insert_block(Command::MathBlock), ("$$\n\n$$", 3));
+        assert_eq!(insert_block(Command::HorizontalRule), ("---", 3));
+        assert_eq!(insert_block(Command::TableOfContents), ("[TOC]", 5));
+
+        assert!(matches!(
+            Command::Heading(2).text_command(),
+            Some(TextCommand::Heading(Some(2)))
+        ));
+        assert!(matches!(
+            Command::Paragraph.text_command(),
+            Some(TextCommand::Heading(None))
+        ));
+        assert!(matches!(
+            Command::HeadingUp.text_command(),
+            Some(TextCommand::ShiftHeading(1))
+        ));
+        assert!(matches!(
+            Command::HeadingDown.text_command(),
+            Some(TextCommand::ShiftHeading(-1))
+        ));
+        assert!(matches!(
+            Command::MoveLineUp.text_command(),
+            Some(TextCommand::MoveLines(true))
+        ));
+        assert!(matches!(
+            Command::MoveLineDown.text_command(),
+            Some(TextCommand::MoveLines(false))
+        ));
+        assert!(matches!(
+            Command::AlignLeft.text_command(),
+            Some(TextCommand::AlignColumn(commands::ColumnAlign::Left))
+        ));
+        assert!(matches!(
+            Command::AlignCenter.text_command(),
+            Some(TextCommand::AlignColumn(commands::ColumnAlign::Center))
+        ));
+        assert!(matches!(
+            Command::AlignRight.text_command(),
+            Some(TextCommand::AlignColumn(commands::ColumnAlign::Right))
+        ));
+
+        // The mapped parameters are the ones the command functions expect.
+        let outcome = commands::toggle_wrap("abc", 0..3, "**", "**");
+        assert_eq!(outcome.text, "**abc**");
+    }
+
+    /// Every command is either mapped to a text edit or handled by
+    /// `run_command` itself. None may be handled twice, and none may fall
+    /// through both.
+    #[test]
+    fn every_command_is_handled_exactly_once() {
+        const DIRECT: [Command; 32] = [
+            Command::Undo,
+            Command::Redo,
+            Command::New,
+            Command::Open,
+            Command::OpenFolder,
+            Command::Save,
+            Command::SaveAs,
+            Command::ExportHtml,
+            Command::ExportPdf,
+            Command::Print,
+            Command::Find,
+            Command::Replace,
+            Command::SearchFolder,
+            Command::SourceMode,
+            Command::ToggleSidebar,
+            Command::Settings,
+            Command::About,
+            Command::ZoomIn,
+            Command::ZoomOut,
+            Command::ZoomReset,
+            Command::Fullscreen,
+            Command::LightTheme,
+            Command::DarkTheme,
+            Command::CloseTab,
+            Command::LineEnding,
+            Command::Image,
+            Command::CleanupAssets,
+            Command::Cut,
+            Command::Copy,
+            Command::SelectAll,
+            Command::JumpTop,
+            Command::JumpBottom,
+        ];
+        for command in Command::ALL {
+            let mapped = command.text_command().is_some();
+            let direct = DIRECT.contains(&command);
+            assert_ne!(mapped, direct, "{command:?} is handled twice or not at all");
+        }
+    }
+
+    /// Typing goes through the editor, not through a side channel: the
+    /// characters land in the buffer, the document counts a new revision and
+    /// the tab turns dirty.
+    #[test]
+    fn typed_characters_reach_the_buffer_and_mark_the_tab_dirty() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(21, "abc");
+        let mut images = editor::images::Images::default();
+        let before = shell.tabs[0].revision;
+
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 3..3, true)
+        });
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![egui::Event::Text("你好".into())],
+            |_| {},
+        );
+
+        assert!(
+            shell.tabs[0].text.contains("你好"),
+            "the typed text is missing: {}",
+            shell.tabs[0].text
+        );
+        assert!(
+            shell.tabs[0].revision > before,
+            "the document did not count a new revision"
+        );
+        assert!(shell.tabs[0].is_dirty(), "the tab is not dirty");
+    }
+
+    /// The candidate window's text is committed into the buffer. The IME
+    /// guard in `filter_ime_input` swallows Enter and Tab while a
+    /// composition is live, so the commit has to come from the IME event
+    /// itself.
+    #[test]
+    fn a_committed_candidate_lands_in_the_buffer() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(22, "- item");
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 6..6, true)
+        });
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("ni".into())),
+                ime_event(egui::ImeEvent::Commit("你".into())),
+                ime_event(egui::ImeEvent::Disabled),
+            ],
+            |_| {},
+        );
+
+        assert!(
+            shell.tabs[0].text.contains("你"),
+            "the committed candidate is missing: {}",
+            shell.tabs[0].text
+        );
+        assert!(!shell.ime_composing, "the composition is still live");
+    }
+
+    /// A command rewrites the buffer, and the editor lays the new text out
+    /// on the next frame: the revision is what invalidates the cached
+    /// spans, so a stale layout would show the old text.
+    #[test]
+    fn a_command_rewrite_is_laid_out_again() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(24, "abc");
+        let mut images = editor::images::Images::default();
+        let before = shell.tabs[0].revision;
+
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 0..3, true)
+        });
+        shell.apply_command(&ctx, TextCommand::Wrap("**", "**"));
+        assert_eq!(shell.tabs[0].text, "**abc**");
+        assert!(
+            shell.tabs[0].revision > before,
+            "the command did not count a new revision"
+        );
+
+        // The next frame lays the rewritten text out.
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |_| {});
+        assert!(shell.tabs[0].text.contains("**abc**"));
+    }
+
+    /// The editor draws through a custom layouter, so it is worth asserting
+    /// that the text still reaches the accessibility tree instead of assuming
+    /// it does.
+    #[test]
+    fn the_editor_text_reaches_the_accessibility_tree() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        ctx.enable_accesskit();
+        let (mut shell, _id) = shell_with_tab(23, "可访问的正文");
+        let mut images = editor::images::Images::default();
+        let tokens = sodamd_theme::Tokens::light();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let page = editor::Page {
+                    jump: Some(editor::Jump::Range(0..0)),
+                    ..editor::Page::default()
+                };
+                editor::show(ui, &mut shell.tabs[0], &tokens, 16.0, &page, &mut images);
+            });
+        });
+        let Some(update) = output.platform_output.accesskit_update else {
+            panic!("no accessibility tree was produced");
+        };
+        let dump = format!("{update:?}");
+        assert!(
+            dump.contains("MultilineTextInput"),
+            "the editor is not in the accessibility tree: {dump}"
+        );
+        assert!(
+            dump.contains("可访问的正文"),
+            "the editor text is not in the accessibility tree: {dump}"
+        );
+    }
     #[test]
     fn font_size_is_clamped_to_the_settings_range() {
         assert_eq!(clamp_font_size(4.0), 8.0);

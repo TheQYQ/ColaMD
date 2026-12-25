@@ -30,11 +30,11 @@ const INTER_BOLD: &[u8] = include_bytes!(concat!(
 ));
 const NOTO_REGULAR: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/fonts/NotoSansSC-Regular.ttf"
+    "/../../assets/fonts/NotoSansSC-Regular.subset.ttf"
 ));
 const NOTO_BOLD: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../assets/fonts/NotoSansSC-Bold.ttf"
+    "/../../assets/fonts/NotoSansSC-Bold.subset.ttf"
 ));
 const MONO: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),

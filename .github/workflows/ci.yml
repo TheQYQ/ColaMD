@@ -210,7 +210,13 @@ jobs:
       - name: Measure line coverage
         run: |
           mkdir -p coverage
-          cargo llvm-cov --workspace --locked --all-targets --fail-under-lines 75 --lcov --output-path coverage/lcov.info
+          # The threshold sits below the measured coverage (77.16% on this
+          # runner, 76.93% measured on Windows) with room to spare, so it
+          # catches a real regression instead of tripping on ordinary churn.
+          # Branch coverage is not part of this gate: cargo-llvm-cov 0.9.4
+          # only offers `--branch`, which is unstable and needs a nightly
+          # toolchain.
+          cargo llvm-cov --workspace --locked --all-targets --fail-under-lines 76 --lcov --output-path coverage/lcov.info
       - uses: actions/upload-artifact@v7
         if: always()
         with:

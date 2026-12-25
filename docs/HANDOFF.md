@@ -3,12 +3,51 @@
 > **日期**：2026-12-25
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.4.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（528 项测试）。
+> workspace 版本 0.4.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（534 项测试）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-25）
+
+- **2026-12-25：发布产物瘦身，release 二进制 54.53 MB → 16.24 MB（−70.2%）。**
+  - **release profile**（根 `Cargo.toml` 新增 `[profile.release]`）：`lto = "fat"`、`codegen-units = 1`、`strip = "debuginfo"`。
+    不启用 `panic = "abort"`：unwind 表的体积可以忽略，崩溃回溯更值钱。全新 release 构建耗时 **6 分 27 秒**（CI 上限 60 min）。
+  - **Noto Sans SC 子集化**：两个权重各 10.07 MB → **2.42 MB**。字符集是 GB2312 的 6763 常用字 + Latin/标点/符号区间 +
+    应用源码里会画出的每个符号（数学算子、状态栏符号、界面文案），共 8549 个码位，清单入库在 `assets/fonts/gb2312-subset.txt`。
+    上游完整字体保留在 `assets/fonts/upstream/`，**不再随二进制分发**；`fonts.rs`（编辑器）与 `pdf_export.rs`（PDF 导出）
+    都改用子集，所以 PDF 的覆盖范围与屏幕一致。
+  - **覆盖度审计**：`scripts/fonts/` 提供子集生成（`Subset-Fonts.ps1` / `subset-fonts.py` / `gb2312-charset.py`）与
+    `Check-Coverage.ps1`（`check-coverage.py`）。审计读取三个内嵌字体的 cmap，要求仓库里能画出的每个字符都有覆盖；
+    当前 **缺失 0**。字符集随源码自动扩充：新增一个数学符号，审计会指出，重跑生成脚本即可。
+  - 体积实测（release，Windows）：基线 `57,181,696 B` → 加 profile `33,172,480 B` → 加子集 `17,029,120 B`（最终 SHA-256 `77355bf4…`）。
+  - **已知限制**：GB2312 之外的汉字在屏幕与导出的 PDF 里都是缺字框。回退只需把 `fonts.rs` 与 `pdf_export.rs` 的文件名
+    改回 `assets/fonts/upstream/`。
+  - 顺带修正文档失真：`AGENTS.md` §3 与本文「Markdown」小节原先把 `document::Block` 块树说成编辑器的运行时模型，
+    实际它只支撑 GFM 一致性语料（`crates/markdown/tests/conformance.rs` 是 `parse`/`serialize` 的唯一调用方）；
+    编辑器运行时以 `Tab.text` + `editor::markdown::Span` 为准。
+
+- **2026-12-25：应用壳拆分与重复逻辑收敛。**
+  - `Shell::dialogs` 原是 638 行的单函数（`main.rs`），内部有 11 个顶层分支（未保存提示 / 错误 / 外部冲突 /
+    关于 / 快捷键 / 设置 / 重命名 / 删除确认 / 清理未引用图片 / 版本历史 / 崩溃恢复）。现在拆成
+    `crates/app/src/bin/sodamd/dialogs.rs` 里的 10 个渲染器 + 一个调度器；版本历史与文件夹搜索两个浮层窗口
+    也一并迁入。`main.rs` **6875 → 5823 行**，无单函数超过 300 行。
+  - 菜单与菜单控件（`MenuRow` / `menu_item` / `menu_frame` / `menu_separator` / `check_item`）迁到
+    `crates/app/src/bin/sodamd/menus.rs`。
+  - **`Command → TextCommand` 收敛到一处**：`Command::text_command()` 是唯一的映射，菜单、快捷键与命令面板
+    共用它；此前菜单（`main.rs`）与命令面板（`run_command`）各写一份映射，改一处容易漏另一处。
+    `TextCommand::TableCell` 不在 `Command` 枚举里（只有 Tab 键用），仍走 `apply_command`。
+  - **表格边界判定统一到严格模型**：`commands::table_rows` 改用 `table_model::tables()`，与网格渲染同一套规则。
+    行为因此**收紧**：列数与表头不匹配的行、围栏代码块里的管道表格不再算表格；表格上方有无关含 `|` 行时
+    反而能正确识别。影响路径是 Tab 键的单元格导航与增删行列、列对齐。
+  - **删除死代码** `table_model::replace_cell`（只被自己的测试调用；生产路径是 `table_grid::restore_cell`）。
+  - 新增回归测试：命令映射一致性、每个命令恰好被处理一次、连续输入、IME 候选提交、命令改写后重排、
+    **AccessKit 无障碍树**（编辑器正文确实进入了无障碍树）。测试数 528 → 534。
+  - **覆盖率**：CI 运行时实测行覆盖率 **77.16%**（Windows 本地实测 76.93%，区域 77.99%，函数 81.15%），
+    门槛从 75 提到 **76**（原 75 对 75.13 的余量只有 0.13pp，现在有 1.16pp）。
+    **分支覆盖率没有纳入门禁**：`cargo-llvm-cov` 0.9.4 没有 `--fail-under-branches` 选项，
+    它的 `--branch` 标注 unstable，需要 nightly 工具链与 `-Zbranch-coverage`；stable 上采集不到分支数据
+    （`llvm-cov` 报告的 Branches 列全为 0）。要加分支门槛需要专门引入 nightly 覆盖率工具链。
 
 - **2026-12-25：GitHub 仓库与本地目录改名 SodaMD。**
   - GitHub 仓库 `TheQYQ/ColaMD` 改名为 **`TheQYQ/SodaMD`**（旧地址由 GitHub 自动重定向，新地址可用）；仓库简介同步改为
@@ -211,6 +250,8 @@ SodaMD/
 - ✅ 块模型：Paragraph / Heading / CodeBlock / ThematicBreak / BlockQuote / List；表格与脚注定义等保留为 `Raw` 文本
 - ✅ 解析 + 序列化往返；解析器启用 GFM 扩展（表格、删除线、任务列表、GFM 自动链接），表格以规范化的管道表格原文保留在块树里
 - ✅ 块树往返一致性 672/672 = 100%（断言锁在 100%，只升不降）
+- ℹ️ **块树不是编辑器的运行时模型**：它只支撑上面的一致性语料（`crates/markdown/tests/conformance.rs` 是 `parse`/`serialize` 的唯一调用方）。
+  编辑器运行时以 `Tab.text` 为唯一真源，经 `editor::markdown::spans`（pulldown-cmark 的字节区间 + 样式标志）进入排版；app 侧只从 `document` 取 `history` 与 `outline`。
 - ✅ GFM HTML 导出：表格对齐与 thead/tbody、任务列表复选框、引用与 alert 转义、自动链接字面量与内联 HTML tagfilter；
   一致性 664/672 = 98.81%（断言下限 664，只升不降）
 
