@@ -1774,7 +1774,10 @@ impl Shell {
         if self.prefs.autosave
             && self.conflict.is_none()
             && self.prompt.is_none()
-            && self.tabs.iter().any(|tab| tab.is_dirty() && tab.path.is_some())
+            && self
+                .tabs
+                .iter()
+                .any(|tab| tab.is_dirty() && tab.path.is_some())
         {
             let rem = std::time::Duration::from_secs(2).saturating_sub(self.autosave_at.elapsed());
             next = Some(next.map_or(rem, |cur| cur.min(rem)));
@@ -2805,12 +2808,14 @@ impl Shell {
 
         let (jump, font_size) = (self.jump.take(), self.font_size);
         let found = if self.find.open {
-            self.active.and_then(|index| self.tabs.get(index)).map(|tab| {
-                let matches = self.find.matches_for(tab).to_vec();
-                let current =
-                    (!matches.is_empty()).then(|| self.find.current.min(matches.len() - 1));
-                editor::Found { matches, current }
-            })
+            self.active
+                .and_then(|index| self.tabs.get(index))
+                .map(|tab| {
+                    let matches = self.find.matches_for(tab).to_vec();
+                    let current =
+                        (!matches.is_empty()).then(|| self.find.current.min(matches.len() - 1));
+                    editor::Found { matches, current }
+                })
         } else {
             None
         };

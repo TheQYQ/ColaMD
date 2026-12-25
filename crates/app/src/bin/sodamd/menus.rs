@@ -79,13 +79,13 @@ impl Widget for MenuRow<'_> {
                 muted,
             );
         }
-        let shortcut_galley = (!self.shortcut.is_empty()).then(|| {
-            painter.layout_no_wrap(self.shortcut.to_owned(), small_font, muted)
-        });
-        let label_right = shortcut_galley.as_ref().map_or(
-            rect.right() - spacing.button_padding.x,
-            |shortcut| rect.right() - spacing.button_padding.x * 2.0 - shortcut.size().x,
-        );
+        let shortcut_galley = (!self.shortcut.is_empty())
+            .then(|| painter.layout_no_wrap(self.shortcut.to_owned(), small_font, muted));
+        let label_right = shortcut_galley
+            .as_ref()
+            .map_or(rect.right() - spacing.button_padding.x, |shortcut| {
+                rect.right() - spacing.button_padding.x * 2.0 - shortcut.size().x
+            });
         let avail = (label_right - (left + gutter)).max(0.0);
         let mut label_job = egui::text::LayoutJob::single_section(
             self.label.to_owned(),

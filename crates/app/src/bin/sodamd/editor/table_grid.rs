@@ -456,9 +456,9 @@ fn show_cell(
     let mut handled = false;
     let mut scroll = None;
 
-    if let Some(pending) =
-        pending.filter(|pending| cell_chars.start <= pending.range.start && pending.range.end <= cell_chars.end)
-    {
+    if let Some(pending) = pending.filter(|pending| {
+        cell_chars.start <= pending.range.start && pending.range.end <= cell_chars.end
+    }) {
         let start = map.local_for_source(pending.range.start.saturating_sub(base_char));
         let end = map.local_for_source(pending.range.end.saturating_sub(base_char));
         store_cursor(ui.ctx(), widget_id, start..end);
