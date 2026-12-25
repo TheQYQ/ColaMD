@@ -16,6 +16,7 @@ mod fonts;
 #[path = "../../i18n.rs"]
 mod i18n;
 mod icons;
+mod menus;
 #[path = "pdf_export.rs"]
 mod pdf_export;
 mod style;
@@ -36,9 +37,10 @@ use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{
     self, Align, Align2, Color32, Event, FontFamily, FontId, Key, Layout, Modifiers, Painter, Pos2,
     Rect, Response, RichText, Rounding, ScrollArea, Sense, Stroke, TextFormat, TextStyle, Theme,
-    Ui, UiBuilder, ViewportCommand, Widget,
+    Ui, UiBuilder, ViewportCommand,
 };
 use i18n::{Lang, strings};
+use menus::menu_item;
 use sodamd_document::{
     history::{HistoryEntry, VersionHistory},
     outline::Heading,
@@ -350,6 +352,53 @@ impl Command {
         Command::JumpTop,
         Command::JumpBottom,
     ];
+
+    /// What this command does to the buffer, if anything.
+    ///
+    /// This is the one place that maps an application command to a text
+    /// command, so the menus, the shortcuts and the command palette cannot
+    /// drift apart.
+    fn text_command(self) -> Option<TextCommand> {
+        Some(match self {
+            Command::TableRow => TextCommand::TableRow,
+            Command::TableColumn => TextCommand::TableColumn,
+            Command::TableRowDelete => TextCommand::TableRowDelete,
+            Command::TableColumnDelete => TextCommand::TableColumnDelete,
+            Command::AlignLeft => TextCommand::AlignColumn(commands::ColumnAlign::Left),
+            Command::AlignCenter => TextCommand::AlignColumn(commands::ColumnAlign::Center),
+            Command::AlignRight => TextCommand::AlignColumn(commands::ColumnAlign::Right),
+            Command::Heading(level) => TextCommand::Heading(Some(level)),
+            Command::Paragraph => TextCommand::Heading(None),
+            Command::HeadingUp => TextCommand::ShiftHeading(1),
+            Command::HeadingDown => TextCommand::ShiftHeading(-1),
+            Command::BulletList => TextCommand::LinePrefix("- "),
+            Command::OrderedList => TextCommand::LinePrefix("1. "),
+            Command::TaskList => TextCommand::LinePrefix("- [ ] "),
+            Command::TaskStatus => TextCommand::TaskStatus,
+            Command::BlockQuote => TextCommand::LinePrefix("> "),
+            Command::CodeBlock => TextCommand::Wrap("```\n", "\n```"),
+            Command::MathBlock => TextCommand::InsertBlock("$$\n\n$$", 3),
+            Command::Table => TextCommand::Table,
+            Command::HorizontalRule => TextCommand::InsertBlock("---", 3),
+            Command::TableOfContents => TextCommand::InsertBlock("[TOC]", 5),
+            Command::Indent => TextCommand::Indent,
+            Command::Outdent => TextCommand::Outdent,
+            Command::Bold => TextCommand::Wrap("**", "**"),
+            Command::Italic => TextCommand::Wrap("*", "*"),
+            Command::Underline => TextCommand::Wrap("<u>", "</u>"),
+            Command::Strikethrough => TextCommand::Wrap("~~", "~~"),
+            Command::InlineCode => TextCommand::Wrap("`", "`"),
+            Command::InlineMath => TextCommand::Wrap("$", "$"),
+            Command::Superscript => TextCommand::Wrap("<sup>", "</sup>"),
+            Command::Subscript => TextCommand::Wrap("<sub>", "</sub>"),
+            Command::Link => TextCommand::Link,
+            Command::Comment => TextCommand::Wrap("<!-- ", " -->"),
+            Command::MoveLineUp => TextCommand::MoveLines(true),
+            Command::MoveLineDown => TextCommand::MoveLines(false),
+            Command::DeleteLine => TextCommand::DeleteLine,
+            _ => return None,
+        })
+    }
 
     /// What the palette lists it as.
     fn label(self, lang: Lang) -> Cow<'static, str> {
@@ -1819,28 +1868,28 @@ impl Shell {
             self.open_palette();
         }
         if indent {
-            self.apply_command(ctx, TextCommand::Indent);
+            self.run_command(Command::Indent, ctx);
         }
         if outdent {
-            self.apply_command(ctx, TextCommand::Outdent);
+            self.run_command(Command::Outdent, ctx);
         }
         if bold {
-            self.apply_command(ctx, TextCommand::Wrap("**", "**"));
+            self.run_command(Command::Bold, ctx);
         }
         if italic {
-            self.apply_command(ctx, TextCommand::Wrap("*", "*"));
+            self.run_command(Command::Italic, ctx);
         }
         if link {
-            self.apply_command(ctx, TextCommand::Link);
+            self.run_command(Command::Link, ctx);
         }
         if math_block {
-            self.apply_command(ctx, TextCommand::InsertBlock("$$\n\n$$", 3));
+            self.run_command(Command::MathBlock, ctx);
         }
         if move_up {
-            self.apply_command(ctx, TextCommand::MoveLines(true));
+            self.run_command(Command::MoveLineUp, ctx);
         }
         if move_down {
-            self.apply_command(ctx, TextCommand::MoveLines(false));
+            self.run_command(Command::MoveLineDown, ctx);
         }
         self.handle_tab(ctx);
         self.handle_enter(ctx);
@@ -1893,13 +1942,13 @@ impl Shell {
         if segmented && table {
             self.apply_command(ctx, TextCommand::TableCell(backward));
         } else {
-            self.apply_command(
-                ctx,
+            self.run_command(
                 if backward {
-                    TextCommand::Outdent
+                    Command::Outdent
                 } else {
-                    TextCommand::Indent
+                    Command::Indent
                 },
+                ctx,
             );
         }
     }
@@ -2291,526 +2340,6 @@ impl Shell {
     }
 
     // ── Menus ─────────────────────────────────────────────────────────
-
-    fn menu_bar(&mut self, ui: &mut Ui) {
-        let s = strings(self.lang);
-        ui.menu_button(s.menu_file, |ui| {
-            menu_frame(ui, |ui| self.file_menu_items(ui))
-        });
-        ui.menu_button(s.menu_edit, |ui| menu_frame(ui, |ui| self.edit_menu(ui)));
-        ui.menu_button(s.menu_paragraph, |ui| {
-            menu_frame(ui, |ui| self.paragraph_menu(ui))
-        });
-        ui.menu_button(s.menu_format, |ui| {
-            menu_frame(ui, |ui| self.format_menu(ui))
-        });
-        ui.menu_button(s.menu_view, |ui| menu_frame(ui, |ui| self.view_menu(ui)));
-        ui.menu_button(s.theme, |ui| menu_frame(ui, |ui| self.theme_menu(ui)));
-        ui.menu_button(s.menu_help, |ui| menu_frame(ui, |ui| self.help_menu(ui)));
-    }
-
-    fn file_menu_items(&mut self, ui: &mut Ui) {
-        let s = strings(self.lang);
-        let muted = style::color(self.tokens().colors.text_tertiary);
-        let (active, tabs) = (self.active.is_some(), !self.tabs.is_empty());
-        let can_cleanup = self.active_tab().is_some_and(|tab| tab.path.is_some());
-        if ui.add(menu_item(s.item_new_file, "Ctrl+N")).clicked() {
-            self.new_file();
-        }
-        if ui.add(menu_item(s.item_open, "Ctrl+O")).clicked() {
-            self.pick_file();
-        }
-        if ui.add(menu_item(s.item_open_folder, "")).clicked() {
-            self.pick_folder();
-        }
-        if ui.add(menu_item(s.item_new_window, "")).clicked() {
-            self.new_window();
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_save, "Ctrl+S"))
-            .clicked()
-        {
-            self.save();
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_save_as, "Ctrl+Shift+S"))
-            .clicked()
-        {
-            self.save_as_active();
-        }
-        let unsaved = self
-            .tabs
-            .iter()
-            .any(|tab| tab.is_dirty() && tab.path.is_some());
-        if ui
-            .add_enabled(unsaved, menu_item(s.item_save_all, ""))
-            .clicked()
-        {
-            self.save_all();
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(can_cleanup, menu_item(s.item_cleanup_assets, ""))
-            .clicked()
-        {
-            self.request_asset_cleanup();
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_reload, ""))
-            .clicked()
-        {
-            self.reload_active(ui.ctx());
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_open_location, ""))
-            .clicked()
-        {
-            self.reveal_active();
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_export_html, "Ctrl+Shift+E"))
-            .clicked()
-        {
-            self.export_html();
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_export_pdf, ""))
-            .clicked()
-        {
-            self.export_pdf();
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_print, "Ctrl+Shift+Alt+P"))
-            .clicked()
-        {
-            self.print_pdf();
-        }
-        if ui
-            .add_enabled(active, menu_item(s.version_history, ""))
-            .clicked()
-        {
-            self.open_versions();
-        }
-        if ui
-            .add_enabled(tabs, menu_item(s.item_close_tab, "Ctrl+W"))
-            .clicked()
-            && let Some(index) = self.active
-        {
-            self.close_tab(index);
-        }
-        menu_separator(ui);
-        if ui.add(menu_item(s.settings, "Ctrl+,")).clicked() {
-            self.settings = true;
-        }
-        if !self.prefs.recent_files.is_empty() {
-            menu_separator(ui);
-            ui.add(egui::Label::new(
-                RichText::new(s.recent_files)
-                    .text_style(TextStyle::Small)
-                    .color(muted),
-            ));
-            let recent = self.prefs.recent_files.clone();
-            for entry in recent.iter().take(6) {
-                let name = Path::new(entry)
-                    .file_name()
-                    .map(|name| name.to_string_lossy())
-                    .unwrap_or_default();
-                if ui.add(menu_item(&name, "")).clicked() {
-                    self.open_file(PathBuf::from(entry));
-                }
-            }
-            if ui.add(menu_item(s.clear_recent, "")).clicked() {
-                self.prefs.recent_files.clear();
-                self.persist();
-            }
-        }
-    }
-
-    fn view_menu(&mut self, ui: &mut Ui) {
-        let s = strings(self.lang);
-        if ui.add(menu_item(s.item_new_tab, "Ctrl+T")).clicked() {
-            self.new_file();
-        }
-        menu_separator(ui);
-        if ui.add(menu_item(s.item_zoom_in, "Ctrl+=")).clicked() {
-            self.zoom(ui.ctx(), ZOOM_STEP);
-        }
-        if ui.add(menu_item(s.item_zoom_out, "Ctrl+-")).clicked() {
-            self.zoom(ui.ctx(), -ZOOM_STEP);
-        }
-        if ui.add(menu_item(s.item_zoom_reset, "Ctrl+0")).clicked() {
-            self.reset_zoom(ui.ctx());
-        }
-        if ui.add(menu_item(s.item_fullscreen, "F11")).clicked() {
-            toggle_fullscreen(ui.ctx());
-        }
-        menu_separator(ui);
-        if check_item(
-            ui,
-            self.sidebar_visible,
-            s.item_toggle_sidebar,
-            "Ctrl+Shift+B",
-        ) {
-            self.set_sidebar(!self.sidebar_visible);
-        }
-        let outline = self.sidebar_visible && self.sidebar_tab == SidebarTab::Outline;
-        if check_item(ui, outline, s.outline, "") {
-            self.toggle_outline();
-        }
-        let source = self.source;
-        if check_item(ui, source, s.item_source_mode, "Ctrl+/") {
-            self.source = !source;
-        }
-        let focus = self.focus_mode;
-        if check_item(ui, focus, s.item_focus_mode, "") {
-            self.focus_mode = !focus;
-        }
-        let typewriter = self.typewriter;
-        if check_item(ui, typewriter, s.item_typewriter_mode, "") {
-            self.typewriter = !typewriter;
-        }
-        let readonly = self.readonly;
-        if check_item(ui, readonly, s.item_readonly_mode, "") {
-            self.readonly = !readonly;
-        }
-        let statusbar = self.statusbar;
-        if check_item(ui, statusbar, s.item_status_bar, "") {
-            self.statusbar = !statusbar;
-        }
-        if ui
-            .add(menu_item(s.command_palette, "Ctrl+Shift+P"))
-            .clicked()
-        {
-            self.open_palette();
-        }
-    }
-
-    fn edit_menu(&mut self, ui: &mut Ui) {
-        let s = strings(self.lang);
-        let active = self.active.is_some();
-        let (undo, redo) = match self.active_tab() {
-            Some(tab) if !self.readonly => {
-                editor::history_available(ui.ctx(), editor::edit_id(tab.id), &tab.text)
-            }
-            _ => (false, false),
-        };
-        if ui
-            .add_enabled(undo, menu_item(s.item_undo, "Ctrl+Z"))
-            .clicked()
-        {
-            self.history(ui.ctx(), false);
-        }
-        if ui
-            .add_enabled(redo, menu_item(s.item_redo, "Ctrl+Y"))
-            .clicked()
-        {
-            self.history(ui.ctx(), true);
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_copy, "Ctrl+C"))
-            .clicked()
-        {
-            self.copy_selection(ui.ctx(), false);
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_cut, "Ctrl+X"))
-            .clicked()
-        {
-            self.copy_selection(ui.ctx(), true);
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_select_all, "Ctrl+A"))
-            .clicked()
-        {
-            self.select_all(ui.ctx());
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_move_line_up, "Alt+↑"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::MoveLines(true));
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_move_line_down, "Alt+↓"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::MoveLines(false));
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_delete_line, ""))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::DeleteLine);
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_jump_top, "Ctrl+Home"))
-            .clicked()
-        {
-            self.jump(ui.ctx(), false);
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_jump_bottom, "Ctrl+End"))
-            .clicked()
-        {
-            self.jump(ui.ctx(), true);
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_find, "Ctrl+F"))
-            .clicked()
-        {
-            self.open_find();
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_replace, "Ctrl+H"))
-            .clicked()
-        {
-            self.open_replace();
-        }
-        if ui
-            .add_enabled(
-                self.folder.is_some(),
-                menu_item(s.item_search_folder, "Ctrl+Shift+F"),
-            )
-            .clicked()
-        {
-            self.open_search();
-        }
-    }
-
-    /// Undoes or redoes one step in the focused editor widget.
-    fn history(&mut self, ctx: &egui::Context, redo: bool) {
-        if self.readonly {
-            return;
-        }
-        let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) else {
-            return;
-        };
-        let id = editor::edit_id(tab.id);
-        if !editor::history_step(ctx, id, &mut tab.text, redo) {
-            return;
-        }
-        tab.edited();
-        let selection = editor::selection(ctx, id);
-        self.jump = Some(editor::Jump::Range(byte_range(&tab.text, selection)));
-        self.focus = true;
-    }
-
-    fn paragraph_menu(&mut self, ui: &mut Ui) {
-        let s = strings(self.lang);
-        let active = self.active.is_some();
-        for level in 1..=6u8 {
-            let label = s.heading(level);
-            if ui
-                .add_enabled(
-                    active,
-                    menu_item(&label, "").marker(HEADING_MARKERS[level as usize - 1]),
-                )
-                .clicked()
-            {
-                self.apply_command(ui.ctx(), TextCommand::Heading(Some(level)));
-            }
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_paragraph, "").marker("¶"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::Heading(None));
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_heading_up, "").marker("↑"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::ShiftHeading(1));
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_heading_down, "").marker("↓"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::ShiftHeading(-1));
-        }
-        menu_separator(ui);
-        let prefixes = [
-            (s.item_bullet_list, "- ", "•"),
-            (s.item_ordered_list, "1. ", "1."),
-            (s.item_task_list, "- [ ] ", "[ ]"),
-            (s.item_block_quote, "> ", ">"),
-        ];
-        for (label, prefix, marker) in prefixes {
-            if ui
-                .add_enabled(active, menu_item(label, "").marker(marker))
-                .clicked()
-            {
-                self.apply_command(ui.ctx(), TextCommand::LinePrefix(prefix));
-            }
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_task_status, "").marker("[x]"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::TaskStatus);
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_code_block, "").marker("</>"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::Wrap("```\n", "\n```"));
-        }
-        if ui
-            .add_enabled(
-                active,
-                menu_item(s.item_math_block, "Ctrl+Shift+M").marker("$$"),
-            )
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::InsertBlock("$$\n\n$$", 3));
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_table, "").marker("T"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::Table);
-        }
-        for (label, command) in [
-            (s.item_table_row, TextCommand::TableRow),
-            (s.item_table_column, TextCommand::TableColumn),
-            (s.item_table_row_delete, TextCommand::TableRowDelete),
-            (s.item_table_column_delete, TextCommand::TableColumnDelete),
-        ] {
-            if ui.add_enabled(active, menu_item(label, "")).clicked() {
-                self.apply_command(ui.ctx(), command);
-            }
-        }
-        for (label, align) in [
-            (s.item_align_left, commands::ColumnAlign::Left),
-            (s.item_align_center, commands::ColumnAlign::Center),
-            (s.item_align_right, commands::ColumnAlign::Right),
-        ] {
-            if ui.add_enabled(active, menu_item(label, "")).clicked() {
-                self.apply_command(ui.ctx(), TextCommand::AlignColumn(align));
-            }
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_horizontal_rule, "").marker("---"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::InsertBlock("---", 3));
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_toc, "").marker("TOC"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::InsertBlock("[TOC]", 5));
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_indent, "Ctrl+]"))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::Indent);
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_outdent, "Ctrl+["))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::Outdent);
-        }
-    }
-
-    fn format_menu(&mut self, ui: &mut Ui) {
-        let s = strings(self.lang);
-        let active = self.active.is_some();
-        let items = [
-            (s.item_bold, "Ctrl+B", "B", TextCommand::Wrap("**", "**")),
-            (s.item_italic, "Ctrl+I", "I", TextCommand::Wrap("*", "*")),
-            (s.item_underline, "", "U", TextCommand::Wrap("<u>", "</u>")),
-            (s.item_strikethrough, "", "S", TextCommand::Wrap("~~", "~~")),
-            (s.item_inline_code, "", "</>", TextCommand::Wrap("`", "`")),
-            (s.item_inline_math, "", "$$", TextCommand::Wrap("$", "$")),
-            (
-                s.item_superscript,
-                "",
-                "x²",
-                TextCommand::Wrap("<sup>", "</sup>"),
-            ),
-            (
-                s.item_subscript,
-                "",
-                "x₂",
-                TextCommand::Wrap("<sub>", "</sub>"),
-            ),
-            (s.item_link, "Ctrl+K", "→", TextCommand::Link),
-        ];
-        for (label, shortcut, marker, command) in items {
-            if ui
-                .add_enabled(active, menu_item(label, shortcut).marker(marker))
-                .clicked()
-            {
-                self.apply_command(ui.ctx(), command);
-            }
-        }
-        if ui
-            .add_enabled(active, menu_item(s.item_image, "").marker("img"))
-            .clicked()
-        {
-            self.insert_image(ui.ctx());
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_comment, ""))
-            .clicked()
-        {
-            self.apply_command(ui.ctx(), TextCommand::Wrap("<!-- ", " -->"));
-        }
-        menu_separator(ui);
-        if ui
-            .add_enabled(active, menu_item(s.item_line_ending, ""))
-            .clicked()
-        {
-            self.toggle_line_ending();
-        }
-    }
-
-    fn theme_menu(&mut self, ui: &mut Ui) {
-        let s = strings(self.lang);
-        let current = self.prefs.theme.as_str();
-        let mut chosen = None;
-        if check_item(ui, current == "Light", s.light, "") {
-            chosen = Some("Light");
-        }
-        if check_item(ui, current == "Dark", s.dark, "") {
-            chosen = Some("Dark");
-        }
-        menu_separator(ui);
-        // The menu frame already scrolls, so the preset catalog just flows.
-        for theme in sodamd_theme::Theme::presets().into_iter().skip(2) {
-            if check_item(ui, current == theme.name, theme.name, "") {
-                chosen = Some(theme.name);
-            }
-        }
-        if let Some(name) = chosen {
-            self.set_theme(name);
-        }
-    }
-
-    fn help_menu(&mut self, ui: &mut Ui) {
-        let s = strings(self.lang);
-        if ui.add(menu_item(s.item_shortcuts, "")).clicked() {
-            self.shortcuts_help = true;
-        }
-        if ui.add(menu_item(s.item_about, "")).clicked() {
-            self.about = true;
-        }
-    }
 
     // ── Row under the menu bar ────────────────────────────────────────
 
@@ -3907,6 +3436,24 @@ impl Shell {
         }
     }
 
+    /// Undoes or redoes one step in the focused editor widget.
+    fn history(&mut self, ctx: &egui::Context, redo: bool) {
+        if self.readonly {
+            return;
+        }
+        let Some(tab) = self.active.and_then(|index| self.tabs.get_mut(index)) else {
+            return;
+        };
+        let id = editor::edit_id(tab.id);
+        if !editor::history_step(ctx, id, &mut tab.text, redo) {
+            return;
+        }
+        tab.edited();
+        let selection = editor::selection(ctx, id);
+        self.jump = Some(editor::Jump::Range(byte_range(&tab.text, selection)));
+        self.focus = true;
+    }
+
     /// Runs a palette command; the menus offer the same actions.
     fn run_command(&mut self, command: Command, ctx: &egui::Context) {
         match command {
@@ -3938,196 +3485,26 @@ impl Shell {
                     self.close_tab(index);
                 }
             }
-            Command::TableRow => self.apply_command(ctx, TextCommand::TableRow),
-            Command::TableColumn => self.apply_command(ctx, TextCommand::TableColumn),
-            Command::TableRowDelete => self.apply_command(ctx, TextCommand::TableRowDelete),
-            Command::TableColumnDelete => self.apply_command(ctx, TextCommand::TableColumnDelete),
-            Command::LineEnding => {
-                self.toggle_line_ending();
-            }
-            Command::AlignLeft => {
-                self.apply_command(ctx, TextCommand::AlignColumn(commands::ColumnAlign::Left));
-            }
-            Command::AlignCenter => {
-                self.apply_command(ctx, TextCommand::AlignColumn(commands::ColumnAlign::Center));
-            }
-            Command::AlignRight => {
-                self.apply_command(ctx, TextCommand::AlignColumn(commands::ColumnAlign::Right));
-            }
-            Command::Heading(level) => {
-                self.apply_command(ctx, TextCommand::Heading(Some(level)));
-            }
-            Command::Paragraph => self.apply_command(ctx, TextCommand::Heading(None)),
-            Command::HeadingUp => self.apply_command(ctx, TextCommand::ShiftHeading(1)),
-            Command::HeadingDown => self.apply_command(ctx, TextCommand::ShiftHeading(-1)),
-            Command::BulletList => self.apply_command(ctx, TextCommand::LinePrefix("- ")),
-            Command::OrderedList => self.apply_command(ctx, TextCommand::LinePrefix("1. ")),
-            Command::TaskList => self.apply_command(ctx, TextCommand::LinePrefix("- [ ] ")),
-            Command::TaskStatus => self.apply_command(ctx, TextCommand::TaskStatus),
-            Command::BlockQuote => self.apply_command(ctx, TextCommand::LinePrefix("> ")),
-            Command::CodeBlock => self.apply_command(ctx, TextCommand::Wrap("```\n", "\n```")),
-            Command::MathBlock => self.apply_command(ctx, TextCommand::InsertBlock("$$\n\n$$", 3)),
-            Command::Table => self.apply_command(ctx, TextCommand::Table),
-            Command::HorizontalRule => {
-                self.apply_command(ctx, TextCommand::InsertBlock("---", 3));
-            }
-            Command::TableOfContents => {
-                self.apply_command(ctx, TextCommand::InsertBlock("[TOC]", 5));
-            }
-            Command::Indent => self.apply_command(ctx, TextCommand::Indent),
-            Command::Outdent => self.apply_command(ctx, TextCommand::Outdent),
-            Command::Bold => self.apply_command(ctx, TextCommand::Wrap("**", "**")),
-            Command::Italic => self.apply_command(ctx, TextCommand::Wrap("*", "*")),
-            Command::Underline => self.apply_command(ctx, TextCommand::Wrap("<u>", "</u>")),
-            Command::Strikethrough => self.apply_command(ctx, TextCommand::Wrap("~~", "~~")),
-            Command::InlineCode => self.apply_command(ctx, TextCommand::Wrap("`", "`")),
-            Command::InlineMath => self.apply_command(ctx, TextCommand::Wrap("$", "$")),
-            Command::Superscript => {
-                self.apply_command(ctx, TextCommand::Wrap("<sup>", "</sup>"));
-            }
-            Command::Subscript => {
-                self.apply_command(ctx, TextCommand::Wrap("<sub>", "</sub>"));
-            }
-            Command::Link => self.apply_command(ctx, TextCommand::Link),
+            Command::LineEnding => self.toggle_line_ending(),
             Command::Image => self.insert_image(ctx),
             Command::CleanupAssets => self.request_asset_cleanup(),
-            Command::Comment => self.apply_command(ctx, TextCommand::Wrap("<!-- ", " -->")),
             Command::Cut => self.copy_selection(ctx, true),
             Command::Copy => self.copy_selection(ctx, false),
             Command::SelectAll => self.select_all(ctx),
-            Command::MoveLineUp => self.apply_command(ctx, TextCommand::MoveLines(true)),
-            Command::MoveLineDown => self.apply_command(ctx, TextCommand::MoveLines(false)),
-            Command::DeleteLine => self.apply_command(ctx, TextCommand::DeleteLine),
             Command::JumpTop => self.jump(ctx, true),
             Command::JumpBottom => self.jump(ctx, false),
+            // Everything else rewrites the buffer, and the mapping that says
+            // how lives in one place: `Command::text_command`.
+            command => {
+                if let Some(text) = command.text_command() {
+                    self.apply_command(ctx, text);
+                }
+            }
         }
     }
 }
 
 // ── Small parts ────────────────────────────────────────────────────────
-
-/// One entry of a dropdown menu: a full-width row with a marker gutter, the
-/// label and a right-aligned shortcut. Menus draw these instead of buttons so
-/// every entry lines up, rows stay compact and shortcuts share one edge.
-struct MenuRow<'a> {
-    label: &'a str,
-    shortcut: &'a str,
-    marker: &'a str,
-    checked: bool,
-}
-
-impl MenuRow<'_> {
-    /// Puts a short glyph (`H1`, `•`, `$$`, ...) in the left gutter.
-    fn marker(mut self, marker: &'static str) -> Self {
-        self.marker = marker;
-        self
-    }
-}
-
-impl Widget for MenuRow<'_> {
-    fn ui(self, ui: &mut Ui) -> Response {
-        let spacing = ui.spacing().clone();
-        let height = spacing.interact_size.y;
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
-        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-        if !ui.is_rect_visible(rect) {
-            return response;
-        }
-        let visuals = ui.visuals().clone();
-        let enabled = ui.is_enabled();
-        if enabled && response.hovered() {
-            ui.painter().rect_filled(
-                rect,
-                visuals.widgets.hovered.rounding,
-                visuals.widgets.hovered.weak_bg_fill,
-            );
-        }
-        let text_color = if enabled {
-            visuals.widgets.inactive.fg_stroke.color
-        } else {
-            visuals.weak_text_color()
-        };
-        let muted = visuals.weak_text_color();
-        let (label_font, small_font) = (
-            TextStyle::Button.resolve(ui.style()),
-            TextStyle::Small.resolve(ui.style()),
-        );
-        // Wide enough for a three-character marker (`[ ]`, `</>`, `TOC`)
-        // while keeping every label on one column.
-        let gutter = spacing.interact_size.y;
-        let left = rect.left() + spacing.button_padding.x;
-        let middle = rect.center().y;
-        let painter = ui.painter();
-        if self.checked {
-            icons::check(painter, egui::pos2(left + gutter / 2.0, middle), text_color);
-        } else if !self.marker.is_empty() {
-            let marker = painter.layout_no_wrap(self.marker.to_owned(), small_font.clone(), muted);
-            painter.galley(
-                egui::pos2(
-                    left + (gutter - marker.size().x) / 2.0,
-                    middle - marker.size().y / 2.0,
-                ),
-                marker,
-                muted,
-            );
-        }
-        let label = painter.layout_no_wrap(self.label.to_owned(), label_font, text_color);
-        painter.galley(
-            egui::pos2(left + gutter, middle - label.size().y / 2.0),
-            label,
-            text_color,
-        );
-        if !self.shortcut.is_empty() {
-            let shortcut = painter.layout_no_wrap(self.shortcut.to_owned(), small_font, muted);
-            painter.galley(
-                egui::pos2(
-                    rect.right() - spacing.button_padding.x - shortcut.size().x,
-                    middle - shortcut.size().y / 2.0,
-                ),
-                shortcut,
-                muted,
-            );
-        }
-        if response.clicked() {
-            ui.close_menu();
-        }
-        response
-    }
-}
-
-fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> MenuRow<'a> {
-    MenuRow {
-        label,
-        shortcut,
-        marker: "",
-        checked: false,
-    }
-}
-
-/// One dropdown's body: rows sit flush (each keeps its own hit area), the
-/// popup has a stable width, and a menu taller than the window scrolls instead
-/// of running off the screen.
-fn menu_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let screen = ui.ctx().screen_rect();
-    let width = (screen.width() / 4.0).clamp(220.0, 320.0);
-    ui.set_min_width(width);
-    ui.set_max_width(width);
-    let height = (screen.height() - 90.0).max(200.0);
-    // A popup starts as a small default Area on its first frame; without
-    // growing the body the scroll area would measure against that first guess
-    // and the Area would keep the same size forever.
-    ui.set_max_height(ui.available_height().max(height));
-    egui::ScrollArea::vertical()
-        .max_height(height)
-        .show(ui, add);
-}
-
-/// A group divider with its own breathing room, since rows sit flush.
-fn menu_separator(ui: &mut Ui) {
-    ui.add(egui::Separator::default().spacing(ui.spacing().interact_size.y * 0.4));
-}
 
 /// Gutter markers for the six heading levels.
 const HEADING_MARKERS: [&str; 6] = ["H1", "H2", "H3", "H4", "H5", "H6"];
@@ -4275,18 +3652,6 @@ fn palette_row(ui: &mut Ui, tokens: &Tokens, label: &str, selected: bool) -> Res
         style::color(color),
     );
     response
-}
-
-/// A toggling menu entry: a plain check mark in the gutter when `checked`,
-/// with no box around it. Returns whether it was clicked.
-fn check_item(ui: &mut Ui, checked: bool, label: &str, shortcut: &str) -> bool {
-    let row = MenuRow {
-        label,
-        shortcut,
-        marker: "",
-        checked,
-    };
-    ui.add(row).clicked()
 }
 
 /// A dialog's button row, right-aligned: a bare right-to-left layout would
@@ -5550,6 +4915,135 @@ impl eframe::App for Shell {
 mod tests {
     use super::*;
 
+    /// The one place that maps an application command to a text edit. The
+    /// menus, the shortcuts and the command palette all read it, so a change
+    /// here moves every entry point at once. This test locks the mapping.
+    #[test]
+    fn the_text_mapping_is_the_one_the_menus_use() {
+        fn wrap(command: Command) -> (&'static str, &'static str) {
+            match command.text_command() {
+                Some(TextCommand::Wrap(prefix, suffix)) => (prefix, suffix),
+                _ => panic!("{command:?} does not wrap the selection"),
+            }
+        }
+        fn line_prefix(command: Command) -> &'static str {
+            match command.text_command() {
+                Some(TextCommand::LinePrefix(prefix)) => prefix,
+                _ => panic!("{command:?} does not set a line prefix"),
+            }
+        }
+        fn insert_block(command: Command) -> (&'static str, usize) {
+            match command.text_command() {
+                Some(TextCommand::InsertBlock(block, caret)) => (block, caret),
+                _ => panic!("{command:?} does not insert a block"),
+            }
+        }
+
+        assert_eq!(wrap(Command::Bold), ("**", "**"));
+        assert_eq!(wrap(Command::Italic), ("*", "*"));
+        assert_eq!(wrap(Command::Underline), ("<u>", "</u>"));
+        assert_eq!(wrap(Command::Strikethrough), ("~~", "~~"));
+        assert_eq!(wrap(Command::InlineCode), ("`", "`"));
+        assert_eq!(wrap(Command::InlineMath), ("$", "$"));
+        assert_eq!(wrap(Command::Superscript), ("<sup>", "</sup>"));
+        assert_eq!(wrap(Command::Subscript), ("<sub>", "</sub>"));
+        assert_eq!(wrap(Command::Comment), ("<!-- ", " -->"));
+        assert_eq!(wrap(Command::CodeBlock), ("```\n", "\n```"));
+        assert_eq!(line_prefix(Command::BulletList), "- ");
+        assert_eq!(line_prefix(Command::OrderedList), "1. ");
+        assert_eq!(line_prefix(Command::TaskList), "- [ ] ");
+        assert_eq!(line_prefix(Command::BlockQuote), "> ");
+        assert_eq!(insert_block(Command::MathBlock), ("$$\n\n$$", 3));
+        assert_eq!(insert_block(Command::HorizontalRule), ("---", 3));
+        assert_eq!(insert_block(Command::TableOfContents), ("[TOC]", 5));
+
+        assert!(matches!(
+            Command::Heading(2).text_command(),
+            Some(TextCommand::Heading(Some(2)))
+        ));
+        assert!(matches!(
+            Command::Paragraph.text_command(),
+            Some(TextCommand::Heading(None))
+        ));
+        assert!(matches!(
+            Command::HeadingUp.text_command(),
+            Some(TextCommand::ShiftHeading(1))
+        ));
+        assert!(matches!(
+            Command::HeadingDown.text_command(),
+            Some(TextCommand::ShiftHeading(-1))
+        ));
+        assert!(matches!(
+            Command::MoveLineUp.text_command(),
+            Some(TextCommand::MoveLines(true))
+        ));
+        assert!(matches!(
+            Command::MoveLineDown.text_command(),
+            Some(TextCommand::MoveLines(false))
+        ));
+        assert!(matches!(
+            Command::AlignLeft.text_command(),
+            Some(TextCommand::AlignColumn(commands::ColumnAlign::Left))
+        ));
+        assert!(matches!(
+            Command::AlignCenter.text_command(),
+            Some(TextCommand::AlignColumn(commands::ColumnAlign::Center))
+        ));
+        assert!(matches!(
+            Command::AlignRight.text_command(),
+            Some(TextCommand::AlignColumn(commands::ColumnAlign::Right))
+        ));
+
+        // The mapped parameters are the ones the command functions expect.
+        let outcome = commands::toggle_wrap("abc", 0..3, "**", "**");
+        assert_eq!(outcome.text, "**abc**");
+    }
+
+    /// Every command is either mapped to a text edit or handled by
+    /// `run_command` itself. None may be handled twice, and none may fall
+    /// through both.
+    #[test]
+    fn every_command_is_handled_exactly_once() {
+        const DIRECT: [Command; 32] = [
+            Command::Undo,
+            Command::Redo,
+            Command::New,
+            Command::Open,
+            Command::OpenFolder,
+            Command::Save,
+            Command::SaveAs,
+            Command::ExportHtml,
+            Command::ExportPdf,
+            Command::Print,
+            Command::Find,
+            Command::Replace,
+            Command::SearchFolder,
+            Command::SourceMode,
+            Command::ToggleSidebar,
+            Command::Settings,
+            Command::About,
+            Command::ZoomIn,
+            Command::ZoomOut,
+            Command::ZoomReset,
+            Command::Fullscreen,
+            Command::LightTheme,
+            Command::DarkTheme,
+            Command::CloseTab,
+            Command::LineEnding,
+            Command::Image,
+            Command::CleanupAssets,
+            Command::Cut,
+            Command::Copy,
+            Command::SelectAll,
+            Command::JumpTop,
+            Command::JumpBottom,
+        ];
+        for command in Command::ALL {
+            let mapped = command.text_command().is_some();
+            let direct = DIRECT.contains(&command);
+            assert_ne!(mapped, direct, "{command:?} is handled twice or not at all");
+        }
+    }
     #[test]
     fn font_size_is_clamped_to_the_settings_range() {
         assert_eq!(clamp_font_size(4.0), 8.0);
