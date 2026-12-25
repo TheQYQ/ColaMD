@@ -36,6 +36,9 @@ pub fn is_image_file(path: &Path) -> bool {
         .is_some_and(is_supported_extension)
 }
 
+/// Maximum image size accepted by [`import_image`].
+const MAX_IMPORT_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+
 /// Imports the image at `source` beside `document`.
 ///
 /// The source bytes are copied verbatim through [`save_image`], using the
@@ -47,6 +50,12 @@ pub fn import_image(document: &Path, source: &Path) -> io::Result<PathBuf> {
         .file_name()
         .and_then(OsStr::to_str)
         .ok_or_else(|| invalid_input("image source must have a UTF-8 file name"))?;
+    // Validate the extension and size before reading bytes into memory.
+    let _ = split_image_name(file_name)?;
+    let meta = std::fs::metadata(source)?;
+    if !meta.is_file() || meta.len() > MAX_IMPORT_IMAGE_BYTES {
+        return Err(invalid_input("image source must be a file under 32 MiB"));
+    }
     let bytes = std::fs::read(source)?;
     save_image(document, file_name, &bytes)
 }
@@ -108,12 +117,24 @@ pub fn save_image(document: &Path, file_name: &str, bytes: &[u8]) -> io::Result<
         return Err(invalid_input("document path must have a parent directory"));
     }
     let assets = assets_dir(&document);
-    std::fs::create_dir_all(&assets)?;
-    if !assets.is_dir() {
-        return Err(io::Error::new(
-            ErrorKind::AlreadyExists,
-            format!("assets path is not a directory: {}", assets.display()),
-        ));
+    match std::fs::symlink_metadata(&assets) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(invalid_input(format!(
+                "assets directory must not be a symlink: {}",
+                assets.display()
+            )));
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return Err(io::Error::new(
+                ErrorKind::AlreadyExists,
+                format!("assets path is not a directory: {}", assets.display()),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            std::fs::create_dir_all(&assets)?;
+        }
+        Err(error) => return Err(error),
     }
 
     let mut index = 1u64;
@@ -541,6 +562,15 @@ mod tests {
         assert!(saved.is_absolute(), "returned path must be absolute");
         assert_eq!(saved, tmp.path().join("notes.assets").join("Photo.png"));
         assert_eq!(std::fs::read(&saved).unwrap(), bytes);
+    }
+
+    #[test]
+    fn import_image_rejects_non_image_extension_before_reading() {
+        let dir = TempDir::new("import-ext");
+        let doc = dir.path().join("note.md");
+        let missing = dir.path().join("not-an-image.txt");
+        let err = import_image(&doc, &missing).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
     }
 
     #[test]

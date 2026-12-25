@@ -28,8 +28,18 @@ pub fn print_pdf(_path: &std::path::Path) -> Result<(), std::io::Error> {
     ))
 }
 
+#[cfg(target_os = "linux")]
+pub fn pid_alive(pid: u32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(all(not(windows), not(target_os = "linux")))]
+pub fn pid_alive(pid: u32) -> bool {
+    pid == std::process::id()
+}
+
 #[cfg(windows)]
-pub use win::{apply, print_pdf};
+pub use win::{apply, pid_alive, print_pdf};
 
 #[cfg(windows)]
 mod win {
@@ -46,10 +56,18 @@ mod win {
     /// `GWL_EXSTYLE`.
     const EXSTYLE: i32 = -20;
     /// `WS_EX_TOOLWINDOW`: winit's invisible event-target window carries it.
-    const TOOLWINDOW: isize = 0x80;
+    const TOOLWINDOW: i32 = 0x80;
+
+    /// `PROCESS_QUERY_LIMITED_INFORMATION`.
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    /// `STILL_ACTIVE`.
+    const STILL_ACTIVE: u32 = 259;
 
     unsafe extern "system" {
-        fn GetWindowLongW(hwnd: Hwnd, index: i32) -> isize;
+        fn GetWindowLongW(hwnd: Hwnd, index: i32) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn GetExitCodeProcess(handle: isize, code: *mut u32) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
         fn EnumWindows(callback: extern "system" fn(Hwnd, isize) -> i32, data: isize) -> i32;
         fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
         fn IsWindowVisible(hwnd: Hwnd) -> i32;
@@ -124,16 +142,42 @@ mod win {
         value.encode_wide().chain(std::iter::once(0)).collect()
     }
 
+    fn strip_verbatim_prefix(path: &Path) -> std::borrow::Cow<'_, OsStr> {
+        let s = path.as_os_str();
+        if let Some(text) = s.to_str()
+            && let Some(rest) = text.strip_prefix(r"\\?\")
+            && !rest.starts_with(r"UNC\")
+            && !rest.starts_with(r"unc\")
+        {
+            return std::borrow::Cow::Owned(OsStr::new(rest).to_os_string());
+        }
+        std::borrow::Cow::Borrowed(s)
+    }
+
+    /// Returns whether the process with `pid` appears to still be running.
+    pub fn pid_alive(pid: u32) -> bool {
+        if pid == 0 {
+            return false;
+        }
+        // SAFETY: OpenProcess returns 0 on failure or a live handle owned by us,
+        // which we close before returning.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle == 0 {
+            return false;
+        }
+        let mut code = 0u32;
+        // SAFETY: `handle` is live and `code` outlives the call.
+        let ok = unsafe { GetExitCodeProcess(handle, &mut code) };
+        // SAFETY: `handle` is owned by this function and closed once.
+        unsafe { CloseHandle(handle) };
+        ok != 0 && code == STILL_ACTIVE
+    }
+
     /// ShellExecute returns a value <= 32 when no print handler accepted.
     pub fn print_pdf(path: &Path) -> Result<(), super::PrintError> {
         let operation = wide(OsStr::new("print"));
-        let file = path
-            .canonicalize()
-            .unwrap_or_else(|_| path.to_path_buf())
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect::<Vec<_>>();
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let file = wide(&strip_verbatim_prefix(&canonical));
         // SAFETY: both UTF-16 buffers are NUL-terminated and live through the
         // call; null parent/parameters/directory pointers are accepted by
         // ShellExecuteW for this operation.
@@ -151,6 +195,23 @@ mod win {
             Ok(())
         } else {
             Err(super::PrintError::Shell)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::path::Path;
+
+        #[test]
+        fn strip_verbatim_prefix_removes_drive_prefix_only() {
+            assert_eq!(
+                &*super::strip_verbatim_prefix(Path::new(r"\\?\C:\temp\a.pdf")),
+                Path::new(r"C:\temp\a.pdf").as_os_str()
+            );
+            assert_eq!(
+                &*super::strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share\a.pdf")),
+                Path::new(r"\\?\UNC\server\share\a.pdf").as_os_str()
+            );
         }
     }
 }

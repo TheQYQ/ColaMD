@@ -41,20 +41,28 @@ pub fn create_dir(path: &Path) -> io::Result<()> {
     std::fs::create_dir(path)
 }
 
+fn path_exists_no_follow(path: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Renames or moves a file or directory.
 ///
 /// The source must exist, the target must not exist yet, and the
 /// target's parent directory must already exist.
 pub fn rename_path(from: &Path, to: &Path) -> io::Result<()> {
     // Check the source first so a missing source is never misreported as
-    // an existing target.
-    if !from.try_exists()? {
+    // an existing target. `symlink_metadata` handles dangling symlinks too.
+    if !path_exists_no_follow(from)? {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!("source path does not exist: {}", from.display()),
         ));
     }
-    if to.try_exists()? {
+    if path_exists_no_follow(to)? {
         // A case-only rename (notes.md -> Notes.md) resolves to the same
         // file on case-insensitive filesystems; `rename` handles it, so it
         // must not be mistaken for a collision with a different file.
@@ -91,7 +99,7 @@ pub fn rename_path(from: &Path, to: &Path) -> io::Result<()> {
 /// The UI asks for confirmation before calling this, so there is no
 /// additional prompt here.
 pub fn delete_path(path: &Path) -> io::Result<()> {
-    let metadata = std::fs::metadata(path)?;
+    let metadata = std::fs::symlink_metadata(path)?;
     if metadata.is_dir() {
         std::fs::remove_dir_all(path)
     } else {
@@ -137,11 +145,26 @@ fn reveal_command(path: &Path) -> Command {
     command
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 fn reveal_command(path: &Path) -> Command {
-    let parent = path.parent().unwrap_or(path);
+    let mut command = Command::new("open");
+    if path.is_dir() {
+        command.arg(path);
+    } else {
+        command.arg("-R").arg(path);
+    }
+    command
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+fn reveal_command(path: &Path) -> Command {
+    let target = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
     let mut command = Command::new("xdg-open");
-    command.arg(parent);
+    command.arg(target);
     command
 }
 

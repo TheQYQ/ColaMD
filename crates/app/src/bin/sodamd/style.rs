@@ -43,6 +43,32 @@ pub fn primary_button(
     response
 }
 
+/// A destructive confirmation button filled with the error color.
+pub fn danger_button(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    text: impl Into<WidgetText>,
+    min_size: egui::Vec2,
+) -> Response {
+    let c = &tokens.colors;
+    let base = color(c.error_text);
+    let plain = ui.visuals().clone();
+    let widgets = &mut ui.visuals_mut().widgets;
+    for (state, fill) in [
+        (&mut widgets.inactive, base),
+        (&mut widgets.hovered, base.linear_multiply(0.9)),
+        (&mut widgets.active, base.linear_multiply(0.8)),
+    ] {
+        state.weak_bg_fill = fill;
+        state.bg_fill = fill;
+        state.bg_stroke = Stroke::NONE;
+        state.fg_stroke = Stroke::new(1.0_f32, color(c.on_accent));
+    }
+    let response = ui.add(egui::Button::new(text).min_size(min_size));
+    *ui.visuals_mut() = plain;
+    response
+}
+
 /// A button that only answers with its label: the way out of a dialog, and
 /// the other half of a pair that has one primary action. It stays quiet at
 /// rest, takes a tinted well on hover and deepens on press.

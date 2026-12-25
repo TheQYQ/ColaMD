@@ -690,87 +690,80 @@ fn strip_html_comments(text: &str) -> String {
 
 /// Replaces `[label](target)` with `label` (and `![alt](src)` with `alt`).
 fn strip_links(text: &str) -> String {
+    if !text.contains('[') {
+        return text.to_owned();
+    }
+    let bytes = text.as_bytes();
+    let brackets = build_delim_matches(bytes, b'[', b']');
+    let parens = build_delim_matches(bytes, b'(', b')');
     let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < text.len() {
-        if text.as_bytes()[i] == b'`' {
-            let run = text[i..].bytes().take_while(|b| *b == b'`').count();
-            if let Some((_, after)) = code_span_bounds(text, i, run) {
-                out.push_str(&text[i..after]);
-                i = after;
+    // Explicit range stack avoids call-stack overflow on deeply nested links.
+    let mut work: Vec<(usize, usize)> = vec![(0, text.len())];
+    while let Some((mut i, end)) = work.pop() {
+        while i < end {
+            if bytes[i] == b'`' {
+                let run = bytes[i..end].iter().take_while(|b| **b == b'`').count();
+                if let Some((_, after)) = code_span_bounds(&text[..end], i, run) {
+                    out.push_str(&text[i..after]);
+                    i = after;
+                } else {
+                    out.push_str(&text[i..i + run]);
+                    i += run;
+                }
                 continue;
             }
-        }
-        if text.as_bytes()[i] == b'['
-            && let Some((label_end, close)) = link_bounds(text, i)
-        {
-            if out.ends_with('!') {
-                out.pop();
+            if bytes[i] == b'[' {
+                let label_end = brackets[i];
+                if label_end < end
+                    && label_end + 1 < end
+                    && bytes[label_end + 1] == b'('
+                    && parens[label_end + 1] < end
+                {
+                    let close = parens[label_end + 1];
+                    if out.ends_with('!') {
+                        out.pop();
+                    }
+                    if close + 1 < end {
+                        work.push((close + 1, end));
+                    }
+                    if i + 1 < label_end {
+                        work.push((i + 1, label_end));
+                    }
+                    break;
+                }
             }
-            out.push_str(&strip_links(&text[i + 1..label_end]));
-            i = close + 1;
-            continue;
+            let Some(ch) = text[i..end].chars().next() else {
+                break;
+            };
+            out.push(ch);
+            i += ch.len_utf8();
         }
-        let Some(ch) = text[i..].chars().next() else {
-            break;
-        };
-        out.push(ch);
-        i += ch.len_utf8();
     }
     out
 }
 
-/// For a `[` at byte `open`, the byte index of its `]` and of the `)` closing
-/// the following `(...)`, if the link is well formed.
-fn link_bounds(text: &str, open: usize) -> Option<(usize, usize)> {
-    let bytes = text.as_bytes();
-
-    let mut depth = 0;
-    let mut label_end = None;
-    let mut i = open;
+/// Precomputes the matching closing byte index for every opening delimiter in
+/// linear time (`usize::MAX` when unmatched), skipping backslash escapes inside
+/// an open delimiter pair to match the previous `link_bounds` scan.
+fn build_delim_matches(bytes: &[u8], open: u8, close: u8) -> Vec<usize> {
+    let mut matches = vec![usize::MAX; bytes.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    let mut i = 0;
     while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i += 2,
-            b'[' => {
-                depth += 1;
-                i += 1;
-            }
-            b']' => {
-                depth -= 1;
-                if depth == 0 {
-                    label_end = Some(i);
-                    break;
-                }
-                i += 1;
-            }
-            _ => i += 1,
+        if !stack.is_empty() && bytes[i] == b'\\' {
+            i += 2;
+            continue;
         }
-    }
-    let label_end = label_end?;
-
-    if bytes.get(label_end + 1) != Some(&b'(') {
-        return None;
-    }
-    let mut depth = 0;
-    let mut i = label_end + 1;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i += 2,
-            b'(' => {
-                depth += 1;
-                i += 1;
-            }
-            b')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((label_end, i));
-                }
-                i += 1;
-            }
-            _ => i += 1,
+        if bytes[i] == open {
+            stack.push(i);
+        } else if bytes[i] == close
+            && let Some(start) = stack.pop()
+        {
+            matches[start] = i;
         }
+        i += 1;
     }
-    None
+    matches
 }
 
 /// For a backtick run of `run` characters at `open`, returns the byte range of
@@ -1208,5 +1201,54 @@ mod tests {
             outline("First line\n\na | b\n--- | ---\n| 1 | 2 |\nHeading\n===\n"),
             vec![heading(1, "Heading", 5)]
         );
+    }
+
+    #[test]
+    fn deeply_nested_links_do_not_overflow_stack() {
+        let depth = 15_000;
+        let text = format!("# {}inner{}\n", "[".repeat(depth), "](x)".repeat(depth));
+        assert_eq!(titles(&text), vec!["inner".to_string()]);
+    }
+
+    #[test]
+    fn unmatched_backticks_and_brackets_are_linear() {
+        let ticks = "`".repeat(40_000);
+        assert_eq!(titles(&format!("# {ticks}\n")), vec![ticks.clone()]);
+
+        let ticks_with_bracket = format!("{ticks} [");
+        assert_eq!(
+            titles(&format!("# {ticks_with_bracket}\n")),
+            vec![ticks_with_bracket]
+        );
+
+        let brackets = "[".repeat(40_000);
+        assert_eq!(titles(&format!("# {brackets}\n")), vec![brackets.clone()]);
+
+        let bracket_close = format!("{brackets}]");
+        assert_eq!(titles(&format!("# {bracket_close}\n")), vec![bracket_close]);
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn bench_outline_pathological_headings() {
+        fn bench(label: &str, text: &str) {
+            let _ = std::hint::black_box(outline(text));
+            let mut samples_us = Vec::with_capacity(5);
+            for _ in 0..5 {
+                let start = std::time::Instant::now();
+                let _ = std::hint::black_box(outline(text));
+                samples_us.push(start.elapsed().as_micros());
+            }
+            samples_us.sort_unstable();
+            println!(
+                "{label}: median={} us [min={}, max={}]",
+                samples_us[2], samples_us[0], samples_us[4]
+            );
+        }
+
+        let ticks = format!("# {}\n", "`".repeat(20_000));
+        let brackets = format!("# {}\n", "[".repeat(20_000));
+        bench("unmatched_backticks_20k", &ticks);
+        bench("unmatched_brackets_20k", &brackets);
     }
 }

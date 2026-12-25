@@ -244,7 +244,7 @@ pub fn move_lines(text: &str, selection: Range<usize>, up: bool) -> Option<Outco
         out.push_str(&text[..block_start]);
         out.push_str(&text[next_start..next_end]);
         out.push('\n');
-        out.push_str(block.trim_end_matches('\n'));
+        out.push_str(block.strip_suffix('\n').unwrap_or(block));
         out.push_str(&text[next_end..]);
     }
     // Keep the moved lines selected so a repeated move keeps moving them.
@@ -253,7 +253,7 @@ pub fn move_lines(text: &str, selection: Range<usize>, up: bool) -> Option<Outco
     } else {
         block_start + (lines[last + 1].1 - lines[last + 1].0) + 1
     };
-    let moved_end = moved_start + block.trim_end_matches('\n').len();
+    let moved_end = moved_start + block.strip_suffix('\n').unwrap_or(block).len();
     Some(Outcome {
         selection: char_of(&out, moved_start)..char_of(&out, moved_end),
         text: out,
@@ -643,17 +643,30 @@ fn pipes(line: &str) -> Vec<usize> {
 }
 
 /// The byte ranges of a row's cells, between its pipes.
+///
+/// Leading and trailing pipes act as outer borders when nothing non-blank sits
+/// outside them, while interior empty cells (`||`) are preserved so indices
+/// match GFM column counts.
 fn cells(line: &str) -> Vec<Range<usize>> {
-    let mut cells = Vec::new();
-    let mut start = 0;
-    for pipe in pipes(line) {
-        if pipe > start {
-            cells.push(start..pipe);
-        }
-        start = pipe + 1;
+    let positions = pipes(line);
+    if positions.is_empty() {
+        return if line.is_empty() {
+            Vec::new()
+        } else {
+            std::iter::once(0..line.len()).collect()
+        };
     }
-    if start < line.len() {
-        cells.push(start..line.len());
+    let mut cells = Vec::new();
+    let first = positions[0];
+    if !line[..first].trim().is_empty() {
+        cells.push(0..first);
+    }
+    for pair in positions.windows(2) {
+        cells.push((pair[0] + 1)..pair[1]);
+    }
+    let last = *positions.last().unwrap_or(&first);
+    if !line[last + 1..].trim().is_empty() {
+        cells.push((last + 1)..line.len());
     }
     cells
 }
@@ -2324,6 +2337,9 @@ mod tests {
         assert_eq!(out.text, "b\na");
         assert!(move_lines("a\nb", 0..1, true).is_none());
         assert!(move_lines("a\nb", 2..3, false).is_none());
+        // Moving down a selection ending in an empty line keeps that blank line.
+        let out = move_lines("a\n\nb", 0..3, false).expect("block can move down");
+        assert_eq!(out.text, "b\na\n");
     }
 
     #[test]
@@ -2954,5 +2970,22 @@ mod tests {
             enter_at_end(text).map(|out| out.text),
             Some(format!("{text}\n3. "))
         );
+    }
+
+    #[test]
+    fn cells_preserve_interior_empty_cells() {
+        assert_eq!(cells("| a | | b |").len(), 3);
+        assert_eq!(cells("|a||b|"), vec![1..2, 3..3, 4..5]);
+        assert_eq!(cells("||"), vec![1..1]);
+        assert_eq!(cells("a | | b"), vec![0..2, 3..4, 5..7]);
+        assert_eq!(cells("  | a | b |  "), vec![3..6, 7..10]);
+
+        let table = "| a | b | c |\n| --- | --- | --- |\n| x || z |";
+        // Put the caret on 'x' (byte 38, char 38) and Tab into the empty middle cell.
+        let x = table.find('x').unwrap();
+        let next = table_next_cell(table, x..x, false).expect("tab to middle cell");
+        let mid_pipe = table.rfind("||").unwrap() + 1;
+        assert_eq!(next.selection, mid_pipe..mid_pipe);
+        assert_eq!(next.text, table);
     }
 }

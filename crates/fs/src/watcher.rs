@@ -18,6 +18,15 @@ pub struct FileWatcher {
 impl FileWatcher {
     /// Starts watching the given file for modifications.
     pub fn new(path: &Path) -> notify::Result<Self> {
+        Self::new_with_wake(path, || {})
+    }
+
+    /// Starts watching the given file and invokes `wake` whenever a matching
+    /// modification, creation, or removal event is queued.
+    pub fn new_with_wake(
+        path: &Path,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> notify::Result<Self> {
         // Canonicalize so event paths (which backends build from the
         // watched root) compare equal to `target` on every platform.
         let target = path
@@ -30,7 +39,21 @@ impl FileWatcher {
             .unwrap_or(Path::new("."));
 
         let (tx, rx) = mpsc::channel();
-        let mut watcher = notify::recommended_watcher(tx)?;
+        let target_cb = target.clone();
+        let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
+            let should_wake = matches!(
+                &event,
+                Ok(Event { kind, paths, .. })
+                    if matches!(
+                        kind,
+                        EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
+                    ) && paths.iter().any(|p| p == &target_cb)
+            );
+            let _ = tx.send(event);
+            if should_wake {
+                wake();
+            }
+        })?;
         // Watch the directory as well as the file: on Linux the inotify
         // watch follows the inode, so an atomic replace (temp file + rename)
         // or a deletion would otherwise leave the watcher attached to the
@@ -158,5 +181,25 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
 
         assert!(wait_for_change(&mut watcher));
+    }
+
+    #[test]
+    fn watcher_invokes_wake_callback_on_target_change() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = TempDir::new("wake");
+        let path = dir.0.join("doc.md");
+        std::fs::write(&path, "one").unwrap();
+        let woke = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&woke);
+        let mut watcher = FileWatcher::new_with_wake(&path, move || {
+            flag.store(true, Ordering::SeqCst);
+        })
+        .unwrap();
+
+        std::fs::write(&path, "two").unwrap();
+        assert!(wait_for_change(&mut watcher));
+        assert!(woke.load(Ordering::SeqCst));
     }
 }
