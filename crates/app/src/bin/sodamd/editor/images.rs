@@ -50,17 +50,30 @@ impl Images {
     }
 }
 
+/// Maximum encoded image file size and decoded limits to prevent hangs on
+/// special files or decompression-bomb OOMs.
+const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_IMAGE_DIM: u32 = 16_384;
+const MAX_IMAGE_ALLOC: u64 = 128 * 1024 * 1024;
+
 /// Decodes `path`, downscales it and uploads it as a texture.
 fn load(ctx: &egui::Context, path: &Path) -> Option<Loaded> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
     // Guessing the format from the bytes, not the extension, also covers
     // images saved under a name the decoder would not recognize.
-    let rgba = image::ImageReader::open(path)
+    let mut reader = image::ImageReader::open(path)
         .ok()?
         .with_guessed_format()
-        .ok()?
-        .decode()
-        .ok()?
-        .into_rgba8();
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIM);
+    limits.max_image_height = Some(MAX_IMAGE_DIM);
+    limits.max_alloc = Some(MAX_IMAGE_ALLOC);
+    reader.limits(limits);
+    let rgba = reader.decode().ok()?.into_rgba8();
     let image = downscale(rgba, MAX_SIDE);
     let (width, height) = image.dimensions();
     let color =

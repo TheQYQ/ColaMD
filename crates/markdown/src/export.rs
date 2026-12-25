@@ -603,6 +603,9 @@ fn css_value(value: &str) -> String {
         .collect()
 }
 
+/// Maximum file size allowed when inlining a local image as a `data:` URI.
+const MAX_EMBED_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+
 /// Embeds local images as `data:` URIs while rendering, tracking the outcome.
 struct ImageEmbedder<'a> {
     base_dir: Option<&'a Path>,
@@ -623,6 +626,10 @@ impl ImageEmbedder<'_> {
         if is_external_destination(destination) {
             return None;
         }
+        if is_blocked_local_destination(destination) {
+            self.record_missing(destination);
+            return None;
+        }
         let path = Path::new(destination);
         let path = if path.is_absolute() {
             path.to_path_buf()
@@ -636,10 +643,25 @@ impl ImageEmbedder<'_> {
             self.record_missing(destination);
             return None;
         };
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            self.record_missing(destination);
+            return None;
+        };
+        if meta.file_type().is_symlink()
+            || !meta.file_type().is_file()
+            || meta.len() > MAX_EMBED_IMAGE_BYTES
+        {
+            self.record_missing(destination);
+            return None;
+        }
         let Ok(bytes) = fs::read(&path) else {
             self.record_missing(destination);
             return None;
         };
+        if !matches_image_magic(mime, &bytes) {
+            self.record_missing(destination);
+            return None;
+        }
         self.report.embedded += 1;
         let mut uri = String::with_capacity(26 + bytes.len().div_ceil(3) * 4);
         uri.push_str("data:");
@@ -653,6 +675,34 @@ impl ImageEmbedder<'_> {
         if !self.report.missing.iter().any(|seen| seen == destination) {
             self.report.missing.push(destination.to_string());
         }
+    }
+}
+
+/// Blocks UNC/network shares and `file:` URIs from hitting local or SMB I/O.
+fn is_blocked_local_destination(destination: &str) -> bool {
+    destination.starts_with(r"\\")
+        || has_ascii_prefix(destination, r"\\?\unc\")
+        || has_ascii_prefix(destination, "file:")
+}
+
+/// Verifies file contents match the declared image MIME type so a spoofed
+/// filename (e.g. `secret.png`) cannot embed arbitrary non-image bytes.
+fn matches_image_magic(mime: &str, bytes: &[u8]) -> bool {
+    match mime {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        "image/bmp" => bytes.starts_with(b"BM"),
+        "image/svg+xml" => {
+            let prefix = &bytes[..bytes.len().min(1024)];
+            let Ok(text) = std::str::from_utf8(prefix) else {
+                return false;
+            };
+            let trimmed = text.trim_start_matches('\u{feff}').trim_start();
+            trimmed.starts_with('<') && trimmed.to_ascii_lowercase().contains("<svg")
+        }
+        _ => false,
     }
 }
 
@@ -1243,18 +1293,18 @@ mod tests {
     #[test]
     fn maps_supported_extensions_to_mime_types() {
         let dir = TempDir::new("mimes");
-        let cases = [
-            ("a.png", "image/png"),
-            ("b.jpg", "image/jpeg"),
-            ("c.JPEG", "image/jpeg"),
-            ("d.gif", "image/gif"),
-            ("e.webp", "image/webp"),
-            ("f.bmp", "image/bmp"),
-            ("g.svg", "image/svg+xml"),
+        let cases: &[(&str, &str, &[u8])] = &[
+            ("a.png", "image/png", PNG_HEADER),
+            ("b.jpg", "image/jpeg", &[0xFF, 0xD8, 0xFF, 0xE0]),
+            ("c.JPEG", "image/jpeg", &[0xFF, 0xD8, 0xFF, 0xE0]),
+            ("d.gif", "image/gif", b"GIF89a"),
+            ("e.webp", "image/webp", b"RIFF\x00\x00\x00\x00WEBP"),
+            ("f.bmp", "image/bmp", b"BM\x00\x00"),
+            ("g.svg", "image/svg+xml", b"<svg></svg>"),
         ];
         let mut markdown = String::new();
-        for (name, _) in cases {
-            dir.write(name, b"x");
+        for (name, _, bytes) in cases {
+            dir.write(name, bytes);
             markdown.push_str(&format!("![{name}]({name})\n\n"));
         }
         let (doc, report) = to_html_document_with_local_images(&markdown, "MIME", Some(&dir.0));
@@ -1266,14 +1316,53 @@ mod tests {
             },
             "{doc}"
         );
-        for (name, mime) in cases {
+        for (name, mime, bytes) in cases {
+            let encoded = base64_encode(bytes);
             assert!(
                 doc.contains(&format!(
-                    "<img src=\"data:{mime};base64,eA==\" alt=\"{name}\" />"
+                    "<img src=\"data:{mime};base64,{encoded}\" alt=\"{name}\" />"
                 )),
                 "missing {mime} in {doc}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_unc_and_network_image_paths() {
+        let dir = TempDir::new("unc");
+        let markdown = concat!(
+            "![unc](<\\\\attacker\\share\\a.png>)\n\n",
+            "![proto](//attacker/share/a.png)\n\n",
+            "![verbatim](<\\\\?\\UNC\\attacker\\share\\a.png>)\n\n",
+            "![file](<file://attacker/share/a.png>)\n",
+        );
+        let (doc, report) = to_html_document_with_local_images(markdown, "UNC", Some(&dir.0));
+        assert_eq!(report.embedded, 0, "{doc}");
+        assert!(!doc.contains("data:"), "{doc}");
+    }
+
+    #[test]
+    fn rejects_spoofed_non_image_content_with_image_extension() {
+        let dir = TempDir::new("spoof");
+        dir.write("fake.png", b"root:x:0:0:root:/root:/bin/sh");
+        let (doc, report) =
+            to_html_document_with_local_images("![fake](fake.png)", "Spoof", Some(&dir.0));
+        assert_eq!(report.embedded, 0, "{doc}");
+        assert_eq!(report.missing, vec!["fake.png".to_string()], "{doc}");
+        assert!(!doc.contains("data:"), "{doc}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_images() {
+        let dir = TempDir::new("symlink");
+        let target = dir.write("real.png", PNG_HEADER);
+        let link = dir.0.join("link.png");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let (doc, report) =
+            to_html_document_with_local_images("![link](link.png)", "Symlink", Some(&dir.0));
+        assert_eq!(report.embedded, 0, "{doc}");
+        assert_eq!(report.missing, vec!["link.png".to_string()], "{doc}");
     }
 
     #[test]

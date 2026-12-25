@@ -707,20 +707,66 @@ impl Layout<'_> {
     }
 
     fn load_image(&self, source: &str) -> Option<RawImage> {
-        if source.starts_with("http://")
-            || source.starts_with("https://")
-            || source.starts_with("data:")
+        const MAX_PDF_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+        const MAX_PDF_IMAGE_DIM: u32 = 16_384;
+        const MAX_PDF_IMAGE_PIXELS: u64 = 33_554_432;
+
+        let lower = source.to_ascii_lowercase();
+        if lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("data:")
+            || source.starts_with("//")
+            || source.starts_with(r"\\")
+            || lower.starts_with(r"\\?\unc\")
         {
             return None;
         }
-        let source = source.strip_prefix("file://").unwrap_or(source);
-        let path = Path::new(source);
+        let local_source = if lower.starts_with("file://") {
+            let rest = &source["file://".len()..];
+            if !rest.starts_with('/') {
+                // Reject `file://host/share` URIs that trigger network requests.
+                return None;
+            }
+            #[cfg(windows)]
+            {
+                let trimmed = rest.strip_prefix('/').unwrap_or(rest);
+                if trimmed.as_bytes().get(1) == Some(&b':') {
+                    trimmed
+                } else {
+                    rest
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                rest
+            }
+        } else if lower.starts_with("file:") {
+            return None;
+        } else {
+            source
+        };
+        let path = Path::new(local_source);
         let path = if path.is_absolute() {
             path.to_path_buf()
         } else {
             self.base_dir.join(path)
         };
-        let bytes = std::fs::read(path).ok()?;
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if meta.file_type().is_symlink()
+            || !meta.file_type().is_file()
+            || meta.len() > MAX_PDF_IMAGE_BYTES
+        {
+            return None;
+        }
+        let bytes = std::fs::read(&path).ok()?;
+        let (w, h) = image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+            .ok()?;
+        if w > MAX_PDF_IMAGE_DIM || h > MAX_PDF_IMAGE_DIM || (w as u64) * (h as u64) > MAX_PDF_IMAGE_PIXELS {
+            return None;
+        }
         RawImage::decode_from_bytes(&bytes, &mut Vec::new()).ok()
     }
 
@@ -1227,7 +1273,9 @@ fn append_text(
             });
             ops.push(Op::EndTextSection);
             ops.push(Op::RestoreGraphicsState);
-            if let Some(url) = &run.link {
+            if let Some(url) = &run.link
+                && is_safe_pdf_uri(url)
+            {
                 let top = PAGE_HEIGHT - baseline - size * 0.85;
                 let height = size * 1.3;
                 ops.push(Op::LinkAnnotation {
@@ -1248,6 +1296,12 @@ fn append_text(
             cursor_x += width;
         }
     }
+}
+
+fn is_safe_pdf_uri(url: &str) -> bool {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
 }
 
 fn gray(value: f32) -> Color {
@@ -1401,6 +1455,34 @@ mod tests {
         let spaced = bytes.windows(15).any(|window| window == b"/Subtype /Image");
         assert!(compact || spaced, "PDF has no image XObject");
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn rejects_unc_image_paths_and_unsafe_link_schemes() {
+        let mut document = PdfDocument::new("test");
+        let fonts = super::Fonts::new(&mut document).expect("fonts");
+        let layout = super::Layout {
+            document: &mut document,
+            fonts: &fonts,
+            base_dir: Path::new("."),
+            pages: vec![Vec::new()],
+            y: super::MARGIN,
+        };
+        for blocked in [
+            r"\\attacker\share\a.png",
+            "//attacker/share/a.png",
+            r"\\?\UNC\attacker\share\a.png",
+            "file://attacker/share/a.png",
+            "HTTPS://example.com/a.png",
+            "DATA:image/png;base64,AAAA",
+        ] {
+            assert!(layout.load_image(blocked).is_none(), "blocked {blocked}");
+        }
+        assert!(super::is_safe_pdf_uri("https://example.com"));
+        assert!(super::is_safe_pdf_uri("HTTP://example.com"));
+        assert!(super::is_safe_pdf_uri("mailto:a@example.com"));
+        assert!(!super::is_safe_pdf_uri("javascript:alert(1)"));
+        assert!(!super::is_safe_pdf_uri("file:///etc/passwd"));
     }
 
     #[test]

@@ -1846,10 +1846,18 @@ fn pictures(
     pictures
 }
 
-/// The file an image destination names. Remote URLs are not files.
+/// The file an image destination names. Remote, UNC, and URI paths are not
+/// treated as local files to avoid unintended network/NTLM requests.
 fn resolve(base: Option<&Path>, destination: &str) -> Option<PathBuf> {
     let destination = destination.trim_matches(['<', '>']);
-    if destination.contains("://") {
+    let lower = destination.to_ascii_lowercase();
+    if destination.contains("://")
+        || destination.starts_with("//")
+        || destination.starts_with(r"\\")
+        || lower.starts_with(r"\\?\unc\")
+        || lower.starts_with("data:")
+        || lower.starts_with("file:")
+    {
         return None;
     }
     let path = Path::new(destination);
@@ -3907,6 +3915,22 @@ mod tests {
             source_is_hidden(&blurred, formula),
             "a blurred segment should reserve the formula's row and hide its source"
         );
+    }
+
+    #[test]
+    fn resolve_rejects_unc_and_network_paths() {
+        let base = Path::new("docs");
+        for blocked in [
+            r"\\attacker\share\a.png",
+            "//attacker/share/a.png",
+            r"\\?\UNC\attacker\share\a.png",
+            "https://example.com/a.png",
+            "file://attacker/share/a.png",
+            "DATA:image/png;base64,AAAA",
+        ] {
+            assert_eq!(resolve(Some(base), blocked), None, "should block {blocked}");
+            assert_eq!(resolve(None, blocked), None, "should block {blocked}");
+        }
     }
 
     #[test]
