@@ -50,7 +50,8 @@ pub fn decode_file(bytes: &[u8]) -> DetectedEncoding {
 /// Encodes text back to bytes, optionally adding a BOM.
 pub fn encode_text(text: &str, encoding: &'static Encoding, add_bom: bool) -> Vec<u8> {
     if encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE {
-        let mut result = Vec::with_capacity(text.len().saturating_mul(2) + if add_bom { 2 } else { 0 });
+        let mut result =
+            Vec::with_capacity(text.len().saturating_mul(2) + if add_bom { 2 } else { 0 });
         if add_bom {
             result.extend_from_slice(encoding_bom(encoding));
         }
@@ -172,10 +173,7 @@ mod tests {
     fn encode_utf16le_no_bom_roundtrip() {
         let text = "Hi 世界";
         let bytes = encode_text(text, encoding_rs::UTF_16LE, false);
-        assert_eq!(
-            bytes,
-            [b'H', 0, b'i', 0, b' ', 0, 0x16, 0x4E, 0x4C, 0x75]
-        );
+        assert_eq!(bytes, [b'H', 0, b'i', 0, b' ', 0, 0x16, 0x4E, 0x4C, 0x75]);
         let (decoded, _) = encoding_rs::UTF_16LE.decode_without_bom_handling(&bytes);
         assert_eq!(decoded, text);
     }

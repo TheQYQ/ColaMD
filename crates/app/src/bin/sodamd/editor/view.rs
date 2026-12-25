@@ -3974,15 +3974,19 @@ mod tests {
         assert!(TextEditState::load(&ctx, id).is_none());
         assert!(TextEditState::load(&ctx, seg_id).is_none());
         assert!(TextEditState::load(&ctx, cell_id).is_none());
-        assert!(ctx
-            .data(|data| data.get_temp::<std::sync::Arc<super::CachedSpans>>(id.with("markdown-spans")))
-            .is_none());
-        assert!(ctx
-            .data(|data| data.get_temp::<super::VirtualCache>(virtual_cache_id(id)))
-            .is_none());
-        assert!(ctx
-            .data(|data| data.get_temp::<usize>(egui::Id::new(("typewriter", id))))
-            .is_none());
+        assert!(
+            ctx.data(|data| data
+                .get_temp::<std::sync::Arc<super::CachedSpans>>(id.with("markdown-spans")))
+                .is_none()
+        );
+        assert!(
+            ctx.data(|data| data.get_temp::<super::VirtualCache>(virtual_cache_id(id)))
+                .is_none()
+        );
+        assert!(
+            ctx.data(|data| data.get_temp::<usize>(egui::Id::new(("typewriter", id))))
+                .is_none()
+        );
     }
 
     #[test]
@@ -4032,14 +4036,28 @@ mod tests {
         };
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                super::show(ui, &mut tab, &tokens, tokens.typography.body, &page, &mut images);
+                super::show(
+                    ui,
+                    &mut tab,
+                    &tokens,
+                    tokens.typography.body,
+                    &page,
+                    &mut images,
+                );
             });
             super::focus(ctx, edit_id(tab.id));
         });
         let before_rev = tab.revision;
         let _ = ctx.run(raw, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                super::show(ui, &mut tab, &tokens, tokens.typography.body, &page, &mut images);
+                super::show(
+                    ui,
+                    &mut tab,
+                    &tokens,
+                    tokens.typography.body,
+                    &page,
+                    &mut images,
+                );
             });
         });
         assert!(tab.revision > before_rev);

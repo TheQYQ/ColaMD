@@ -57,7 +57,8 @@ pub fn bands(
         if !(span.style.thematic_break || span.style.list_marker || span.style.task.is_some()) {
             continue;
         }
-        let Some((rect, start)) = span_rect_and_start(galley, &mut cursor, span.range.clone(), width)
+        let Some((rect, start)) =
+            span_rect_and_start(galley, &mut cursor, span.range.clone(), width)
         else {
             continue;
         };
@@ -471,7 +472,11 @@ fn table_chrome(rows: &[&TableRow], columns: Option<&TableColumns>) -> Vec<Band>
 /// The dot of a bullet list marker, at the start of its text. Ordered list
 /// numbers stay as text, so they get no band.
 fn bullet(galley: &Galley, range: &Range<usize>, start: usize, row: Rect) -> Option<Band> {
-    if !galley.text().get(range.clone())?.starts_with(['-', '*', '+']) {
+    if !galley
+        .text()
+        .get(range.clone())?
+        .starts_with(['-', '*', '+'])
+    {
         return None;
     }
     let x = galley.pos_from_ccursor(CCursor::new(start)).left();
