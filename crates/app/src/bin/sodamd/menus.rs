@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Key, Modifiers, Response, RichText, Sense, TextStyle, Ui, Widget};
 
 use super::{
-    Command, HEADING_MARKERS, Shell, SidebarTab, ZOOM_STEP, icons, strings, style,
-    toggle_fullscreen,
+    Command, HEADING_MARKERS, Shell, SidebarTab, ZOOM_STEP, byte_range, commands, editor, icons,
+    strings, style, toggle_fullscreen,
 };
+use sodamd_theme::Tokens;
 
 /// Temporary id holding the active `menu_frame`'s per-pass navigation state.
 const ACTIVE_MENU_NAV: &str = "sodamd-active-menu-nav";
@@ -305,7 +306,7 @@ pub(crate) fn test_menu_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> Option<
 }
 
 /// A group divider with its own breathing room, since rows sit flush.
-fn menu_separator(ui: &mut Ui) {
+pub(crate) fn menu_separator(ui: &mut Ui) {
     ui.add(egui::Separator::default().spacing(ui.spacing().interact_size.y * 0.4));
 }
 
@@ -546,6 +547,12 @@ impl Shell {
             .clicked()
         {
             self.copy_selection(ui.ctx(), true);
+        }
+        if ui
+            .add_enabled(active && !self.readonly, menu_item(s.item_paste, "Ctrl+V"))
+            .clicked()
+        {
+            self.paste_clipboard(ui.ctx());
         }
         if ui
             .add_enabled(active, menu_item(s.item_select_all, "Ctrl+A"))
@@ -806,6 +813,202 @@ impl Shell {
         }
         if ui.add(menu_item(s.item_about, "")).clicked() {
             self.about = true;
+        }
+    }
+
+    /// Context menu shown on right-click inside the editor pane.
+    pub(crate) fn editor_context_menu(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        let Some(pos) = self.editor_menu else {
+            return;
+        };
+        if self.modal_open() || self.active.is_none() {
+            self.editor_menu = None;
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.editor_menu = None;
+            return;
+        }
+
+        enum EditorMenuAction {
+            Cut,
+            Copy,
+            Paste,
+            SelectAll,
+            Image,
+            Cmd(Command),
+        }
+
+        let s = strings(self.lang);
+        let readonly = self.readonly;
+        let (has_selection, in_table) = self.active_tab().map_or((false, false), |tab| {
+            let sel = editor::selection(ctx, editor::edit_id(tab.id));
+            let byte = byte_range(&tab.text, sel.start..sel.start).start;
+            let in_table = commands::table_model::tables(&tab.text)
+                .iter()
+                .any(|table| table.range.start <= byte && byte <= table.range.end);
+            (!sel.is_empty(), in_table)
+        });
+        let mut action = None;
+
+        egui::Area::new(egui::Id::new("editor context menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .constrain(true)
+            .show(ctx, |ui| {
+                style::overlay_frame(tokens, tokens.control.space_xs).show(ui, |ui| {
+                    ui.set_min_width(180.0);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if ui
+                        .add_enabled(!readonly && has_selection, menu_item(s.item_cut, "Ctrl+X"))
+                        .clicked()
+                    {
+                        action = Some(EditorMenuAction::Cut);
+                    }
+                    if ui
+                        .add_enabled(has_selection, menu_item(s.item_copy, "Ctrl+C"))
+                        .clicked()
+                    {
+                        action = Some(EditorMenuAction::Copy);
+                    }
+                    if ui
+                        .add_enabled(!readonly, menu_item(s.item_paste, "Ctrl+V"))
+                        .clicked()
+                    {
+                        action = Some(EditorMenuAction::Paste);
+                    }
+                    if ui.add(menu_item(s.item_select_all, "Ctrl+A")).clicked() {
+                        action = Some(EditorMenuAction::SelectAll);
+                    }
+                    menu_separator(ui);
+                    ui.add_enabled_ui(!readonly, |ui| {
+                        ui.menu_button(s.menu_insert, |ui| {
+                            ui.set_min_width(180.0);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            if ui.add(menu_item(s.item_table, "").marker("T")).clicked() {
+                                action = Some(EditorMenuAction::Cmd(Command::Table));
+                            }
+                            if ui
+                                .add(menu_item(s.item_code_block, "").marker("</>"))
+                                .clicked()
+                            {
+                                action = Some(EditorMenuAction::Cmd(Command::CodeBlock));
+                            }
+                            if ui
+                                .add(menu_item(s.item_math_block, "Ctrl+Shift+M").marker("$$"))
+                                .clicked()
+                            {
+                                action = Some(EditorMenuAction::Cmd(Command::MathBlock));
+                            }
+                            if ui.add(menu_item(s.item_image, "").marker("img")).clicked() {
+                                action = Some(EditorMenuAction::Image);
+                            }
+                            if ui
+                                .add(menu_item(s.item_horizontal_rule, "").marker("---"))
+                                .clicked()
+                            {
+                                action = Some(EditorMenuAction::Cmd(Command::HorizontalRule));
+                            }
+                            if ui.add(menu_item(s.item_toc, "").marker("TOC")).clicked() {
+                                action = Some(EditorMenuAction::Cmd(Command::TableOfContents));
+                            }
+                            menu_separator(ui);
+                            for level in 1..=3u8 {
+                                let label = s.heading(level);
+                                if ui
+                                    .add(
+                                        menu_item(&label, "")
+                                            .marker(HEADING_MARKERS[level as usize - 1]),
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(EditorMenuAction::Cmd(Command::Heading(level)));
+                                }
+                            }
+                            for (label, cmd, marker) in [
+                                (s.item_bullet_list, Command::BulletList, "•"),
+                                (s.item_ordered_list, Command::OrderedList, "1."),
+                                (s.item_task_list, Command::TaskList, "[ ]"),
+                                (s.item_block_quote, Command::BlockQuote, ">"),
+                            ] {
+                                if ui.add(menu_item(label, "").marker(marker)).clicked() {
+                                    action = Some(EditorMenuAction::Cmd(cmd));
+                                }
+                            }
+                        });
+                        ui.menu_button(s.menu_format, |ui| {
+                            ui.set_min_width(180.0);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for (label, shortcut, marker, cmd) in [
+                                (s.item_bold, "Ctrl+B", "B", Command::Bold),
+                                (s.item_italic, "Ctrl+I", "I", Command::Italic),
+                                (s.item_inline_code, "", "</>", Command::InlineCode),
+                                (s.item_strikethrough, "", "S", Command::Strikethrough),
+                                (s.item_underline, "", "U", Command::Underline),
+                                (s.item_inline_math, "", "$$", Command::InlineMath),
+                                (s.item_link, "Ctrl+K", "→", Command::Link),
+                            ] {
+                                if ui.add(menu_item(label, shortcut).marker(marker)).clicked() {
+                                    action = Some(EditorMenuAction::Cmd(cmd));
+                                }
+                            }
+                        });
+                        if in_table {
+                            menu_separator(ui);
+                            ui.menu_button(s.item_table, |ui| {
+                                ui.set_min_width(180.0);
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                for (label, cmd) in [
+                                    (s.item_table_row, Command::TableRow),
+                                    (s.item_table_column, Command::TableColumn),
+                                    (s.item_table_row_delete, Command::TableRowDelete),
+                                    (s.item_table_column_delete, Command::TableColumnDelete),
+                                ] {
+                                    if ui.add(menu_item(label, "")).clicked() {
+                                        action = Some(EditorMenuAction::Cmd(cmd));
+                                    }
+                                }
+                                menu_separator(ui);
+                                for (label, cmd) in [
+                                    (s.item_align_left, Command::AlignLeft),
+                                    (s.item_align_center, Command::AlignCenter),
+                                    (s.item_align_right, Command::AlignRight),
+                                ] {
+                                    if ui.add(menu_item(label, "")).clicked() {
+                                        action = Some(EditorMenuAction::Cmd(cmd));
+                                    }
+                                }
+                            });
+                        }
+                    });
+                });
+            });
+
+        if let Some(action) = action {
+            self.editor_menu = None;
+            match action {
+                EditorMenuAction::Cut => self.copy_selection(ctx, true),
+                EditorMenuAction::Copy => self.copy_selection(ctx, false),
+                EditorMenuAction::Paste => self.paste_clipboard(ctx),
+                EditorMenuAction::SelectAll => self.select_all(ctx),
+                EditorMenuAction::Image => self.insert_image(ctx),
+                EditorMenuAction::Cmd(cmd) => self.run_command(cmd, ctx),
+            }
+            return;
+        }
+        let pressed_outside = ctx.input(|input| {
+            input
+                .pointer
+                .any_pressed()
+                .then(|| input.pointer.interact_pos())
+                .flatten()
+        });
+        if let Some(point) = pressed_outside
+            && ctx
+                .layer_id_at(point)
+                .is_none_or(|layer| layer.order != egui::Order::Foreground)
+        {
+            self.editor_menu = None;
         }
     }
 }

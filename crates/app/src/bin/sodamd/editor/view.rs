@@ -264,7 +264,7 @@ fn open_clicked_link(
             .rect
             .translate(galley_pos.to_vec2())
             .contains(pointer)
-        && let Some((_link, range)) =
+        && let Some((link, range)) =
             resolve(galley.cursor_from_pos(pointer - galley_pos).ccursor.index)
     {
         let color = ui.visuals().hyperlink_color;
@@ -291,6 +291,7 @@ fn open_clicked_link(
                 break;
             }
         }
+        show_link_tooltip(ui, response.id.with("link-url"), &link.target);
         if ui.input(|input| input.modifiers.command) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -306,6 +307,17 @@ fn open_clicked_link(
     {
         ui.ctx().open_url(egui::OpenUrl::same_tab(link.target));
     }
+}
+
+pub(super) fn show_link_tooltip(ui: &Ui, id: egui::Id, target: &str) {
+    let display = if target.chars().count() > 96 {
+        format!("{}…", target.chars().take(95).collect::<String>())
+    } else {
+        target.to_owned()
+    };
+    egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), id, |ui| {
+        ui.label(egui::RichText::new(display).small());
+    });
 }
 
 /// The link covering a character boundary of one displayed segment.

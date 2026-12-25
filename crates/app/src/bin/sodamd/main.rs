@@ -44,7 +44,7 @@ use eframe::egui::{
     ViewportCommand,
 };
 use i18n::{Lang, strings};
-use menus::menu_item;
+use menus::{menu_item, menu_separator};
 use sodamd_document::history::{HistoryEntry, VersionHistory};
 use sodamd_theme::Tokens;
 use tabs::{Tab, TreeEntry};
@@ -718,6 +718,8 @@ struct Shell {
     content_width: f32,
     /// Accumulated fractional wheel/pinch zoom steps not yet applied.
     zoom_accum: f32,
+    /// Open position of the editor right-click context menu, if any.
+    editor_menu: Option<egui::Pos2>,
     /// Asks for the keyboard focus to move to the editor.
     focus: bool,
     /// Whether an IME composition (preedit) is live.
@@ -870,6 +872,7 @@ impl Shell {
             line_height,
             content_width,
             zoom_accum: 0.0,
+            editor_menu: None,
             focus: false,
             ime_composing: false,
             jump: None,
@@ -1304,6 +1307,16 @@ impl Shell {
         let Ok(image) = image else {
             return;
         };
+        self.save_clipboard_image(ctx, id, document, image);
+    }
+
+    fn save_clipboard_image(
+        &mut self,
+        ctx: &egui::Context,
+        id: egui::Id,
+        document: Option<PathBuf>,
+        image: arboard::ImageData<'_>,
+    ) {
         let Some(document) = document else {
             let message = strings(self.lang).image_requires_save;
             self.image_error(PathBuf::from("image"), message);
@@ -1332,6 +1345,43 @@ impl Shell {
         match sodamd_fs::save_image(&document, &format!("pasted-{stamp}.png"), png.get_ref()) {
             Ok(saved) => self.insert_local_image(ctx, id, &document, &saved),
             Err(error) => self.image_error(document, error.to_string()),
+        }
+    }
+
+    /// Pastes clipboard text (or an image when there is no text) into the
+    /// active editor selection, recording an undo step.
+    pub(crate) fn paste_clipboard(&mut self, ctx: &egui::Context) {
+        if self.readonly {
+            return;
+        }
+        let Some((id, document)) = self
+            .active_tab()
+            .map(|tab| (editor::edit_id(tab.id), tab.path.clone()))
+        else {
+            return;
+        };
+        let Ok(mut clipboard) = arboard::Clipboard::new() else {
+            return;
+        };
+        if let Ok(raw_text) = clipboard.get_text()
+            && !raw_text.is_empty()
+        {
+            let normalized = raw_text.replace("\r\n", "\n");
+            let selection = editor::selection(ctx, id);
+            if let Some(tab) = self.active_tab_mut() {
+                let outcome = insert_at(&tab.text, selection, &normalized);
+                tab.text = outcome.text;
+                tab.edited();
+                editor::select_chars(ctx, id, outcome.selection, true);
+                editor::text_replaced(ctx, id, None);
+                editor::feed_undo(ctx, id, &tab.text);
+            }
+            return;
+        }
+        if self.can_insert_image()
+            && let Ok(image) = clipboard.get_image()
+        {
+            self.save_clipboard_image(ctx, id, document, image);
         }
     }
 
@@ -1585,6 +1635,7 @@ impl Shell {
 
     fn activate(&mut self, index: usize) {
         self.active = Some(index);
+        self.editor_menu = None;
         self.focus = true;
     }
 
@@ -1613,6 +1664,31 @@ impl Shell {
             return;
         }
         self.remove_tab(index);
+    }
+
+    /// Closes every tab without unsaved changes.
+    fn close_saved_tabs(&mut self) {
+        for index in (0..self.tabs.len()).rev() {
+            if !self.tabs[index].is_dirty() {
+                self.remove_tab(index);
+            }
+        }
+    }
+
+    /// Closes all tabs except `keep_id`; dirty tabs still prompt before closing.
+    fn close_other_tabs(&mut self, keep_id: u64) {
+        for index in (0..self.tabs.len()).rev() {
+            if self.tabs[index].id != keep_id && !self.tabs[index].is_dirty() {
+                self.remove_tab(index);
+            }
+        }
+        if let Some(dirty_index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.id != keep_id && tab.is_dirty())
+        {
+            self.close_tab(dirty_index);
+        }
     }
 
     fn tab_index(&self, id: u64) -> Option<usize> {
@@ -2770,9 +2846,19 @@ impl Shell {
                 .layout(Layout::left_to_right(Align::Center)),
         );
         strip.spacing_mut().item_spacing.x = control.space_xs;
+        enum TabMenu {
+            Close(usize),
+            CloseOthers(u64),
+            CloseSaved,
+            Reveal(PathBuf),
+        }
+
         let (active, tabs) = (self.active, self.tabs.as_slice());
+        let has_saved = tabs.iter().any(|tab| !tab.is_dirty());
+        let has_others = tabs.len() > 1;
         let (mut activated, mut closing, mut new): (Option<usize>, Option<usize>, bool) =
             (None, None, false);
+        let mut tab_menu: Option<TabMenu> = None;
         ScrollArea::horizontal()
             .auto_shrink([false; 2])
             .show(&mut strip, |ui| {
@@ -2786,19 +2872,56 @@ impl Shell {
                             tab.is_dirty(),
                             tokens,
                         );
+                        let response = if let Some(path) = &tab.path {
+                            tab_chip.response.on_hover_text(path.display().to_string())
+                        } else {
+                            tab_chip.response
+                        };
+                        let tab_id = tab.id;
+                        let tab_path = tab.path.clone();
+                        response.context_menu(|ui| {
+                            if ui.add(menu_item(s.item_close_tab, "Ctrl+W")).clicked() {
+                                tab_menu = Some(TabMenu::Close(index));
+                            }
+                            if ui
+                                .add_enabled(has_others, menu_item(s.item_close_others, ""))
+                                .clicked()
+                            {
+                                tab_menu = Some(TabMenu::CloseOthers(tab_id));
+                            }
+                            if ui
+                                .add_enabled(has_saved, menu_item(s.item_close_saved, ""))
+                                .clicked()
+                            {
+                                tab_menu = Some(TabMenu::CloseSaved);
+                            }
+                            menu_separator(ui);
+                            if ui
+                                .add_enabled(tab_path.is_some(), menu_item(s.item_copy_path, ""))
+                                .clicked()
+                                && let Some(path) = &tab_path
+                            {
+                                ui.ctx().copy_text(path.display().to_string());
+                            }
+                            if ui
+                                .add_enabled(tab_path.is_some(), menu_item(s.item_reveal, ""))
+                                .clicked()
+                                && let Some(path) = tab_path.clone()
+                            {
+                                tab_menu = Some(TabMenu::Reveal(path));
+                            }
+                        });
                         if tab_chip.close.is_some_and(|close| close.clicked()) {
                             closing = Some(index);
-                        } else if tab_chip.response.middle_clicked() {
+                        } else if response.middle_clicked() {
                             // Middle click closes a tab, like every tabbed app.
                             closing = Some(index);
-                        } else if tab_chip.response.clicked() {
+                        } else if response.clicked() {
                             activated = Some(index);
                         }
                         // The active tab stays in view however many are open.
-                        if Some(index) == active
-                            && !ui.clip_rect().contains_rect(tab_chip.response.rect)
-                        {
-                            tab_chip.response.scroll_to_me(Some(Align::Center));
+                        if Some(index) == active && !ui.clip_rect().contains_rect(response.rect) {
+                            response.scroll_to_me(Some(Align::Center));
                         }
                     }
                     new = icon_button(ui, tokens, icons::plus)
@@ -2806,6 +2929,17 @@ impl Shell {
                         .clicked();
                 });
             });
+        match tab_menu {
+            Some(TabMenu::Close(index)) => self.close_tab(index),
+            Some(TabMenu::CloseOthers(id)) => self.close_other_tabs(id),
+            Some(TabMenu::CloseSaved) => self.close_saved_tabs(),
+            Some(TabMenu::Reveal(path)) => {
+                if let Err(error) = sodamd_fs::reveal_in_explorer(&path) {
+                    self.error = Some((path, error.to_string()));
+                }
+            }
+            None => {}
+        }
         if let Some(index) = closing {
             self.close_tab(index);
         }
@@ -3142,13 +3276,22 @@ impl Shell {
                             ui.set_width(sheet_width);
                             editor::show(ui, tab, tokens, font_size, &page, images);
                             let sheet = ui.min_rect();
-                            let bottom = (sheet.top() + sheet_min_height).max(sheet.bottom());
+                            let scroll_past_end = (area.height() * 0.45).max(160.0);
+                            let bottom = (sheet.top() + sheet_min_height)
+                                .max(sheet.bottom() + scroll_past_end);
                             ui.expand_to_include_rect(Rect::from_min_max(
                                 sheet.left_top(),
                                 egui::pos2(sheet.right(), bottom),
                             ));
                         });
                 });
+            if !self.modal_open()
+                && ui.ctx().input(|input| input.pointer.secondary_clicked())
+                && let Some(pos) = ui.ctx().input(|input| input.pointer.interact_pos())
+                && area.contains(pos)
+            {
+                self.editor_menu = Some(pos);
+            }
             self.find_bar(ui, tokens);
             return;
         }
@@ -3495,18 +3638,7 @@ impl Shell {
                     RichText::new("·").text_style(TextStyle::Small).color(sep),
                 ));
             };
-            counts.add(count(&s.lines(tab.lines)));
-            dot(&mut counts);
-            counts.add(count(&s.words(tab.words)));
-            dot(&mut counts);
-            counts.add(count(tab.encoding_name()));
-            dot(&mut counts);
-            counts.add(count(tab.line_ending_name()));
-            if let Some(status) = &self.export_status {
-                dot(&mut counts);
-                counts.add(count(status));
-            }
-            // Hovering the counts gives the rest of the numbers.
+            let eol_name = tab.line_ending_name();
             let details = [
                 s.lines(tab.lines),
                 s.words(tab.words),
@@ -3514,12 +3646,40 @@ impl Shell {
                 s.characters_no_spaces(tab.non_ws_chars),
             ]
             .join("\n");
+            counts.add(count(&s.lines(tab.lines)));
+            dot(&mut counts);
+            counts.add(count(&s.words(tab.words)));
+            dot(&mut counts);
+            counts.add(count(tab.encoding_name()));
+            dot(&mut counts);
+            let eol_clicked = counts
+                .add_enabled(
+                    !self.readonly,
+                    egui::Button::new(
+                        RichText::new(eol_name)
+                            .text_style(TextStyle::Small)
+                            .color(muted),
+                    )
+                    .frame(false)
+                    .min_size(egui::Vec2::ZERO),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(s.status_toggle_eol_hint)
+                .clicked();
+            if let Some(status) = &self.export_status {
+                dot(&mut counts);
+                counts.add(count(status));
+            }
+            // Hovering the counts gives the rest of the numbers.
             let response = counts.interact(
                 counts.min_rect(),
                 egui::Id::new("counts details"),
                 Sense::hover(),
             );
             response.on_hover_text(details);
+            if eol_clicked {
+                self.toggle_line_ending();
+            }
         }
         let mut corner = ui.new_child(
             UiBuilder::new()
@@ -3577,6 +3737,59 @@ impl Shell {
         }
         if theme_toggle.clicked() {
             self.set_dark(!dark);
+        }
+
+        let zoom_pct = (self.prefs.zoom_factor * 100.0).round() as u32;
+        let zoom_color = style::color(if zoom_pct != 100 {
+            colors.accent_text
+        } else {
+            colors.text_muted
+        });
+        if corner
+            .add(
+                egui::Button::new(
+                    RichText::new(format!("{zoom_pct}%"))
+                        .text_style(TextStyle::Small)
+                        .color(zoom_color),
+                )
+                .frame(false)
+                .min_size(egui::Vec2::ZERO),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(s.status_reset_zoom_hint)
+            .clicked()
+        {
+            self.reset_zoom(ui.ctx());
+        }
+
+        let modes = [
+            (s.item_readonly_mode, self.readonly, 0u8),
+            (s.item_typewriter_mode, self.typewriter, 1u8),
+            (s.item_focus_mode, self.focus_mode, 2u8),
+            (s.item_source_mode, self.source, 3u8),
+        ];
+        for (label, enabled, kind) in modes {
+            if enabled
+                && corner
+                    .add(
+                        egui::Button::new(
+                            RichText::new(label)
+                                .text_style(TextStyle::Small)
+                                .color(style::color(colors.accent_text)),
+                        )
+                        .frame(false)
+                        .min_size(egui::Vec2::ZERO),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+            {
+                match kind {
+                    0 => self.readonly = !self.readonly,
+                    1 => self.typewriter = !self.typewriter,
+                    2 => self.focus_mode = !self.focus_mode,
+                    _ => self.source = !self.source,
+                }
+            }
         }
     }
 
@@ -4330,6 +4543,7 @@ impl eframe::App for Shell {
                 );
             });
 
+        self.editor_context_menu(ctx, &tokens);
         self.dialogs(ctx, &tokens);
         self.palette(ctx, &tokens);
         self.sync_title(ctx);
@@ -5200,6 +5414,64 @@ mod tests {
         assert!(zoom_delta(ctrl, 1.0) > 1.0);
         assert!(zoom_delta(ctrl, -1.0) < 1.0);
         assert_eq!(zoom_delta(egui::Modifiers::NONE, 1.0), 1.0);
+    }
+
+    #[test]
+    fn close_saved_tabs_keeps_dirty_tabs_and_close_others_prompts() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut t0 = Tab::new(1);
+        t0.text = "keep".into();
+        let mut t1 = Tab::new(2);
+        t1.text = "clean".into();
+        let mut t2 = Tab::new(3);
+        t2.text = "dirty".into();
+        t2.edited();
+        shell.tabs = vec![t0, t1, t2];
+        shell.active = Some(0);
+
+        shell.close_saved_tabs();
+        let ids: Vec<u64> = shell.tabs.iter().map(|tab| tab.id).collect();
+        assert_eq!(ids, vec![3], "only dirty tab remains after close_saved");
+
+        let mut clean_other = Tab::new(4);
+        clean_other.text = "other clean".into();
+        shell.tabs.push(clean_other);
+        shell.active = Some(1);
+        shell.close_other_tabs(4);
+        let ids: Vec<u64> = shell.tabs.iter().map(|tab| tab.id).collect();
+        assert_eq!(ids, vec![3, 4], "dirty other tab is not dropped");
+        assert!(matches!(shell.prompt, Some(Pending::Close(3))));
+    }
+
+    #[test]
+    fn editor_context_menu_opens_and_closes_on_escape() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        style::install(&ctx);
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.new_file();
+        shell.editor_menu = Some(egui::pos2(120.0, 120.0));
+        let tokens = shell.tokens();
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            shell.editor_context_menu(ctx, &tokens);
+        });
+        assert!(shell.editor_menu.is_some());
+
+        let esc = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(esc, |ctx| {
+            shell.editor_context_menu(ctx, &tokens);
+        });
+        assert!(shell.editor_menu.is_none());
     }
 
     #[test]
