@@ -72,11 +72,21 @@ pub struct CellEdit {
     pub encoded: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableToolbarAction {
+    AddRow,
+    DeleteRow,
+    AddColumn,
+    DeleteColumn,
+    Align(crate::commands::ColumnAlign),
+}
+
 #[derive(Default)]
 pub struct TableOutput {
     pub edits: Vec<CellEdit>,
     pub handled: bool,
     pub scroll: Option<Rect>,
+    pub action: Option<TableToolbarAction>,
 }
 
 fn state_id(id: Id) -> Id {
@@ -341,11 +351,68 @@ pub fn show_table(
     state: &mut GridState,
     pending: Option<&PendingSelection>,
     readonly: bool,
+    lang: crate::Lang,
 ) -> TableOutput {
     let mut output = TableOutput::default();
     let columns = block.column_count().max(1);
     let column_width = width / columns as f32;
     ui.add_space(tokens.control.space_xs);
+
+    if !readonly
+        && state
+            .active_cell
+            .is_some_and(|cell| cell.table == table_index)
+    {
+        let s = crate::strings(lang);
+        let muted = style::color(tokens.colors.text_muted);
+        let mut action = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = tokens.control.space_xs;
+            let btn = |ui: &mut Ui, label: &str| {
+                ui.add(
+                    eframe::egui::Button::new(
+                        eframe::egui::RichText::new(label).small().color(muted),
+                    )
+                    .frame(false),
+                )
+                .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
+                .clicked()
+            };
+            if btn(ui, s.item_table_row) {
+                action = Some(TableToolbarAction::AddRow);
+            }
+            if btn(ui, s.item_table_row_delete) {
+                action = Some(TableToolbarAction::DeleteRow);
+            }
+            if btn(ui, s.item_table_column) {
+                action = Some(TableToolbarAction::AddColumn);
+            }
+            if btn(ui, s.item_table_column_delete) {
+                action = Some(TableToolbarAction::DeleteColumn);
+            }
+            ui.label(
+                eframe::egui::RichText::new("|")
+                    .small()
+                    .color(style::color(tokens.colors.divider)),
+            );
+            if btn(ui, s.item_align_left) {
+                action = Some(TableToolbarAction::Align(
+                    crate::commands::ColumnAlign::Left,
+                ));
+            }
+            if btn(ui, s.item_align_center) {
+                action = Some(TableToolbarAction::Align(
+                    crate::commands::ColumnAlign::Center,
+                ));
+            }
+            if btn(ui, s.item_align_right) {
+                action = Some(TableToolbarAction::Align(
+                    crate::commands::ColumnAlign::Right,
+                ));
+            }
+        });
+        output.action = action;
+    }
 
     let mut cursor_byte = 0usize;
     let mut cursor_char = 0usize;

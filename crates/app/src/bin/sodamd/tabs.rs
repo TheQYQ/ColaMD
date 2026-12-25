@@ -32,6 +32,8 @@ pub struct Tab {
     wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// What the shell shows about the text; refreshed by [`Tab::edited`].
     pub outline: Vec<Heading>,
+    /// Line range currently visible in the editor viewport (updated each frame).
+    pub visible_lines: Option<std::ops::Range<usize>>,
     pub lines: usize,
     pub words: usize,
     pub chars: usize,
@@ -53,6 +55,7 @@ impl Tab {
             watcher: None,
             wake: None,
             outline: Vec::new(),
+            visible_lines: None,
             lines: 0,
             words: 0,
             chars: 0,

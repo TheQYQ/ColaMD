@@ -62,6 +62,8 @@ pub struct Page {
     pub readonly: bool,
     /// Skip laying out segments and tables far outside the scroll viewport.
     pub virtualize: bool,
+    /// UI language for inline editor controls (code copy button, table toolbar).
+    pub lang: crate::Lang,
 }
 
 /// Draws the document on the page column: at most `content_max_width` wide,
@@ -463,7 +465,6 @@ fn text_view(
     if let Some(found) = &page.found {
         paint_matches(ui, origin, &galley, found, tokens);
     }
-    decorations::language_labels(ui, origin, &galley, &spans.spans, width, tokens);
 
     let rows = reserved;
     let layouter_spans = spans.clone();
@@ -573,6 +574,36 @@ fn text_view(
         tokens,
         font_size,
     );
+    if !source {
+        let s = crate::strings(page.lang);
+        decorations::code_block_controls(
+            ui,
+            view.galley_pos,
+            &view.galley,
+            &spans.spans,
+            width,
+            tokens,
+            s.copy_code,
+            s.copied_code,
+        );
+    }
+    let clip = ui.clip_rect();
+    let top_char = view
+        .galley
+        .cursor_from_pos(egui::vec2(0.0, (clip.top() - view.galley_pos.y).max(0.0)))
+        .ccursor
+        .index;
+    let bot_char = view
+        .galley
+        .cursor_from_pos(egui::vec2(
+            0.0,
+            (clip.bottom() - view.galley_pos.y).max(0.0),
+        ))
+        .ccursor
+        .index;
+    let top_line = line_number_at_byte(&tab.text, byte_at(&tab.text, top_char));
+    let bot_line = line_number_at_byte(&tab.text, byte_at(&tab.text, bot_char));
+    tab.visible_lines = Some(top_line..bot_line + 1);
     // A task item's box is chrome, not text: a click on it flips the source
     // instead of only placing the caret.
     if view.response.clicked()
@@ -1061,6 +1092,8 @@ fn segmented_view(
     let clip = ui.clip_rect();
     let margin = (clip.height() * 0.5).max(120.0);
     let mut target_rect = None;
+    let mut table_action: Option<(usize, table_grid::TableToolbarAction)> = None;
+    let mut visible_range: Option<(usize, usize)> = None;
 
     for (index, item) in items.iter().enumerate() {
         let top = ui.cursor().top();
@@ -1130,7 +1163,11 @@ fn segmented_view(
                     &mut grid,
                     pending.as_ref(),
                     page.readonly,
+                    page.lang,
                 );
+                if let Some(action) = output.action {
+                    table_action = Some((table.range.start, action));
+                }
                 for edit in output.edits {
                     replacements.push((edit.range, edit.encoded));
                 }
@@ -1145,6 +1182,12 @@ fn segmented_view(
         }
         let measured = (ui.cursor().top() - top).max(1.0);
         cache.entries[index].height = Some(measured);
+        if top + measured >= clip.top() && top <= clip.bottom() {
+            visible_range = Some(match visible_range {
+                None => (item.range.start, item.range.end),
+                Some((start, _)) => (start, item.range.end),
+            });
+        }
     }
 
     let edited = !replacements.is_empty();
@@ -1157,6 +1200,41 @@ fn segmented_view(
     if tab.revision == revision && edited {
         tab.edited();
     }
+    if let Some((table_start, action)) = table_action {
+        let fallback = char_index(&tab.text, table_start);
+        let sel = grid.selection.clone().unwrap_or(fallback..fallback);
+        let outcome = match action {
+            table_grid::TableToolbarAction::AddRow => {
+                crate::commands::table_edit(&tab.text, sel, crate::commands::TableEdit::RowBelow)
+            }
+            table_grid::TableToolbarAction::DeleteRow => {
+                crate::commands::table_edit(&tab.text, sel, crate::commands::TableEdit::DeleteRow)
+            }
+            table_grid::TableToolbarAction::AddColumn => {
+                crate::commands::table_edit(&tab.text, sel, crate::commands::TableEdit::ColumnAfter)
+            }
+            table_grid::TableToolbarAction::DeleteColumn => crate::commands::table_edit(
+                &tab.text,
+                sel,
+                crate::commands::TableEdit::DeleteColumn,
+            ),
+            table_grid::TableToolbarAction::Align(align) => {
+                crate::commands::align_column(&tab.text, sel, align)
+            }
+        };
+        if let Some(outcome) = outcome {
+            tab.text = outcome.text;
+            tab.edited();
+            table_grid::invalidate(ui.ctx(), id, Some(outcome.selection));
+            feed_undo(ui.ctx(), id, &tab.text);
+            grid = table_grid::load_state(ui.ctx(), id);
+        }
+    }
+    tab.visible_lines = visible_range.map(|(start, end)| {
+        let top_line = line_number_at_byte(&tab.text, start);
+        let bot_line = line_number_at_byte(&tab.text, end);
+        top_line..bot_line + 1
+    });
     let mut keep_scrolling = false;
     if let Some(rect) = target_rect
         && let Some(scroll) = cache.scroll.as_mut()
@@ -1317,7 +1395,6 @@ fn segment_editor(
         tokens,
         focus_line,
     );
-    decorations::language_labels(ui, origin, &galley, &local_spans, width, tokens);
     let mut layouter = |ui: &Ui, text: &str, width: f32| {
         let fallback;
         // A keystroke is applied to the segment inside TextEdit before it is
@@ -1380,6 +1457,17 @@ fn segment_editor(
         width,
         tokens,
         font_size,
+    );
+    let s = crate::strings(page.lang);
+    decorations::code_block_controls(
+        ui,
+        output.galley_pos,
+        &output.galley,
+        &local_spans,
+        width,
+        tokens,
+        s.copy_code,
+        s.copied_code,
     );
     let edited = !page.readonly && output.response.changed();
     if edited {
@@ -1740,6 +1828,15 @@ fn line_at(text: &str, index: usize) -> Range<usize> {
         .find('\n')
         .map_or(text.len(), |line| byte + line);
     start..end
+}
+
+/// Zero-based line index containing `byte`.
+fn line_number_at_byte(text: &str, byte: usize) -> usize {
+    let clamped = byte.min(text.len());
+    text.as_bytes()[..clamped]
+        .iter()
+        .filter(|b| **b == b'\n')
+        .count()
 }
 
 /// Character offset (what `CCursor` counts) of a byte offset.

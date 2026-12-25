@@ -7,7 +7,7 @@
 use std::ops::Range;
 
 use eframe::egui::text::CCursor;
-use eframe::egui::{Align2, Color32, FontId, Galley, Pos2, Rect, Rounding, Stroke, Ui, Vec2, vec2};
+use eframe::egui::{Align2, Color32, FontId, Galley, Pos2, Rect, Rounding, Stroke, Ui, vec2};
 use sodamd_theme::Tokens;
 
 use super::layout::TableColumns;
@@ -716,56 +716,220 @@ fn kinds(style: Style) -> [Option<Kind>; 5] {
     ]
 }
 
-/// Draws the language of each fenced code block at its top right, where the
-/// hidden fence line used to spell it out.
-pub fn language_labels(
-    ui: &Ui,
+/// One fenced code block's source range, optional language tag, and inner body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FencedCodeBlock {
+    pub range: Range<usize>,
+    pub language: Option<String>,
+    pub code: String,
+}
+
+/// Extracts fenced code blocks (` ``` ` / ` ~~~ `) with their language label
+/// and inner source body (excluding opening and closing fence lines).
+pub(crate) fn fenced_code_blocks(text: &str, spans: &[Span]) -> Vec<FencedCodeBlock> {
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    let mut open_fence: Option<(char, usize)> = None;
+    for span in spans.iter().filter(|span| span.style.code_block) {
+        let mut closed = false;
+        let should_merge = merged.last().is_some_and(|prev| {
+            if span.range.start <= prev.end {
+                return true;
+            }
+            // pulldown-cmark leaves the newline before a closing fence outside
+            // the span; merge that closing fence back into its opening block.
+            if let Some((fence_ch, fence_len)) = open_fence
+                && let Some(gap) = text.get(prev.end..span.range.start)
+                && matches!(gap, "\n" | "\r\n")
+                && let Some(piece) = text.get(span.range.clone())
+            {
+                let t = piece.trim_start();
+                let n = t.chars().take_while(|c| *c == fence_ch).count();
+                if n >= fence_len && t[n..].chars().all(char::is_whitespace) {
+                    closed = true;
+                    return true;
+                }
+            }
+            false
+        });
+        if should_merge {
+            if let Some(last) = merged.last_mut() {
+                last.end = last.end.max(span.range.end);
+            }
+            if closed {
+                open_fence = None;
+            }
+        } else {
+            open_fence = text.get(span.range.clone()).and_then(|piece| {
+                let first = piece.split('\n').next().unwrap_or(piece).trim_start();
+                let ch = first.chars().next().filter(|c| *c == '`' || *c == '~')?;
+                let len = first.chars().take_while(|c| *c == ch).count();
+                (len >= 3).then_some((ch, len))
+            });
+            merged.push(span.range.clone());
+        }
+    }
+    let mut blocks = Vec::new();
+    for range in merged {
+        let Some(slice) = text.get(range.clone()) else {
+            continue;
+        };
+        let (first_line, rest) = match slice.find('\n') {
+            Some(nl) => (&slice[..nl], &slice[nl + 1..]),
+            None => (slice, ""),
+        };
+        let trimmed = first_line.trim_start();
+        let Some(fence_ch) = trimmed.chars().next().filter(|ch| *ch == '`' || *ch == '~') else {
+            continue;
+        };
+        let fence_len = trimmed.chars().take_while(|ch| *ch == fence_ch).count();
+        if fence_len < 3 {
+            continue;
+        }
+        let language = fence_language(first_line).map(str::to_owned);
+        let mut body = rest;
+        let without_trailing_nl = body.strip_suffix('\n').unwrap_or(body);
+        let without_trailing_cr = without_trailing_nl
+            .strip_suffix('\r')
+            .unwrap_or(without_trailing_nl);
+        let (before_last, last_line) = match without_trailing_cr.rfind('\n') {
+            Some(nl) => (&without_trailing_cr[..=nl], &without_trailing_cr[nl + 1..]),
+            None => ("", without_trailing_cr),
+        };
+        let last_trim = last_line.trim_start();
+        let close_len = last_trim.chars().take_while(|ch| *ch == fence_ch).count();
+        let is_closing =
+            close_len >= fence_len && last_trim[close_len..].chars().all(char::is_whitespace);
+        if is_closing {
+            body = before_last;
+        }
+        let code = body.strip_suffix('\n').unwrap_or(body);
+        let code = code.strip_suffix('\r').unwrap_or(code).to_owned();
+        blocks.push(FencedCodeBlock {
+            range,
+            language,
+            code,
+        });
+    }
+    blocks
+}
+
+/// Draws top-right controls on each fenced code block: a language chip and a
+/// hover-revealed Copy button that flashes `copied_label` for 1.5s after click.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn code_block_controls(
+    ui: &mut Ui,
     origin: Pos2,
     galley: &Galley,
     spans: &[Span],
     width: f32,
     tokens: &Tokens,
+    copy_label: &str,
+    copied_label: &str,
 ) {
     let text = galley.text();
     let mut cursor = ByteCursor::new(text);
-    let painter = ui.painter();
     let font = FontId::monospace(tokens.typography.caption);
-    let color = style::color(tokens.colors.text_muted);
-    for span in spans {
-        if !span.style.code_block {
+    let pad = band_padding(tokens);
+    let inset = tokens.control.space_sm.min(pad);
+    let padding = tokens.control.space_xs;
+    let now = ui.input(|input| input.time);
+    let hover_pos = ui.ctx().pointer_hover_pos();
+
+    for block in fenced_code_blocks(text, spans) {
+        let Some(row) = span_rect_with(galley, &mut cursor, block.range.clone(), width) else {
             continue;
+        };
+        let block_screen = row
+            .translate(origin.to_vec2())
+            .expand2(vec2(pad, tokens.control.space_sm));
+        let copied_id = ui.id().with(("code-copied", block.range.start));
+        let just_copied = ui
+            .ctx()
+            .data(|data| data.get_temp::<f64>(copied_id))
+            .is_some_and(|at| now - at < 1.5);
+        if just_copied {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
         }
-        let Some(language) = text.get(span.range.clone()).and_then(fence_language) else {
-            continue;
-        };
-        let Some(row) = span_rect_with(galley, &mut cursor, span.range.clone(), width) else {
-            continue;
-        };
-        let size = ui.fonts(|fonts| {
-            fonts
-                .layout_no_wrap(language.to_owned(), font.clone(), color)
-                .size()
-        });
-        let chip = language_chip(row, width, tokens, size);
-        painter.rect_filled(
-            chip.translate(origin.to_vec2()),
-            Rounding::same(4.0),
-            style::color(tokens.colors.inline_code_bg),
-        );
-        painter.text(
-            origin + chip.center().to_vec2(),
-            Align2::CENTER_CENTER,
-            language,
-            font.clone(),
-            color,
-        );
+        let block_hovered = hover_pos.is_some_and(|pos| block_screen.contains(pos));
+        let top = origin.y + row.top() + tokens.control.space_xs;
+        let mut cursor_right = origin.x + width + pad - inset;
+
+        if block_hovered || just_copied {
+            let label = if just_copied {
+                copied_label
+            } else {
+                copy_label
+            };
+            let text_size = ui.fonts(|fonts| {
+                fonts
+                    .layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER)
+                    .size()
+            });
+            let chip_size = vec2(text_size.x + padding * 2.0, text_size.y + padding * 2.0);
+            let copy_rect =
+                Rect::from_min_size(Pos2::new(cursor_right - chip_size.x, top), chip_size);
+            let copy_id = ui.id().with(("code-copy", block.range.start));
+            let response = ui
+                .interact(copy_rect, copy_id, eframe::egui::Sense::click())
+                .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
+            let bg = if response.hovered() {
+                style::color(tokens.colors.surface_alt)
+            } else {
+                style::color(tokens.colors.inline_code_bg)
+            };
+            let fg = if just_copied {
+                style::color(tokens.colors.accent_text)
+            } else if response.hovered() {
+                style::color(tokens.colors.text)
+            } else {
+                style::color(tokens.colors.text_muted)
+            };
+            ui.painter().rect_filled(copy_rect, Rounding::same(4.0), bg);
+            ui.painter().text(
+                copy_rect.center(),
+                Align2::CENTER_CENTER,
+                label,
+                font.clone(),
+                fg,
+            );
+            if response.clicked() {
+                ui.ctx().copy_text(block.code.clone());
+                ui.ctx().data_mut(|data| data.insert_temp(copied_id, now));
+            }
+            cursor_right = copy_rect.left() - tokens.control.space_xs;
+        }
+
+        if let Some(language) = block.language.as_deref() {
+            let color = style::color(tokens.colors.text_muted);
+            let size = ui.fonts(|fonts| {
+                fonts
+                    .layout_no_wrap(language.to_owned(), font.clone(), color)
+                    .size()
+            });
+            let chip_size = vec2(size.x + padding * 2.0, size.y + padding * 2.0);
+            let chip = Rect::from_min_size(Pos2::new(cursor_right - chip_size.x, top), chip_size);
+            ui.painter().rect_filled(
+                chip,
+                Rounding::same(4.0),
+                style::color(tokens.colors.inline_code_bg),
+            );
+            ui.painter().text(
+                chip.center(),
+                Align2::CENTER_CENTER,
+                language,
+                font.clone(),
+                color,
+            );
+        }
     }
 }
 
 /// The chip a code block's language label sits in: a small box in the top
 /// right corner of the block, inset from its edge and padded around the
 /// label, so it reads as a label and not as stray text.
-fn language_chip(row: Rect, width: f32, tokens: &Tokens, size: Vec2) -> Rect {
+#[cfg(test)]
+fn language_chip(row: Rect, width: f32, tokens: &Tokens, size: eframe::egui::Vec2) -> Rect {
     let pad = band_padding(tokens);
     let inset = tokens.control.space_sm.min(pad);
     let padding = tokens.control.space_xs;
@@ -1359,6 +1523,18 @@ mod tests {
             pills[0].rect,
             pills[1].rect
         );
+    }
+
+    #[test]
+    fn fenced_code_blocks_extract_language_and_inner_body() {
+        let text = "Intro\n\n```rust\nfn main() {}\n```\n\n~~~\nplain\n~~~\n";
+        let spans = super::super::markdown::spans(text);
+        let blocks = fenced_code_blocks(text, &spans);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].language.as_deref(), Some("rust"));
+        assert_eq!(blocks[0].code, "fn main() {}");
+        assert_eq!(blocks[1].language, None);
+        assert_eq!(blocks[1].code, "plain");
     }
 
     #[test]
