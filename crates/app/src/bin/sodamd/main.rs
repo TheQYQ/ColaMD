@@ -788,6 +788,9 @@ struct Shell {
     backup_at: std::time::Instant,
     /// When autosave last looked at the tabs.
     autosave_at: std::time::Instant,
+    /// Tab id and revision of a failed autosave; the tab is not retried until
+    /// its text changes again, so one failure does not re-pop the error dialog.
+    autosave_failed: std::collections::HashMap<u64, u64>,
     /// Last window size, saved on exit.
     window_size: egui::Vec2,
     /// Temporary print PDFs are removed on normal application exit.
@@ -917,6 +920,7 @@ impl Shell {
             recovery_unreadable: false,
             backup_at: std::time::Instant::now(),
             autosave_at: std::time::Instant::now(),
+            autosave_failed: std::collections::HashMap::new(),
             window_size,
             print_temps: Vec::new(),
             export_status: None,
@@ -1804,6 +1808,7 @@ impl Shell {
         self.dragging_tab = None;
         let removed = self.tabs.remove(index);
         self.evicted_tabs.push(removed.id);
+        self.autosave_failed.remove(&removed.id);
         self.active = self.active.and_then(|active| match active.cmp(&index) {
             Ordering::Greater => Some(active - 1),
             Ordering::Equal if self.tabs.is_empty() => None,
@@ -1835,10 +1840,12 @@ impl Shell {
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
+        let id = tab.id;
         if let Err(error) = tab.save(path.clone()) {
             self.error = Some((path, error.to_string()));
             return;
         }
+        self.autosave_failed.remove(&id);
         // Every save leaves a version behind, so the history can go back.
         let _ = self.history.record(&path, &tab.text, None);
         self.remember(path);
@@ -1987,13 +1994,27 @@ impl Shell {
                 .tab_index(*id)
                 .filter(|&index| self.tabs[index].is_dirty()),
             Pending::Quit => self.tabs.iter().position(Tab::is_dirty),
-            Pending::Delete(path) => self.tabs.iter().position(|tab| {
-                tab.is_dirty() && tab.path.as_ref().is_some_and(|open| open.starts_with(path))
-            }),
+            Pending::Delete(path) => self.dirty_under(path).next(),
             Pending::Reload(id) => self
                 .tab_index(*id)
                 .filter(|&index| self.tabs[index].is_dirty()),
         }
+    }
+
+    /// Indexes of the unsaved tabs holding a file under `path`.
+    fn dirty_under<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = usize> + 'a {
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, tab)| {
+                (tab.is_dirty() && tab.path.as_ref().is_some_and(|open| open.starts_with(path)))
+                    .then_some(index)
+            })
+    }
+
+    /// Whether any unsaved tab holds a file under `path`.
+    fn has_dirty_under(&self, path: &Path) -> bool {
+        self.dirty_under(path).next().is_some()
     }
 
     /// Carries out what the prompt was waiting for.
@@ -2005,7 +2026,14 @@ impl Shell {
                 }
             }
             Some(Pending::Quit) => ctx.send_viewport_cmd(ViewportCommand::Close),
-            Some(Pending::Delete(path)) => self.tree_delete = Some(path),
+            Some(Pending::Delete(path)) => {
+                // Each unsaved tab under the folder gets its own answer first.
+                if self.has_dirty_under(&path) {
+                    self.prompt = Some(Pending::Delete(path));
+                } else {
+                    self.tree_delete = Some(path);
+                }
+            }
             Some(Pending::Reload(id)) => {
                 if let Some(index) = self.tab_index(id) {
                     self.reload(index, ctx);
@@ -2210,18 +2238,32 @@ impl Shell {
         }
         self.autosave_at = std::time::Instant::now();
         for index in 0..self.tabs.len() {
-            let path = match &self.tabs[index] {
-                tab if tab.is_dirty() => tab.path.clone(),
-                _ => None,
+            let Some((id, revision)) = self
+                .tabs
+                .get(index)
+                .filter(|tab| tab.is_dirty())
+                .map(|tab| (tab.id, tab.revision))
+            else {
+                continue;
             };
-            let Some(path) = path else {
+            if self.autosave_failed.get(&id) == Some(&revision) {
+                // This exact text already failed to save; wait for an edit.
+                continue;
+            }
+            let Some(path) = self.tabs[index].path.clone() else {
                 continue;
             };
             let Some(tab) = self.tabs.get_mut(index) else {
                 continue;
             };
-            if let Err(error) = tab.save(path.clone()) {
-                self.error = Some((path, error.to_string()));
+            match tab.save(path.clone()) {
+                Ok(()) => {
+                    self.autosave_failed.remove(&id);
+                }
+                Err(error) => {
+                    self.autosave_failed.insert(id, revision);
+                    self.error = Some((path, error.to_string()));
+                }
             }
         }
     }
@@ -3243,15 +3285,8 @@ impl Shell {
                 self.tree_focus = true;
             }
             Some(TreeMenu::Delete(path)) => {
-                // A tab with unsaved edits asks before its file goes.
-                let dirty = self.tabs.iter().any(|tab| {
-                    tab.is_dirty()
-                        && tab
-                            .path
-                            .as_ref()
-                            .is_some_and(|open| open.starts_with(&path))
-                });
-                if dirty {
+                // Tabs with unsaved edits ask before their files go.
+                if self.has_dirty_under(&path) {
                     self.prompt = Some(Pending::Delete(path));
                 } else {
                     self.tree_delete = Some(path);
@@ -3329,7 +3364,11 @@ impl Shell {
                     }
                 }
             });
-        self.jump = jump;
+        // An outline click is the only jump this frame can offer; a jump
+        // queued by the find bar, folder search or undo/redo must survive.
+        if jump.is_some() {
+            self.jump = jump;
+        }
     }
 
     // ── Page and footer ───────────────────────────────────────────────
@@ -3992,12 +4031,19 @@ impl Shell {
     /// exists, as a new document otherwise.
     fn restore(&mut self, entry: tabs::Recovered) {
         if let Some(path) = entry.path.filter(|path| path.is_file()) {
+            let plain = tabs::plain(&path);
             self.open_file(path);
-            if let Some(tab) = self.active_tab_mut() {
+            // Only the tab holding this file may take the recovered text. A
+            // failed open leaves another tab active (and reports why), so the
+            // buffer falls through to a new document instead.
+            if let Some(tab) = self
+                .active_tab_mut()
+                .filter(|tab| tab.path.as_deref() == Some(plain.as_path()))
+            {
                 tab.text = entry.text;
                 tab.edited();
+                return;
             }
-            return;
         }
         let mut tab = Tab::new(self.next_id);
         self.next_id += 1;
@@ -6999,6 +7045,157 @@ mod tests {
         assert_eq!(disk.as_deref(), Some("updated"));
         assert!(shell.prompt.is_none());
         assert_eq!(shell.tree_delete, Some(path));
+    }
+
+    #[test]
+    fn pending_delete_prompts_for_every_dirty_tab_under_the_folder() {
+        let dir = std::env::temp_dir().join(format!(
+            "sodamd-pending-delete-many-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let first = dir.join("one.md");
+        let second = dir.join("two.md");
+        std::fs::write(&first, "one").expect("seed file");
+        std::fs::write(&second, "two").expect("seed file");
+        let folder = tabs::plain(&dir);
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(first.clone());
+        shell.open_file(second.clone());
+        for tab in &mut shell.tabs {
+            tab.text.push_str(" edited");
+            tab.edited();
+        }
+        shell.prompt = Some(Pending::Delete(folder.clone()));
+        let ctx = egui::Context::default();
+
+        // "Don't save" on the first tab keeps the prompt for the second.
+        shell.tabs[0].discard();
+        shell.resolve_prompt(&ctx);
+        assert!(shell.prompt == Some(Pending::Delete(folder.clone())));
+        assert!(shell.tree_delete.is_none());
+
+        shell.tabs[1].discard();
+        shell.resolve_prompt(&ctx);
+        assert!(shell.prompt.is_none());
+        assert!(shell.tree_delete == Some(folder));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outline_keeps_a_pending_jump() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut tab = Tab::new(1);
+        tab.text = "# Alpha\n\ntext\n".to_owned();
+        tab.edited();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        shell.sidebar_tab = SidebarTab::Outline;
+        shell.jump = Some(editor::Jump::Line(0));
+
+        let tokens = shell.tokens();
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                shell.outline(ui, &tokens);
+            });
+        });
+        assert!(shell.jump.is_some(), "the pending jump must survive");
+    }
+
+    #[test]
+    fn autosave_reports_a_failing_save_once_until_the_text_changes() {
+        let dir = std::env::temp_dir().join(format!("sodamd-autosave-fail-{}", std::process::id()));
+        let prefs = sodamd_config::Preferences {
+            autosave: true,
+            ..sodamd_config::Preferences::default()
+        };
+        let mut shell = Shell::blank(prefs);
+        let mut tab = Tab::new(1);
+        // The folder does not exist, so every save fails.
+        tab.path = Some(dir.join("missing").join("note.md"));
+        tab.text = "draft".to_owned();
+        tab.edited();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        let due = || std::time::Instant::now() - std::time::Duration::from_secs(3);
+
+        shell.autosave_at = due();
+        shell.autosave();
+        assert!(shell.error.is_some(), "the first failure is reported");
+
+        shell.error = None;
+        shell.autosave_at = due();
+        shell.autosave();
+        assert!(shell.error.is_none(), "the same text is not retried");
+        assert!(shell.tabs[0].is_dirty());
+
+        shell.tabs[0].edited();
+        shell.autosave_at = due();
+        shell.autosave();
+        assert!(shell.error.is_some(), "an edit retries the save");
+    }
+
+    #[test]
+    fn restore_keeps_unopenable_recovered_text_as_a_new_document() {
+        let dir =
+            std::env::temp_dir().join(format!("sodamd-restore-binary-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let binary = dir.join("binary.md");
+        std::fs::write(&binary, b"a\0b").expect("seed binary");
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut open = Tab::new(1);
+        open.text = "keep me".to_owned();
+        shell.tabs.push(open);
+        shell.active = Some(0);
+        shell.next_id = 2;
+
+        shell.restore(tabs::Recovered {
+            id: 7,
+            path: Some(binary.clone()),
+            name: "binary.md".to_owned(),
+            text: "recovered text".to_owned(),
+        });
+        assert!(shell.error.is_some(), "the failed open is reported");
+        assert_eq!(shell.tabs[0].text, "keep me");
+        assert_eq!(shell.tabs.len(), 2);
+        let tab = &shell.tabs[1];
+        assert_eq!(tab.text, "recovered text");
+        assert!(tab.path.is_none());
+        assert!(tab.is_dirty());
+        assert_eq!(shell.active, Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_puts_the_recovered_text_into_its_file() {
+        let dir = std::env::temp_dir().join(format!("sodamd-restore-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("note.md");
+        std::fs::write(&path, "on disk").expect("seed file");
+        let plain = tabs::plain(&path);
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.restore(tabs::Recovered {
+            id: 7,
+            path: Some(path.clone()),
+            name: "note.md".to_owned(),
+            text: "recovered".to_owned(),
+        });
+        assert_eq!(shell.tabs.len(), 1);
+        assert_eq!(shell.tabs[0].text, "recovered");
+        assert_eq!(shell.tabs[0].path.as_deref(), Some(plain.as_path()));
+        assert!(shell.tabs[0].is_dirty());
+        assert!(shell.error.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
