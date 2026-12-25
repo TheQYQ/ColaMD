@@ -20,7 +20,7 @@
   - **覆盖度审计**：`scripts/fonts/` 提供子集生成（`Subset-Fonts.ps1` / `subset-fonts.py` / `gb2312-charset.py`）与
     `Check-Coverage.ps1`（`check-coverage.py`）。审计读取三个内嵌字体的 cmap，要求仓库里能画出的每个字符都有覆盖；
     当前 **缺失 0**。字符集随源码自动扩充：新增一个数学符号，审计会指出，重跑生成脚本即可。
-  - 体积实测（release，Windows）：基线 `57,181,696 B` → 加 profile `33,172,480 B` → 加子集 `17,029,120 B`（SHA-256 `6f155186…`）。
+  - 体积实测（release，Windows）：基线 `57,181,696 B` → 加 profile `33,172,480 B` → 加子集 `17,029,120 B`（最终 SHA-256 `77355bf4…`）。
   - **已知限制**：GB2312 之外的汉字在屏幕与导出的 PDF 里都是缺字框。回退只需把 `fonts.rs` 与 `pdf_export.rs` 的文件名
     改回 `assets/fonts/upstream/`。
   - 顺带修正文档失真：`AGENTS.md` §3 与本文「Markdown」小节原先把 `document::Block` 块树说成编辑器的运行时模型，
