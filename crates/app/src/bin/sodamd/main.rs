@@ -4874,7 +4874,7 @@ mod tests {
     /// the tab turns dirty.
     #[test]
     fn typed_characters_reach_the_buffer_and_mark_the_tab_dirty() {
-        let ctx = egui::Context::default();
+        let ctx = ime_test_ctx();
         let (mut shell, id) = shell_with_tab(21, "abc");
         let mut images = editor::images::Images::default();
         let before = shell.tabs[0].revision;
@@ -4940,7 +4940,7 @@ mod tests {
     /// spans, so a stale layout would show the old text.
     #[test]
     fn a_command_rewrite_is_laid_out_again() {
-        let ctx = egui::Context::default();
+        let ctx = ime_test_ctx();
         let (mut shell, id) = shell_with_tab(24, "abc");
         let mut images = editor::images::Images::default();
         let before = shell.tabs[0].revision;
