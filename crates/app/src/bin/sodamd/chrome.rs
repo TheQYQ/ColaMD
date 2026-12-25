@@ -17,6 +17,9 @@ pub struct TitleBarMetrics {
 }
 
 /// Non-client hit-test zone mapped to Win32 `HT*` constants.
+// Only the Win32 subclass and the tests use this enum and `hit_test_zone`, so
+// a plain build elsewhere would flag both as dead code under `-D warnings`.
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HitZone {
     Client,
@@ -33,6 +36,7 @@ pub enum HitZone {
 
 /// Classifies client-relative physical coordinates `(cx, cy)` inside a window
 /// of size `(width, height)` for borderless resize borders and Aero Snap drag.
+#[cfg(any(windows, test))]
 pub fn hit_test_zone(
     cx: i32,
     cy: i32,
