@@ -316,7 +316,12 @@ fn parse_hex_expr(hex: &str) -> String {
                     .map(|v| v * 17)
                     .unwrap_or(128)
             };
-            format!("Color::from_rgb8({}, {}, {})", expand(0), expand(1), expand(2))
+            format!(
+                "Color::from_rgb8({}, {}, {})",
+                expand(0),
+                expand(1),
+                expand(2)
+            )
         }
         6 => {
             let r = u8::from_str_radix(&s[0..2], 16).unwrap_or(128);

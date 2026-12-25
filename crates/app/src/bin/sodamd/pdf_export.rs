@@ -764,7 +764,10 @@ impl Layout<'_> {
             .ok()?
             .into_dimensions()
             .ok()?;
-        if w > MAX_PDF_IMAGE_DIM || h > MAX_PDF_IMAGE_DIM || (w as u64) * (h as u64) > MAX_PDF_IMAGE_PIXELS {
+        if w > MAX_PDF_IMAGE_DIM
+            || h > MAX_PDF_IMAGE_DIM
+            || (w as u64) * (h as u64) > MAX_PDF_IMAGE_PIXELS
+        {
             return None;
         }
         RawImage::decode_from_bytes(&bytes, &mut Vec::new()).ok()

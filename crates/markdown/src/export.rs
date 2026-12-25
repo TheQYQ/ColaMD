@@ -1553,7 +1553,10 @@ mod tests {
             assert!(doc.contains("href=\"other.md\""), "{doc}");
             assert!(doc.contains("&lt;img src=x onerror=alert(1)>"), "{doc}");
             assert!(doc.contains("&lt;svg onload=alert(1)>"), "{doc}");
-            assert!(doc.contains("<details><summary>More</summary><u>hi</u> <sup>2</sup></details>"), "{doc}");
+            assert!(
+                doc.contains("<details><summary>More</summary><u>hi</u> <sup>2</sup></details>"),
+                "{doc}"
+            );
         }
     }
 
