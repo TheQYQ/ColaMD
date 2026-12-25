@@ -19,7 +19,7 @@ from fontTools.ttLib import TTFont
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 FONT_DIR = ROOT / "assets" / "fonts"
-CHARSET_FILE = FONT_DIR / "gb2312-subset.txt"
+CHARSET_FILE = FONT_DIR / "gbk-subset.txt"
 
 # The fonts that are embedded as they are; the Noto subsets are covered by the
 # committed character set, the others by their own cmap.
@@ -103,7 +103,7 @@ def main() -> int:
     for codepoint in sorted(missing):
         print(f"  U+{codepoint:04X} {chr(codepoint)}  <- {', '.join(missing[codepoint])}")
     print()
-    print("Add the code points to assets/fonts/gb2312-subset.txt and regenerate "
+    print("Add the code points to assets/fonts/gbk-subset.txt and regenerate "
           "the subsets.")
     return 1
 

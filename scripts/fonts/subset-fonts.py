@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the shipped Noto Sans SC subsets from the upstream fonts.
 
-Reads the committed character set (`assets/fonts/gb2312-subset.txt`), subsets
+Reads the committed character set (`assets/fonts/gbk-subset.txt`), subsets
 both upstream weights with fontTools, rewrites the name table so a subset is
 never mistaken for the full font, and reports the result.
 
@@ -25,7 +25,7 @@ from fontTools.ttLib import TTFont
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 FONT_DIR = ROOT / "assets" / "fonts"
-CHARSET_FILE = FONT_DIR / "gb2312-subset.txt"
+CHARSET_FILE = FONT_DIR / "gbk-subset.txt"
 
 # Upstream weight -> (output file, subfamily, postscript name).
 TARGETS = {

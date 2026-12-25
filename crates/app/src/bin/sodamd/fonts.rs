@@ -20,9 +20,10 @@ macro_rules! embedded {
 
 /// Registers the embedded fonts under every family the UI uses.
 ///
-/// The Chinese faces are subsets: they carry the GB2312 hanzi and the symbols
-/// the app draws, not the whole 10 MB face. `assets/fonts/README.md` explains
-/// the character set and how to ship the full face instead.
+/// The Chinese faces are subsets: they carry the GBK hanzi (U+4E00–U+9FA5)
+/// and the symbols the app draws, not the whole 10 MB face.
+/// `assets/fonts/README.md` explains the character set and how to ship the
+/// full face instead.
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::empty();
     for (key, data) in [

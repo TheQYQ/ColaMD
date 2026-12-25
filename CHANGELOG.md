@@ -40,6 +40,12 @@ and this project adheres to
   `TextInputOptions`) from `crates/app/src/bin/sodamd/main.rs` into
   `crates/app/src/bin/sodamd/widgets.rs` (`main.rs`: 7,131 → 6,105 lines;
   no behavior change).
+- Expanded embedded Noto Sans SC font subsets from GB2312 (6,763 hanzi,
+  8,549 code points) to full GBK (`U+4E00–U+9FA5`, 20,902 hanzi, 22,874 code
+  points including Hiragana/Katakana `U+3040–U+30FF` and `・`), eliminating
+  missing-glyph boxes for non-GB2312 Simplified names and Traditional Chinese
+  in both the editor and exported PDFs (`assets/fonts/gbk-subset.txt`,
+  release binary `17,524,224 → 28,074,496 B`, `+10.06 MiB`).
 
 ### Fixed
 
