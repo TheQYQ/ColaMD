@@ -68,15 +68,22 @@ pub fn job_revealing(
         }
         job.append(piece, 0.0, format);
     }
-    shrink_blank_rows(&mut job, text, spans, tokens);
+    shrink_blank_rows(&mut job, text, spans, tokens, reveal);
     job
 }
 
 /// A blank line is source structure, not content: its row shrinks to the
 /// spacing between the blocks around it, so paragraphs read as spaced text
 /// instead of rows of nothing. Blank lines inside a code block are content and
-/// keep their height.
-fn shrink_blank_rows(job: &mut LayoutJob, text: &str, spans: &[Span], tokens: &Tokens) {
+/// keep their height. A blank line holding the caret also keeps its full body
+/// height so egui's cursor does not punch down into the next line.
+fn shrink_blank_rows(
+    job: &mut LayoutJob,
+    text: &str,
+    spans: &[Span],
+    tokens: &Tokens,
+    reveal: &Range<usize>,
+) {
     let bytes = text.as_bytes();
     // The newline that opens an empty paragraph: the previous byte is a
     // newline too. The code block ranges are walked alongside the bytes;
@@ -150,7 +157,10 @@ fn shrink_blank_rows(job: &mut LayoutJob, text: &str, spans: &[Span], tokens: &T
                 row += 1;
             }
             if row < rows.len() && rows[row].0 == start && end == start + 1 {
-                format.line_height = Some(rows[row].1);
+                let has_caret = reveal.start == start && reveal.end == start;
+                if !has_caret {
+                    format.line_height = Some(rows[row].1);
+                }
                 row += 1;
             }
             sections.push(LayoutSection {
@@ -1022,7 +1032,14 @@ mod tests {
 
     /// Shorthand for tests that are not about the caret's line.
     fn job(text: &str, spans: &[Span], tokens: &Tokens, font_size: f32, width: f32) -> LayoutJob {
-        job_revealing(text, spans, tokens, font_size, width, &(0..0))
+        job_revealing(
+            text,
+            spans,
+            tokens,
+            font_size,
+            width,
+            &(text.len()..text.len()),
+        )
     }
 
     fn tokens() -> Tokens {
@@ -1404,6 +1421,21 @@ mod tests {
             space.space_md,
             "list to paragraph"
         );
+    }
+
+    #[test]
+    fn blank_line_with_caret_keeps_body_line_height() {
+        let theme = tokens();
+        let text = "intro\n\n1. item\n";
+        let spans = markdown::spans(text);
+        let at = blank_newlines(text)[0];
+        let body_height = 16.0 * theme.typography.line_height_body;
+
+        let without_caret = job_revealing(text, &spans, &theme, 16.0, 600.0, &(0..5));
+        assert_eq!(line_height_at(&without_caret, at), theme.control.space_md);
+
+        let with_caret = job_revealing(text, &spans, &theme, 16.0, 600.0, &(at..at));
+        assert_eq!(line_height_at(&with_caret, at), body_height);
     }
 
     #[test]

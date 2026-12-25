@@ -355,7 +355,9 @@ fn text_view(
     let reveal = state
         .cursor
         .char_range()
-        .map_or(0..0, |range| line_at(&tab.text, range.primary.index));
+        .map_or(tab.text.len()..tab.text.len(), |range| {
+            line_at(&tab.text, range.primary.index)
+        });
     state.store(ui.ctx(), id);
 
     // Block chrome is painted behind the text, so it must be laid out before
@@ -1246,7 +1248,9 @@ fn segment_editor(
         state
             .cursor
             .char_range()
-            .map_or(0..0, |range| line_at(original, range.primary.index))
+            .map_or(original.len()..original.len(), |range| {
+                line_at(original, range.primary.index)
+            })
     } else {
         original.len()..original.len()
     };
