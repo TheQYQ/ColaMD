@@ -720,6 +720,8 @@ struct Shell {
     zoom_accum: f32,
     /// Open position of the editor right-click context menu, if any.
     editor_menu: Option<egui::Pos2>,
+    /// Persistent state for the `/` slash quick-insert popup.
+    slash: menus::SlashMenu,
     /// Index of the tab currently being drag-reordered.
     dragging_tab: Option<usize>,
     /// Asks for the keyboard focus to move to the editor.
@@ -875,6 +877,7 @@ impl Shell {
             content_width,
             zoom_accum: 0.0,
             editor_menu: None,
+            slash: menus::SlashMenu::default(),
             dragging_tab: None,
             focus: false,
             ime_composing: false,
@@ -1703,6 +1706,7 @@ impl Shell {
     fn activate(&mut self, index: usize) {
         self.active = Some(index);
         self.editor_menu = None;
+        self.slash.dismissed = None;
         self.focus = true;
     }
 
@@ -2356,8 +2360,16 @@ impl Shell {
         let mut ime_frame = was_composing;
         for event in events.iter() {
             match event {
-                Event::Ime(egui::ImeEvent::Enabled | egui::ImeEvent::Preedit(_)) => {
+                Event::Ime(egui::ImeEvent::Enabled) => {
                     composing = true;
+                    ime_frame = true;
+                }
+                Event::Ime(egui::ImeEvent::Preedit(text)) => {
+                    // Microsoft Pinyin often cancels composition (Esc or
+                    // backspacing all letters) with `Preedit("")` and no
+                    // trailing `Disabled`; clear composing so normal keys resume
+                    // on the next frame while still filtering this frame.
+                    composing = !text.is_empty();
                     ime_frame = true;
                 }
                 Event::Ime(egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled) => {
@@ -4591,6 +4603,7 @@ impl eframe::App for Shell {
         self.check_external_change(ctx);
         self.autosave();
         self.schedule_dirty_repaints(ctx);
+        self.handle_slash_keys(ctx);
         self.shortcuts(ctx);
         self.editor_text_hooks(ctx);
         self.paste_image(ctx);
@@ -4603,7 +4616,9 @@ impl eframe::App for Shell {
         }
 
         let tokens = self.tokens();
-        self.window_resize(ctx, &tokens);
+        if !cfg!(windows) || !self.chrome_applied {
+            self.window_resize(ctx, &tokens);
+        }
         self.dropped_files(ctx, &tokens);
         let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
 
@@ -4658,28 +4673,45 @@ impl eframe::App for Shell {
                 let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
                 window_buttons(&mut chrome, &tokens, maximized);
 
-                // What the menus left free drags the window.
-                let handle = Rect::from_min_max(
-                    egui::pos2(
-                        menus.min_rect().right().min(rect.right() - controls),
-                        rect.top(),
-                    ),
-                    egui::pos2(rect.right() - controls, rect.bottom()),
-                );
-                let drag =
-                    ui.interact(handle, ui.id().with("window drag"), Sense::click_and_drag());
-                // A double click fills the window, the way the system title
-                // bar used to. egui counts clicks by time alone, so the
-                // pointer has to be over the handle to mean it.
-                if ctx.input(|i| {
-                    i.pointer
-                        .button_double_clicked(egui::PointerButton::Primary)
-                }) && handle.contains(ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default())
-                {
-                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-                }
-                if drag.drag_started() {
-                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                let ppp = ctx.pixels_per_point();
+                let caption_left = menus.min_rect().right().min(rect.right() - controls);
+                let caption_right = rect.right() - controls;
+                let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                chrome::update_metrics(chrome::TitleBarMetrics {
+                    menubar_height: (layout.menubar_height * ppp).round() as i32,
+                    caption_left: (caption_left * ppp).round() as i32,
+                    caption_right: (caption_right * ppp).round() as i32,
+                    resize_border: (layout.resize_edge * ppp).round().max(6.0) as i32,
+                    disable_caption: self.modal_open()
+                        || self.palette.open
+                        || self.editor_menu.is_some()
+                        || ctx.memory(|m| m.any_popup_open()),
+                    fullscreen,
+                });
+
+                // What the menus left free drags the window when native
+                // `WM_NCHITTEST` caption handling is not active.
+                if !cfg!(windows) || !self.chrome_applied {
+                    let handle = Rect::from_min_max(
+                        egui::pos2(caption_left, rect.top()),
+                        egui::pos2(caption_right, rect.bottom()),
+                    );
+                    let drag =
+                        ui.interact(handle, ui.id().with("window drag"), Sense::click_and_drag());
+                    // A double click fills the window, the way the system title
+                    // bar used to. egui counts clicks by time alone, so the
+                    // pointer has to be over the handle to mean it.
+                    if ctx.input(|i| {
+                        i.pointer
+                            .button_double_clicked(egui::PointerButton::Primary)
+                    }) && handle
+                        .contains(ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default())
+                    {
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                    }
+                    if drag.drag_started() {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
                 }
             });
 
@@ -4743,6 +4775,7 @@ impl eframe::App for Shell {
             });
 
         self.selection_toolbar(ctx, &tokens);
+        self.slash_menu(ctx, &tokens);
         self.editor_context_menu(ctx, &tokens);
         self.dialogs(ctx, &tokens);
         self.palette(ctx, &tokens);
@@ -5657,6 +5690,14 @@ mod tests {
             shell.editor_context_menu(ctx, &tokens);
         });
         assert!(shell.editor_menu.is_some());
+        let rect = ctx
+            .memory(|m| m.area_rect(egui::Id::new("editor context menu")))
+            .expect("context menu area rect");
+        assert!(
+            (rect.width() - 220.0).abs() <= 16.0,
+            "context menu width should stay fixed near 220px, got {}",
+            rect.width()
+        );
 
         let esc = egui::RawInput {
             events: vec![egui::Event::Key {
@@ -5672,6 +5713,51 @@ mod tests {
             shell.editor_context_menu(ctx, &tokens);
         });
         assert!(shell.editor_menu.is_none());
+    }
+
+    #[test]
+    fn slash_trigger_filters_and_applies_blocks() {
+        let trig = menus::slash_trigger("/", 1..1).expect("bare slash triggers");
+        assert_eq!(trig.query, "");
+        assert_eq!(trig.slash_char, 0);
+
+        assert!(menus::slash_trigger("hello /", 7..7).is_none());
+        assert!(menus::slash_trigger("```\n/\n```", 5..5).is_none());
+        assert!(menus::slash_trigger("---\ntitle: a\n/\n---\n", 14..14).is_none());
+        assert!(menus::slash_trigger("/with space", 11..11).is_none());
+
+        let zh = menus::slash_matches(Lang::Zh, "表格");
+        assert_eq!(zh.len(), 1);
+        assert_eq!(zh[0].action, menus::SlashAction::Table);
+
+        let code = menus::slash_matches(Lang::En, "code");
+        assert!(
+            code.iter()
+                .any(|i| i.action == menus::SlashAction::CodeBlock)
+        );
+
+        let trig_tbl = menus::slash_trigger("intro\n/ta", 9..9).expect("query trigger");
+        let applied = menus::apply_slash_text("intro\n/ta", &trig_tbl, menus::SlashAction::Table)
+            .expect("table outcome");
+        assert!(applied.text.contains("| ") && !applied.text.contains("/ta"));
+
+        let trig_h2 = menus::slash_trigger("/h2", 3..3).expect("h2 trigger");
+        let h2 = menus::apply_slash_text("/h2", &trig_h2, menus::SlashAction::Heading(2))
+            .expect("heading outcome");
+        assert_eq!(h2.text, "## ");
+        assert_eq!(h2.selection, 3..3);
+
+        let trig_task = menus::slash_trigger("/todo", 5..5).expect("task trigger");
+        let task = menus::apply_slash_text("/todo", &trig_task, menus::SlashAction::TaskList)
+            .expect("task outcome");
+        assert_eq!(task.text, "- [ ] ");
+        assert_eq!(task.selection, 6..6);
+
+        let trig_img = menus::slash_trigger("/img", 4..4).expect("img trigger");
+        assert!(
+            menus::apply_slash_text("/img", &trig_img, menus::SlashAction::Image).is_none(),
+            "image action delegates to picker"
+        );
     }
 
     #[test]
@@ -6529,6 +6615,251 @@ mod tests {
             }
         ));
         assert!(matches!(events[1], egui::Event::Ime(_)));
+    }
+
+    /// One frame with slash key handling + shortcuts + editor + slash popup.
+    fn slash_editor_frame(
+        ctx: &egui::Context,
+        shell: &mut Shell,
+        images: &mut editor::images::Images,
+        events: Vec<egui::Event>,
+        prepare: impl Fn(&egui::Context),
+    ) {
+        let tokens = sodamd_theme::Tokens::light();
+        let mut input = raw_input(events);
+        shell.filter_ime_input(&mut input.events, input.focused);
+        let _ = ctx.run(input, |ctx| {
+            prepare(ctx);
+            shell.handle_slash_keys(ctx);
+            shell.shortcuts(ctx);
+            egui::CentralPanel::default().show(ctx, |ui| {
+                editor::show(
+                    ui,
+                    &mut shell.tabs[0],
+                    &tokens,
+                    16.0,
+                    &editor::Page::default(),
+                    images,
+                );
+            });
+            shell.slash_menu(ctx, &tokens);
+        });
+    }
+
+    #[test]
+    fn ime_ms_pinyin_candidate_arrow_and_enter_commit() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(30, "- ");
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 2..2, false)
+        });
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("nihao".into())),
+            ],
+            |_| {},
+        );
+        assert!(shell.ime_composing);
+        // Selecting candidates with arrows stays inside IME.
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                key_press(egui::Key::ArrowDown),
+                key_press(egui::Key::ArrowUp),
+            ],
+            |_| {},
+        );
+        assert!(shell.ime_composing);
+        // Enter commits the chosen Chinese word without continuing the list.
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                key_press(egui::Key::Enter),
+                ime_event(egui::ImeEvent::Commit("你好".into())),
+                ime_event(egui::ImeEvent::Disabled),
+            ],
+            |_| {},
+        );
+        assert!(!shell.ime_composing);
+        assert_eq!(shell.tabs[0].text, "- 你好");
+        // Plain Enter afterwards resumes normal list continuation.
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![key_press(egui::Key::Enter)],
+            |_| {},
+        );
+        assert_eq!(shell.tabs[0].text, "- 你好\n- ");
+    }
+
+    #[test]
+    fn ime_ms_pinyin_esc_empty_preedit_without_disabled_clears_state() {
+        let ctx = ime_test_ctx();
+        let (mut shell, _) = shell_with_tab(31, "hello");
+        shell.open_palette();
+        palette_frame(&ctx, &mut shell, vec![]);
+        palette_frame(&ctx, &mut shell, vec![]);
+        palette_frame(
+            &ctx,
+            &mut shell,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("pinyin".into())),
+            ],
+        );
+        assert!(shell.ime_composing);
+        // Microsoft Pinyin may emit Preedit("") without a trailing Disabled.
+        palette_frame(
+            &ctx,
+            &mut shell,
+            vec![
+                key_press(egui::Key::Escape),
+                ime_event(egui::ImeEvent::Preedit(String::new())),
+            ],
+        );
+        assert!(shell.palette.open, "first Escape only cancels preedit");
+        assert!(
+            !shell.ime_composing,
+            "empty preedit must clear composing state so future keys are not stuck"
+        );
+        palette_frame(&ctx, &mut shell, vec![key_press(egui::Key::Escape)]);
+        assert!(!shell.palette.open, "next plain Escape closes the palette");
+    }
+
+    #[test]
+    fn ime_continuous_sentence_commit_then_preedit_stays_composing() {
+        let (mut shell, _) = shell_with_tab(32, "");
+        let mut events = vec![
+            ime_event(egui::ImeEvent::Enabled),
+            ime_event(egui::ImeEvent::Commit("你".into())),
+            ime_event(egui::ImeEvent::Preedit("hao".into())),
+            key_press(egui::Key::Enter),
+        ];
+        shell.filter_ime_input(&mut events, true);
+        assert!(shell.ime_composing);
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    pressed: true,
+                    ..
+                }
+            )),
+            "Enter must remain filtered while the next preedit is live"
+        );
+    }
+
+    #[test]
+    fn ime_ms_pinyin_does_not_conflict_with_slash_menu() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(33, "/");
+        shell.lang = Lang::Zh;
+        let mut images = editor::images::Images::default();
+        slash_editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 1..1, false)
+        });
+        slash_editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("biaoge".into())),
+            ],
+            |_| {},
+        );
+        assert!(shell.ime_composing);
+        // Escape with empty preedit cancels IME only, without dismissing the slash menu.
+        slash_editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                key_press(egui::Key::Escape),
+                ime_event(egui::ImeEvent::Preedit(String::new())),
+            ],
+            |_| {},
+        );
+        assert!(!shell.ime_composing);
+        assert!(shell.slash.dismissed.is_none());
+        // Type pinyin again, press Enter to commit Chinese keyword; it must NOT insert yet.
+        slash_editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("biaoge".into())),
+            ],
+            |_| {},
+        );
+        slash_editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                key_press(egui::Key::ArrowDown),
+                key_press(egui::Key::Enter),
+                ime_event(egui::ImeEvent::Commit("表格".into())),
+                ime_event(egui::ImeEvent::Disabled),
+            ],
+            |_| {},
+        );
+        assert_eq!(shell.tabs[0].text, "/表格");
+        // Now plain Enter inserts the Markdown table matched by "/表格".
+        slash_editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![key_press(egui::Key::Enter)],
+            |_| {},
+        );
+        assert!(
+            shell.tabs[0].text.contains("| ") && !shell.tabs[0].text.contains("/表格"),
+            "expected inserted table, got {:?}",
+            shell.tabs[0].text
+        );
+    }
+
+    #[test]
+    fn selection_toolbar_is_suppressed_during_ime_composition() {
+        let ctx = ime_test_ctx();
+        let (mut shell, _) = shell_with_tab(34, "selected text");
+        let tokens = sodamd_theme::Tokens::light();
+        shell.tabs[0].selection_rect = Some(egui::Rect::from_min_size(
+            egui::pos2(120.0, 160.0),
+            egui::vec2(80.0, 20.0),
+        ));
+        shell.ime_composing = true;
+        let _ = ctx.run(raw_input(vec![]), |ctx| {
+            shell.selection_toolbar(ctx, &tokens);
+        });
+        assert!(
+            ctx.memory(|m| m.area_rect(egui::Id::new("selection format toolbar")))
+                .is_none(),
+            "floating toolbar must stay hidden while IME is composing"
+        );
+
+        shell.ime_composing = false;
+        let _ = ctx.run(raw_input(vec![]), |ctx| {
+            shell.selection_toolbar(ctx, &tokens);
+        });
+        assert!(
+            ctx.memory(|m| m.area_rect(egui::Id::new("selection format toolbar")))
+                .is_some(),
+            "floating toolbar appears once IME composition ends"
+        );
     }
 
     #[test]

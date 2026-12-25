@@ -97,6 +97,8 @@ pub struct Strings {
     pub menu_format: &'static str,
     /// Submenu title for inserting Markdown blocks from the editor context menu.
     pub menu_insert: &'static str,
+    /// Header label of the `/` slash quick-insert popup.
+    pub slash_insert_title: &'static str,
     pub item_heading: &'static str,
     pub item_paragraph: &'static str,
     pub item_heading_up: &'static str,
@@ -421,6 +423,7 @@ pub static EN: Strings = Strings {
     menu_paragraph: "Paragraph",
     menu_format: "Format",
     menu_insert: "Insert",
+    slash_insert_title: "Insert block",
     item_heading: "Heading",
     item_paragraph: "Paragraph",
     item_heading_up: "Increase Heading Level",
@@ -608,6 +611,7 @@ pub static ZH: Strings = Strings {
     menu_paragraph: "段落",
     menu_format: "格式",
     menu_insert: "插入",
+    slash_insert_title: "插入块",
     item_heading: "标题",
     item_paragraph: "正文",
     item_heading_up: "提升标题级别",

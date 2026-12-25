@@ -36,6 +36,8 @@ pub struct Style {
     pub inline_code: bool,
     /// A fenced or indented code block, fence lines included.
     pub code_block: bool,
+    /// Document-leading YAML front matter metadata block (`--- ... ---`).
+    pub front_matter: bool,
     /// Link text (not the destination).
     pub link: bool,
     /// The alt text of an image (not the destination).
@@ -189,16 +191,10 @@ pub fn spans(text: &str) -> Vec<Span> {
         }
     }
     let mut spans = sweep(text, &raw);
-    // Front matter is metadata, not Markdown: one code block, no parsing.
+    // Front matter is metadata, not Markdown: structured spans for the card.
     if let Some(front) = front_matter(text) {
         spans.retain(|span| !(front.start <= span.range.start && span.range.end <= front.end));
-        spans.push(Span {
-            range: front,
-            style: Style {
-                code_block: true,
-                ..Style::default()
-            },
-        });
+        push_front_matter_spans(text, front, &mut spans);
         spans.sort_by_key(|span| span.range.start);
     }
     spans
@@ -206,7 +202,7 @@ pub fn spans(text: &str) -> Vec<Span> {
 
 /// The YAML front matter at the very start of a document: the opening `---`
 /// line through the closing `---` or `...` line, like Typora.
-fn front_matter(text: &str) -> Option<Range<usize>> {
+pub fn front_matter(text: &str) -> Option<Range<usize>> {
     let mut offset = 0;
     let mut lines = text.split_inclusive('\n');
     let first = lines.next()?;
@@ -222,6 +218,72 @@ fn front_matter(text: &str) -> Option<Range<usize>> {
         }
     }
     None
+}
+
+/// Emits structured `front_matter` spans for the delimiter lines (`---`/`...`)
+/// and inner YAML lines (highlighting keys and `#` comments).
+fn push_front_matter_spans(text: &str, front: Range<usize>, spans: &mut Vec<Span>) {
+    let mut offset = front.start;
+    let slice = &text[front.clone()];
+    let line_list: Vec<&str> = slice.split_inclusive('\n').collect();
+    let last_idx = line_list.len().saturating_sub(1);
+    for (idx, line) in line_list.into_iter().enumerate() {
+        let start = offset;
+        let end = offset + line.len();
+        offset = end;
+        if idx == 0 || idx == last_idx {
+            spans.push(Span {
+                range: start..end,
+                style: Style {
+                    front_matter: true,
+                    marker: true,
+                    ..Style::default()
+                },
+            });
+            continue;
+        }
+        let body = line.trim_end_matches(['\r', '\n']);
+        let body_end = start + body.len();
+        let trimmed = body.trim_start();
+        if trimmed.starts_with('#') {
+            spans.push(Span {
+                range: start..end,
+                style: Style {
+                    front_matter: true,
+                    code_token: Some(CodeToken::Comment),
+                    ..Style::default()
+                },
+            });
+        } else if let Some(colon) = body.find(':')
+            && !body[..colon].trim().is_empty()
+            && !body[..colon].trim_start().starts_with('-')
+        {
+            let key_end = start + colon;
+            spans.push(Span {
+                range: start..key_end,
+                style: Style {
+                    front_matter: true,
+                    code_token: Some(CodeToken::Keyword),
+                    ..Style::default()
+                },
+            });
+            spans.push(Span {
+                range: key_end..end,
+                style: Style {
+                    front_matter: true,
+                    ..Style::default()
+                },
+            });
+        } else if start < body_end || start < end {
+            spans.push(Span {
+                range: start..end,
+                style: Style {
+                    front_matter: true,
+                    ..Style::default()
+                },
+            });
+        }
+    }
 }
 
 /// A construct opened by a `Start` event and not closed yet.
@@ -334,6 +396,7 @@ fn merge(a: Style, b: Style) -> Style {
         strikethrough: a.strikethrough || b.strikethrough,
         inline_code: a.inline_code || b.inline_code,
         code_block: a.code_block || b.code_block,
+        front_matter: a.front_matter || b.front_matter,
         link: a.link || b.link,
         image: a.image || b.image,
         block_quote: a.block_quote || b.block_quote,
@@ -1575,14 +1638,42 @@ mod tests {
     }
 
     #[test]
-    fn front_matter_becomes_one_code_span() {
+    fn front_matter_becomes_structured_metadata_spans() {
         assert_spans(
             "---\ntitle: Hi\n---\nbody\n",
-            &[styled(0..18, |style| style.code_block = true)],
+            &[
+                styled(0..4, |style| {
+                    style.front_matter = true;
+                    style.marker = true;
+                }),
+                styled(4..9, |style| {
+                    style.front_matter = true;
+                    style.code_token = Some(CodeToken::Keyword);
+                }),
+                styled(9..14, |style| style.front_matter = true),
+                styled(14..18, |style| {
+                    style.front_matter = true;
+                    style.marker = true;
+                }),
+            ],
         );
         assert_spans(
             "---\na: 1\n...\nbody",
-            &[styled(0..13, |style| style.code_block = true)],
+            &[
+                styled(0..4, |style| {
+                    style.front_matter = true;
+                    style.marker = true;
+                }),
+                styled(4..5, |style| {
+                    style.front_matter = true;
+                    style.code_token = Some(CodeToken::Keyword);
+                }),
+                styled(5..9, |style| style.front_matter = true),
+                styled(9..13, |style| {
+                    style.front_matter = true;
+                    style.marker = true;
+                }),
+            ],
         );
     }
 
