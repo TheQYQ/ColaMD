@@ -788,6 +788,9 @@ struct Shell {
     backup_at: std::time::Instant,
     /// When autosave last looked at the tabs.
     autosave_at: std::time::Instant,
+    /// Tab id and revision of a failed autosave; the tab is not retried until
+    /// its text changes again, so one failure does not re-pop the error dialog.
+    autosave_failed: std::collections::HashMap<u64, u64>,
     /// Last window size, saved on exit.
     window_size: egui::Vec2,
     /// Temporary print PDFs are removed on normal application exit.
@@ -917,6 +920,7 @@ impl Shell {
             recovery_unreadable: false,
             backup_at: std::time::Instant::now(),
             autosave_at: std::time::Instant::now(),
+            autosave_failed: std::collections::HashMap::new(),
             window_size,
             print_temps: Vec::new(),
             export_status: None,
@@ -1804,6 +1808,7 @@ impl Shell {
         self.dragging_tab = None;
         let removed = self.tabs.remove(index);
         self.evicted_tabs.push(removed.id);
+        self.autosave_failed.remove(&removed.id);
         self.active = self.active.and_then(|active| match active.cmp(&index) {
             Ordering::Greater => Some(active - 1),
             Ordering::Equal if self.tabs.is_empty() => None,
@@ -1835,10 +1840,12 @@ impl Shell {
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
+        let id = tab.id;
         if let Err(error) = tab.save(path.clone()) {
             self.error = Some((path, error.to_string()));
             return;
         }
+        self.autosave_failed.remove(&id);
         // Every save leaves a version behind, so the history can go back.
         let _ = self.history.record(&path, &tab.text, None);
         self.remember(path);
@@ -2231,18 +2238,32 @@ impl Shell {
         }
         self.autosave_at = std::time::Instant::now();
         for index in 0..self.tabs.len() {
-            let path = match &self.tabs[index] {
-                tab if tab.is_dirty() => tab.path.clone(),
-                _ => None,
+            let Some((id, revision)) = self
+                .tabs
+                .get(index)
+                .filter(|tab| tab.is_dirty())
+                .map(|tab| (tab.id, tab.revision))
+            else {
+                continue;
             };
-            let Some(path) = path else {
+            if self.autosave_failed.get(&id) == Some(&revision) {
+                // This exact text already failed to save; wait for an edit.
+                continue;
+            }
+            let Some(path) = self.tabs[index].path.clone() else {
                 continue;
             };
             let Some(tab) = self.tabs.get_mut(index) else {
                 continue;
             };
-            if let Err(error) = tab.save(path.clone()) {
-                self.error = Some((path, error.to_string()));
+            match tab.save(path.clone()) {
+                Ok(()) => {
+                    self.autosave_failed.remove(&id);
+                }
+                Err(error) => {
+                    self.autosave_failed.insert(id, revision);
+                    self.error = Some((path, error.to_string()));
+                }
             }
         }
     }
@@ -7080,6 +7101,39 @@ mod tests {
             });
         });
         assert!(shell.jump.is_some(), "the pending jump must survive");
+    }
+
+    #[test]
+    fn autosave_reports_a_failing_save_once_until_the_text_changes() {
+        let dir = std::env::temp_dir().join(format!("sodamd-autosave-fail-{}", std::process::id()));
+        let prefs = sodamd_config::Preferences {
+            autosave: true,
+            ..sodamd_config::Preferences::default()
+        };
+        let mut shell = Shell::blank(prefs);
+        let mut tab = Tab::new(1);
+        // The folder does not exist, so every save fails.
+        tab.path = Some(dir.join("missing").join("note.md"));
+        tab.text = "draft".to_owned();
+        tab.edited();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        let due = || std::time::Instant::now() - std::time::Duration::from_secs(3);
+
+        shell.autosave_at = due();
+        shell.autosave();
+        assert!(shell.error.is_some(), "the first failure is reported");
+
+        shell.error = None;
+        shell.autosave_at = due();
+        shell.autosave();
+        assert!(shell.error.is_none(), "the same text is not retried");
+        assert!(shell.tabs[0].is_dirty());
+
+        shell.tabs[0].edited();
+        shell.autosave_at = due();
+        shell.autosave();
+        assert!(shell.error.is_some(), "an edit retries the save");
     }
 
     #[test]
