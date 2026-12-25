@@ -4031,12 +4031,19 @@ impl Shell {
     /// exists, as a new document otherwise.
     fn restore(&mut self, entry: tabs::Recovered) {
         if let Some(path) = entry.path.filter(|path| path.is_file()) {
+            let plain = tabs::plain(&path);
             self.open_file(path);
-            if let Some(tab) = self.active_tab_mut() {
+            // Only the tab holding this file may take the recovered text. A
+            // failed open leaves another tab active (and reports why), so the
+            // buffer falls through to a new document instead.
+            if let Some(tab) = self
+                .active_tab_mut()
+                .filter(|tab| tab.path.as_deref() == Some(plain.as_path()))
+            {
                 tab.text = entry.text;
                 tab.edited();
+                return;
             }
-            return;
         }
         let mut tab = Tab::new(self.next_id);
         self.next_id += 1;
@@ -7134,6 +7141,61 @@ mod tests {
         shell.autosave_at = due();
         shell.autosave();
         assert!(shell.error.is_some(), "an edit retries the save");
+    }
+
+    #[test]
+    fn restore_keeps_unopenable_recovered_text_as_a_new_document() {
+        let dir =
+            std::env::temp_dir().join(format!("sodamd-restore-binary-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let binary = dir.join("binary.md");
+        std::fs::write(&binary, b"a\0b").expect("seed binary");
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut open = Tab::new(1);
+        open.text = "keep me".to_owned();
+        shell.tabs.push(open);
+        shell.active = Some(0);
+        shell.next_id = 2;
+
+        shell.restore(tabs::Recovered {
+            id: 7,
+            path: Some(binary.clone()),
+            name: "binary.md".to_owned(),
+            text: "recovered text".to_owned(),
+        });
+        assert!(shell.error.is_some(), "the failed open is reported");
+        assert_eq!(shell.tabs[0].text, "keep me");
+        assert_eq!(shell.tabs.len(), 2);
+        let tab = &shell.tabs[1];
+        assert_eq!(tab.text, "recovered text");
+        assert!(tab.path.is_none());
+        assert!(tab.is_dirty());
+        assert_eq!(shell.active, Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_puts_the_recovered_text_into_its_file() {
+        let dir = std::env::temp_dir().join(format!("sodamd-restore-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("note.md");
+        std::fs::write(&path, "on disk").expect("seed file");
+        let plain = tabs::plain(&path);
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.restore(tabs::Recovered {
+            id: 7,
+            path: Some(path.clone()),
+            name: "note.md".to_owned(),
+            text: "recovered".to_owned(),
+        });
+        assert_eq!(shell.tabs.len(), 1);
+        assert_eq!(shell.tabs[0].text, "recovered");
+        assert_eq!(shell.tabs[0].path.as_deref(), Some(plain.as_path()));
+        assert!(shell.tabs[0].is_dirty());
+        assert!(shell.error.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
