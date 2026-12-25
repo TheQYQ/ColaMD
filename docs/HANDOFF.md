@@ -3,12 +3,21 @@
 > **日期**：2026-12-25
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.4.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（581 项测试）。
+> workspace 版本 0.4.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（582 项测试）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
 ## 近期变更（2026-12-20 → 2026-12-25）
+
+- **2026-12-25：内嵌中文字体扩充至 GBK 全集（F24）。**
+  - `assets/fonts/gb2312-subset.txt` 升级为 `assets/fonts/gbk-subset.txt`（`scripts/fonts/gb2312-charset.py` 重命名为 `gbk-charset.py`），使用内置 `gbk` codec 与平假名/片假名区间（`U+3040–U+30FF`，含 `・` `U+30FB`）生成 **22,874 个码位 / 20,902 个汉字**（完整 `U+4E00–U+9FA5`，111 个区间），严格覆盖旧 GB2312 子集（`old=8,549, new=22,874, is_superset=True, lost=[]`）。
+  - 重新生成双字重子集：`NotoSansSC-Regular.subset.ttf` `7,761,280 B`（`cmap=22,187`，SHA-256 `232acb4ef2c65957dcbe63ed3367ecae281871a22240a22a59dc93e6d0342566`），`NotoSansSC-Bold.subset.ttf` `7,754,064 B`（`cmap=22,187`，SHA-256 `7d982a7285d9553440be2a10b18249b744800104c740f0e2ad88bba0208fe215`）；`assets/fonts/README.md` 与 `fonts.rs` 注释同步更新。
+  - **回归测试与验证**：`pdf_export.rs` 新增 `embedded_cjk_subsets_cover_non_gb2312_gbk_hanzi` 锁定非 GB2312 简体人名/繁体字/间隔号字形；`Check-Coverage.ps1` 覆盖率零缺失；六道门禁全绿（`fmt=0 clippy=0 test=0 build=0 doc=0 release=0`），workspace 测试 **582 passed / 0 failed / 6 ignored**；release 二进制 `17,524,224 → 28,074,496 B`（`26.77 MiB`，`+10,550,272 B` / `+10.06 MiB`，SHA-256 `52F7930C043253C8EFDCB3572C267F9189C7F36E2CF8C9D0C084843082CE2CE7`）。
+
+- **2026-12-25：从 `main.rs` 拆分无状态控件到 `widgets.rs`（F27）。**
+  - 将 25 个无状态 egui 控件/布局辅助函数（`vertical_rule`、`search_result_row`、`palette_row`、`button_row`、`modal_backdrop`、`overlay_title`、`overlay_header`、`overlay_dialog`、`dialog_footer`、`dialog_copy`、`text_input`、`choice_button`、`segmented_inner`/`segmented`/`segmented_compact`、`kbd`、`version_row`、`row_text`、`row_surface`、`page_width`、`page_column`、`document_tab`、`icon_button`、`window_buttons`、`tree_row`、`outline_row`）及 2 个辅助结构（`Chip`、`TextInputOptions`）原样迁入 `crates/app/src/bin/sodamd/widgets.rs`（**1,075 行**），零行为变更；`dialogs.rs` 同步改从 `super::widgets` 导入；`main.rs` 由 **7,131 → 6,105 行**（−1,026 行），并清理已无用的 import。
+  - **验证与体积**：六道门禁全绿（`fmt=0 clippy=0 test=0 build=0 doc=0 release=0`），workspace 测试 **581 passed / 0 failed / 6 ignored**；release 二进制 `17,524,224 B`（`16.71 MiB`，SHA-256 `CF7915FC372763F0462980B254EFE97245A0FE5A8D566E99AD474CD2869ADF5D`）。
 
 - **2026-12-25：键盘导航与 AccessKit 无障碍补齐（F23 剩余项）。**
   - **标签页切换**：新增 `Command::NextTab` / `Command::PrevTab` 与 `Ctrl+Tab` / `Ctrl+Shift+Tab` 循环切换（弹窗打开时屏蔽，命令面板扩至 75 条，快捷键表同步补齐）。
