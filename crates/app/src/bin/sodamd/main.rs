@@ -3375,8 +3375,8 @@ impl Shell {
             Command::Cut => self.copy_selection(ctx, true),
             Command::Copy => self.copy_selection(ctx, false),
             Command::SelectAll => self.select_all(ctx),
-            Command::JumpTop => self.jump(ctx, true),
-            Command::JumpBottom => self.jump(ctx, false),
+            Command::JumpTop => self.jump(ctx, false),
+            Command::JumpBottom => self.jump(ctx, true),
             // Everything else rewrites the buffer, and the mapping that says
             // how lives in one place: `Command::text_command`.
             command => {
@@ -6044,6 +6044,23 @@ mod tests {
         // Bumping revision invalidates the cache and reads the new undoer.
         shell.tabs[0].edited();
         assert_eq!(shell.edit_history_available(&ctx), (false, false));
+    }
+
+    #[test]
+    fn command_palette_jump_top_and_bottom_go_to_expected_ends() {
+        let ctx = egui::Context::default();
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut tab = Tab::new(91);
+        tab.text = "alpha\nbeta\ngamma".to_owned();
+        let len = tab.text.chars().count();
+        let id = editor::edit_id(tab.id);
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+
+        shell.run_command(Command::JumpBottom, &ctx);
+        assert_eq!(editor::selection(&ctx, id), len..len);
+        shell.run_command(Command::JumpTop, &ctx);
+        assert_eq!(editor::selection(&ctx, id), 0..0);
     }
 
     #[test]

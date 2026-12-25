@@ -244,7 +244,7 @@ pub fn move_lines(text: &str, selection: Range<usize>, up: bool) -> Option<Outco
         out.push_str(&text[..block_start]);
         out.push_str(&text[next_start..next_end]);
         out.push('\n');
-        out.push_str(block.trim_end_matches('\n'));
+        out.push_str(block.strip_suffix('\n').unwrap_or(block));
         out.push_str(&text[next_end..]);
     }
     // Keep the moved lines selected so a repeated move keeps moving them.
@@ -253,7 +253,7 @@ pub fn move_lines(text: &str, selection: Range<usize>, up: bool) -> Option<Outco
     } else {
         block_start + (lines[last + 1].1 - lines[last + 1].0) + 1
     };
-    let moved_end = moved_start + block.trim_end_matches('\n').len();
+    let moved_end = moved_start + block.strip_suffix('\n').unwrap_or(block).len();
     Some(Outcome {
         selection: char_of(&out, moved_start)..char_of(&out, moved_end),
         text: out,
@@ -2324,6 +2324,9 @@ mod tests {
         assert_eq!(out.text, "b\na");
         assert!(move_lines("a\nb", 0..1, true).is_none());
         assert!(move_lines("a\nb", 2..3, false).is_none());
+        // Moving down a selection ending in an empty line keeps that blank line.
+        let out = move_lines("a\n\nb", 0..3, false).expect("block can move down");
+        assert_eq!(out.text, "b\na\n");
     }
 
     #[test]
