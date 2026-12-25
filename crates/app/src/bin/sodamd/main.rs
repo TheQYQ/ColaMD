@@ -144,7 +144,10 @@ fn main() -> eframe::Result<()> {
             cc.egui_ctx
                 .options_mut(|options| options.zoom_with_keyboard = false);
             cc.egui_ctx.set_zoom_factor(zoom);
-            Ok(Box::new(Shell::new(prefs)) as Box<dyn eframe::App>)
+            let mut shell = Shell::new(prefs);
+            let wake_ctx = cc.egui_ctx.clone();
+            shell.set_repaint_wake(Arc::new(move || wake_ctx.request_repaint()));
+            Ok(Box::new(shell) as Box<dyn eframe::App>)
         }),
     )
 }
@@ -629,6 +632,8 @@ struct Shell {
     evicted_tabs: Vec<u64>,
     /// Cached Edit-menu undo/redo flags keyed by `(tab_id, revision, history_key)`.
     edit_history_cache: Option<EditHistoryCache>,
+    /// Repaint callback passed to file watchers so background disk changes wake idle UI.
+    repaint_wake: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Shell {
@@ -735,6 +740,14 @@ impl Shell {
             chrome_applied: false,
             evicted_tabs: Vec::new(),
             edit_history_cache: None,
+            repaint_wake: None,
+        }
+    }
+
+    fn set_repaint_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.repaint_wake = Some(Arc::clone(&wake));
+        for tab in &mut self.tabs {
+            tab.set_wake(Arc::clone(&wake));
         }
     }
 
@@ -1161,7 +1174,7 @@ impl Shell {
             self.activate(index);
             return;
         }
-        let tab = match Tab::open(self.next_id, path.clone()) {
+        let tab = match Tab::open_with_wake(self.next_id, path.clone(), self.repaint_wake.clone()) {
             Ok(tab) => tab,
             Err(error) => {
                 let message = if error.kind() == io::ErrorKind::InvalidData {
@@ -1211,7 +1224,7 @@ impl Shell {
             return;
         };
         let id = self.tabs[index].id;
-        match Tab::open(id, path.clone()) {
+        match Tab::open_with_wake(id, path.clone(), self.repaint_wake.clone()) {
             Ok(mut tab) => {
                 // Widget memory is keyed by the stable tab id; never let a
                 // replacement buffer reuse the previous revision's spans.
@@ -1594,6 +1607,30 @@ impl Shell {
         }
         if self.prompted().is_none() {
             self.resolve_prompt(ctx);
+        }
+    }
+
+    /// Schedules a single wakeup for the next due backup/autosave when any tab
+    /// is dirty, so timers still fire while the window is idle or unfocused.
+    fn schedule_dirty_repaints(&self, ctx: &egui::Context) {
+        if !self.tabs.iter().any(Tab::is_dirty) {
+            return;
+        }
+        let mut next: Option<std::time::Duration> = None;
+        if self.recovered.is_empty() && !self.recovery_unreadable {
+            let rem = std::time::Duration::from_secs(5).saturating_sub(self.backup_at.elapsed());
+            next = Some(rem);
+        }
+        if self.prefs.autosave
+            && self.conflict.is_none()
+            && self.prompt.is_none()
+            && self.tabs.iter().any(|tab| tab.is_dirty() && tab.path.is_some())
+        {
+            let rem = std::time::Duration::from_secs(2).saturating_sub(self.autosave_at.elapsed());
+            next = Some(next.map_or(rem, |cur| cur.min(rem)));
+        }
+        if let Some(delay) = next {
+            ctx.request_repaint_after(delay.max(std::time::Duration::from_millis(50)));
         }
     }
 
@@ -4634,6 +4671,7 @@ impl eframe::App for Shell {
         }
         self.check_external_change(ctx);
         self.autosave();
+        self.schedule_dirty_repaints(ctx);
         self.shortcuts(ctx);
         self.paste_image(ctx);
         if self.focus && ctx.input(|input| input.focused) {

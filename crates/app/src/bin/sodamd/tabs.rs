@@ -28,6 +28,8 @@ pub struct Tab {
     crlf: bool,
     /// Reports the file changing under us, when it exists on disk.
     watcher: Option<FileWatcher>,
+    /// Optional callback invoked when the file watcher detects a change.
+    wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// What the shell shows about the text; refreshed by [`Tab::edited`].
     pub outline: Vec<Heading>,
     pub lines: usize,
@@ -47,6 +49,7 @@ impl Tab {
             had_bom: false,
             crlf: false,
             watcher: None,
+            wake: None,
             outline: Vec::new(),
             lines: 0,
             words: 0,
@@ -56,6 +59,16 @@ impl Tab {
     /// Reads `path`, keeping its encoding and BOM so that a save writes the
     /// file back the way it was found.
     pub fn open(id: u64, path: PathBuf) -> io::Result<Self> {
+        Self::open_with_wake(id, path, None)
+    }
+
+    /// Like [`Tab::open`], attaching `wake` to the file watcher so background
+    /// file edits can request a UI repaint while idle.
+    pub fn open_with_wake(
+        id: u64,
+        path: PathBuf,
+        wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    ) -> io::Result<Self> {
         let file = sodamd_fs::read_text_file(&path)?;
         // A binary file decodes to mojibake with NULs in it: refuse it rather
         // than show garbage in a text editor. A UTF-16 file is decoded, so its
@@ -72,19 +85,34 @@ impl Tab {
             file.text
         };
         let name = file_name(&path);
-        let watcher = FileWatcher::new(&path).ok();
+        let watcher = match &wake {
+            Some(cb) => {
+                let cb = std::sync::Arc::clone(cb);
+                FileWatcher::new_with_wake(&path, move || cb()).ok()
+            }
+            None => FileWatcher::new(&path).ok(),
+        };
         let mut tab = Self {
             path: Some(path),
             name,
             encoding: file.encoding,
             had_bom: file.had_bom,
             watcher,
+            wake,
             crlf,
             text,
             ..Self::new(id)
         };
         tab.refresh();
         Ok(tab)
+    }
+
+    /// Attaches a UI wake callback and rearms the watcher if a path is set.
+    pub fn set_wake(&mut self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        self.wake = Some(wake);
+        if self.path.is_some() {
+            self.rearm();
+        }
     }
 
     /// File name, or `untitled` for a document that was never saved.
@@ -160,10 +188,13 @@ impl Tab {
 
     /// Starts watching the file afresh, dropping any pending events.
     pub fn rearm(&mut self) {
-        self.watcher = self
-            .path
-            .as_deref()
-            .and_then(|path| FileWatcher::new(path).ok());
+        self.watcher = self.path.as_deref().and_then(|path| match &self.wake {
+            Some(cb) => {
+                let cb = std::sync::Arc::clone(cb);
+                FileWatcher::new_with_wake(path, move || cb()).ok()
+            }
+            None => FileWatcher::new(path).ok(),
+        });
     }
 
     /// Marks the text as not needing a save, for "don't save".
