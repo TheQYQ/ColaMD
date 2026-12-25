@@ -597,6 +597,17 @@ fn text_view(
         }
     }
     let clip = ui.clip_rect();
+    tab.caret_rect = if view.response.has_focus()
+        && let Some(cr) = view.cursor_range
+    {
+        Some(
+            view.galley
+                .pos_from_ccursor(cr.primary.ccursor)
+                .translate(view.galley_pos.to_vec2()),
+        )
+    } else {
+        None
+    };
     tab.selection_rect = if view.response.has_focus()
         && let Some(cr) = view.cursor_range
     {
@@ -1126,6 +1137,7 @@ fn segmented_view(
     let mut table_action: Option<(usize, table_grid::TableToolbarAction)> = None;
     let mut visible_range: Option<(usize, usize)> = None;
     let mut selection_rect: Option<Rect> = None;
+    let mut caret_rect: Option<Rect> = None;
 
     for (index, item) in items.iter().enumerate() {
         let top = ui.cursor().top();
@@ -1177,6 +1189,7 @@ fn segmented_view(
                     &mut grid,
                     &mut replacements,
                     &mut selection_rect,
+                    &mut caret_rect,
                 ) {
                     target_rect = Some(rect);
                 }
@@ -1269,6 +1282,7 @@ fn segmented_view(
         top_line..bot_line + 1
     });
     tab.selection_rect = selection_rect;
+    tab.caret_rect = caret_rect;
     let mut keep_scrolling = false;
     if let Some(rect) = target_rect
         && let Some(scroll) = cache.scroll.as_mut()
@@ -1317,6 +1331,7 @@ fn segment_editor(
     grid: &mut GridState,
     replacements: &mut Vec<(Range<usize>, String)>,
     selection_rect: &mut Option<Rect>,
+    caret_rect: &mut Option<Rect>,
 ) -> Option<Rect> {
     let original = &tab.text[global.clone()];
     let global_start = char_index(&tab.text, global.start);
@@ -1518,6 +1533,12 @@ fn segment_editor(
     if output.response.has_focus()
         && let Some(cr) = output.cursor_range
     {
+        *caret_rect = Some(
+            output
+                .galley
+                .pos_from_ccursor(cr.primary.ccursor)
+                .translate(output.galley_pos.to_vec2()),
+        );
         let (lo, hi) = if cr.primary.ccursor.index <= cr.secondary.ccursor.index {
             (cr.primary, cr.secondary)
         } else {
@@ -1578,6 +1599,55 @@ fn segment_editor(
         ui.scroll_to_rect(rect, Some(Align::Center));
         rect
     })
+}
+
+/// Returns `true` when `byte` falls inside document-leading YAML front matter
+/// or a fenced code block, where block slash triggers should stay inactive.
+pub fn byte_in_code_or_front_matter(text: &str, byte: usize) -> bool {
+    if markdown::front_matter(text).is_some_and(|range| byte < range.end) {
+        return true;
+    }
+    let mut open_fence: Option<(char, usize)> = None;
+    let mut offset = 0usize;
+    for line in text.split_inclusive('\n') {
+        let start = offset;
+        let end = offset + line.len();
+        offset = end;
+        let trimmed = line.trim_start();
+        let fence = trimmed
+            .chars()
+            .next()
+            .filter(|ch| *ch == '`' || *ch == '~')
+            .map(|ch| {
+                let len = trimmed.chars().take_while(|c| *c == ch).count();
+                (ch, len)
+            })
+            .filter(|&(_, len)| len >= 3);
+        let in_this_line = match open_fence {
+            Some((ch, len)) => {
+                if let Some((fch, flen)) = fence
+                    && fch == ch
+                    && flen >= len
+                    && trimmed[flen..].chars().all(char::is_whitespace)
+                {
+                    open_fence = None;
+                }
+                true
+            }
+            None => {
+                if let Some(f) = fence {
+                    open_fence = Some(f);
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if byte >= start && byte < end {
+            return in_this_line;
+        }
+    }
+    open_fence.is_some()
 }
 
 /// Document char range of the focused widget in segmented mode.
@@ -1989,9 +2059,11 @@ fn pictures(
         if line.start <= reveal.end && reveal.start < line.end {
             continue;
         }
-        // A line of a code block is code, even when it looks like an image.
+        // A line of a code block or front matter is raw text, even when it looks like an image.
         if spans.iter().any(|span| {
-            span.style.code_block && span.range.start < line.end && line.start < span.range.end
+            (span.style.code_block || span.style.front_matter)
+                && span.range.start < line.end
+                && line.start < span.range.end
         }) {
             continue;
         }
@@ -2173,9 +2245,9 @@ fn formulas(
         if source.start <= reveal.end && reveal.start < source.end {
             continue;
         }
-        // A line of a code block is code, even when it looks like math.
+        // A line of a code block or front matter is raw text, even when it looks like math.
         if spans.iter().any(|other| {
-            other.style.code_block
+            (other.style.code_block || other.style.front_matter)
                 && other.range.start < source.end
                 && source.start < other.range.end
         }) {

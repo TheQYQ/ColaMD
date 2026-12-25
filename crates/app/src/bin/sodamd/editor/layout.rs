@@ -42,6 +42,12 @@ pub fn job_revealing(
 
     // Spans are sorted and non-overlapping, so one forward cursor finds the
     // span covering the current piece; gaps fall back to body text.
+    let front_end = spans
+        .iter()
+        .take_while(|span| span.style.front_matter)
+        .last()
+        .map(|span| span.range.end);
+    let front_revealed = front_end.is_some_and(|end| reveal.start < end);
     let mut covering = 0;
     for pair in edges.windows(2) {
         let (start, end) = (pair[0], pair[1]);
@@ -53,9 +59,12 @@ pub fn job_revealing(
         }
         let span = spans.get(covering).filter(|span| span.range.start <= start);
         let mut style = span.map_or_else(Style::default, |span| span.style);
-        // A marker on the caret's line is source to be edited, not chrome.
-        let revealed =
-            span.is_some_and(|span| span.range.start < reveal.end && reveal.start < span.range.end);
+        // A marker on the caret's line (or inside front matter) is source to
+        // be edited, not chrome.
+        let revealed = span.is_some_and(|span| {
+            (span.range.start < reveal.end && reveal.start < span.range.end)
+                || (front_revealed && span.style.front_matter)
+        });
         if revealed {
             style.revealed = true;
         }
@@ -68,20 +77,26 @@ pub fn job_revealing(
         }
         job.append(piece, 0.0, format);
     }
-    shrink_blank_rows(&mut job, text, spans, tokens, reveal);
+    shrink_blank_rows(&mut job, text, spans, tokens, font_size, reveal);
     job
 }
 
+/// Compact line-height multiplier for a blank line holding the caret: tall
+/// enough to show the caret clearly without punching down into the next line.
+const CARET_BLANK_LINE_HEIGHT: f32 = 1.25;
+
 /// A blank line is source structure, not content: its row shrinks to the
 /// spacing between the blocks around it, so paragraphs read as spaced text
-/// instead of rows of nothing. Blank lines inside a code block are content and
-/// keep their height. A blank line holding the caret also keeps its full body
-/// height so egui's cursor does not punch down into the next line.
+/// instead of rows of nothing. Blank lines inside a code block or front matter
+/// are content and keep their height. A blank line holding the caret uses a
+/// compact height (`font_size * 1.25`) so the caret does not look oversized or
+/// press into the next line.
 fn shrink_blank_rows(
     job: &mut LayoutJob,
     text: &str,
     spans: &[Span],
     tokens: &Tokens,
+    font_size: f32,
     reveal: &Range<usize>,
 ) {
     let bytes = text.as_bytes();
@@ -90,7 +105,7 @@ fn shrink_blank_rows(
     // asking every span about every byte is quadratic on a large document.
     let code: Vec<Range<usize>> = spans
         .iter()
-        .filter(|span| span.style.code_block)
+        .filter(|span| span.style.code_block || span.style.front_matter)
         .map(|span| span.range.clone())
         .collect();
     let mut blank = Vec::new();
@@ -158,9 +173,11 @@ fn shrink_blank_rows(
             }
             if row < rows.len() && rows[row].0 == start && end == start + 1 {
                 let has_caret = reveal.start == start && reveal.end == start;
-                if !has_caret {
-                    format.line_height = Some(rows[row].1);
-                }
+                format.line_height = Some(if has_caret {
+                    font_size * CARET_BLANK_LINE_HEIGHT
+                } else {
+                    rows[row].1
+                });
                 row += 1;
             }
             sections.push(LayoutSection {
@@ -862,6 +879,7 @@ fn is_prefix(style: &Style) -> bool {
             && !style.link
             && !style.image
             && !style.code_block
+            && !style.front_matter
             && !style.thematic_break
             && !style.table_header
             && !style.table_cell
@@ -940,6 +958,11 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
         format.font_id = FontId::new(code_size, FontFamily::Monospace);
         format.line_height = Some(code_size * t.line_height_code);
     }
+    if markdown.front_matter {
+        format.font_id = FontId::new(code_size, FontFamily::Monospace);
+        format.line_height = Some(code_size * t.line_height_code);
+        format.color = style::color(c.text_secondary);
+    }
     if let Some(token) = markdown.code_token {
         format.color = code_color(c, token);
         if token == CodeToken::Comment {
@@ -981,7 +1004,9 @@ fn text_format(tokens: &Tokens, font_size: f32, markdown: Style) -> TextFormat {
         if !markdown.revealed {
             format.font_id.size = 1.0;
             format.color = Color32::TRANSPARENT;
-            if !markdown.code_block {
+            if markdown.front_matter {
+                format.line_height = Some(tokens.control.space_xs);
+            } else if !markdown.code_block {
                 format.line_height = Some(t.body * t.line_height_body);
             }
         }
@@ -1424,7 +1449,7 @@ mod tests {
     }
 
     #[test]
-    fn blank_line_with_caret_keeps_body_line_height() {
+    fn blank_line_with_caret_uses_compact_line_height() {
         let theme = tokens();
         let text = "intro\n\n1. item\n";
         let spans = markdown::spans(text);
@@ -1435,7 +1460,56 @@ mod tests {
         assert_eq!(line_height_at(&without_caret, at), theme.control.space_md);
 
         let with_caret = job_revealing(text, &spans, &theme, 16.0, 600.0, &(at..at));
-        assert_eq!(line_height_at(&with_caret, at), body_height);
+        let compact = line_height_at(&with_caret, at);
+        assert_eq!(compact, 16.0 * CARET_BLANK_LINE_HEIGHT);
+        assert!(compact >= 16.0 && compact < body_height);
+
+        let larger = job_revealing(text, &spans, &theme, 20.0, 600.0, &(at..at));
+        assert_eq!(line_height_at(&larger, at), 20.0 * CARET_BLANK_LINE_HEIGHT);
+
+        let heading_text = "intro\n\n# Heading\n";
+        let heading_spans = markdown::spans(heading_text);
+        let heading_at = blank_newlines(heading_text)[0];
+        let heading_caret = job_revealing(
+            heading_text,
+            &heading_spans,
+            &theme,
+            16.0,
+            600.0,
+            &(heading_at..heading_at),
+        );
+        assert_eq!(
+            line_height_at(&heading_caret, heading_at),
+            16.0 * CARET_BLANK_LINE_HEIGHT
+        );
+    }
+
+    #[test]
+    fn front_matter_collapses_delimiters_when_caret_is_outside() {
+        let theme = tokens();
+        let text = "---\ntitle: Hello\n---\nbody\n";
+        let spans = markdown::spans(text);
+
+        let outside = job_revealing(text, &spans, &theme, 16.0, 600.0, &(21..25));
+        let open_outside = outside
+            .sections
+            .iter()
+            .find(|s| s.byte_range == (0..4))
+            .expect("opening fence section");
+        assert_eq!(open_outside.format.color, Color32::TRANSPARENT);
+        assert_eq!(
+            open_outside.format.line_height,
+            Some(theme.control.space_xs)
+        );
+
+        let inside = job_revealing(text, &spans, &theme, 16.0, 600.0, &(4..16));
+        let open_inside = inside
+            .sections
+            .iter()
+            .find(|s| s.byte_range == (0..4))
+            .expect("opening fence section");
+        assert_ne!(open_inside.format.color, Color32::TRANSPARENT);
+        assert!(open_inside.format.font_id.size > 1.0);
     }
 
     #[test]

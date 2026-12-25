@@ -28,6 +28,7 @@ pub enum AlertKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     CodeBlock,
+    FrontMatter,
     BlockQuote,
     Alert(AlertKind),
     HeadingRule,
@@ -61,7 +62,8 @@ pub fn bands(
     tokens: &Tokens,
     tables: &[TableColumns],
 ) -> Vec<Band> {
-    let mut bands = code_bands(galley, spans, width, tokens);
+    let mut bands = front_matter_bands(galley, spans, width, tokens);
+    bands.extend(code_bands(galley, spans, width, tokens));
     bands.extend(quote_bands(galley, spans, width, tokens));
     let mut cursor = ByteCursor::new(galley.text());
     for span in spans {
@@ -127,6 +129,7 @@ fn inline_code_bands(galley: &Galley, spans: &[Span]) -> Vec<Band> {
             && !span.style.marker
             && !span.style.table_cell
             && !span.style.code_block
+            && !span.style.front_matter
     }) {
         let Some(start) = cursor.char_at(span.range.start) else {
             continue;
@@ -237,6 +240,35 @@ fn inline_code_bands(galley: &Galley, spans: &[Span]) -> Vec<Band> {
 /// theme's gutter, capped so bands never paint outside the page.
 fn band_padding(tokens: &Tokens) -> f32 {
     tokens.control.space_md.min(tokens.layout.content_pad_x)
+}
+
+/// One clean metadata card band for document-leading YAML front matter.
+fn front_matter_bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> Vec<Band> {
+    let pad = band_padding(tokens);
+    let mut range: Option<Range<usize>> = None;
+    for span in spans.iter().filter(|span| span.style.front_matter) {
+        range = Some(match range {
+            Some(cur) => cur.start.min(span.range.start)..cur.end.max(span.range.end),
+            None => span.range.clone(),
+        });
+    }
+    let Some(range) = range else {
+        return Vec::new();
+    };
+    let trimmed_end = galley.text().get(range.clone()).map_or(range.end, |s| {
+        range.start + s.trim_end_matches(['\r', '\n']).len()
+    });
+    let mut cursor = ByteCursor::new(galley.text());
+    let Some(rect) = span_rect_with(galley, &mut cursor, range.start..trimmed_end, width) else {
+        return Vec::new();
+    };
+    vec![Band {
+        kind: Kind::FrontMatter,
+        rect: Rect::from_min_max(
+            Pos2::new(-pad, rect.top()),
+            Pos2::new(width + pad, rect.bottom()),
+        ),
+    }]
 }
 
 /// The code block backdrops: every row of a block, widened into the gutter so
@@ -627,6 +659,42 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
                         tokens.control.border_width,
                         tint(style::color(colors.border)),
                     ),
+                );
+            }
+            Kind::FrontMatter => {
+                let rect = rect.expand2(vec2(0.0, tokens.control.space_sm));
+                let rounding = Rounding::same(tokens.control.radius_medium);
+                painter.rect_filled(
+                    rect,
+                    rounding,
+                    tint(style::color(colors.bg.mix(colors.surface_alt, 0.55))),
+                );
+                painter.rect_stroke(
+                    rect,
+                    rounding,
+                    Stroke::new(
+                        tokens.control.border_width,
+                        tint(style::color(colors.border)),
+                    ),
+                );
+                let accent_bar = Rect::from_min_max(
+                    Pos2::new(rect.left(), rect.top() + tokens.control.space_xs),
+                    Pos2::new(rect.left() + 3.0, rect.bottom() - tokens.control.space_xs),
+                );
+                painter.rect_filled(
+                    accent_bar,
+                    Rounding::same(1.5),
+                    tint(style::color(colors.accent.mix(colors.border, 0.55))),
+                );
+                painter.text(
+                    Pos2::new(
+                        rect.right() - tokens.control.space_sm,
+                        rect.top() + tokens.control.space_xs,
+                    ),
+                    Align2::RIGHT_TOP,
+                    "YAML",
+                    FontId::monospace((tokens.typography.caption * 0.9).max(9.0)),
+                    tint(style::color(colors.text_tertiary)),
                 );
             }
             Kind::BlockQuote => {
@@ -1765,6 +1833,20 @@ mod tests {
             rewrite_fence_language(untagged, 0, "bash").as_deref(),
             Some("  ~~~bash\nhi\n  ~~~\n")
         );
+    }
+
+    #[test]
+    fn front_matter_emits_single_card_band() {
+        let text = "---\ntitle: SodaMD\nauthor: Dev\n---\n\n# Body\n";
+        let spans = super::super::markdown::spans(text);
+        let galley = galley(text);
+        let cards: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens(), &[])
+            .into_iter()
+            .filter(|band| band.kind == Kind::FrontMatter)
+            .collect();
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].rect.left() < 0.0);
+        assert!(cards[0].rect.right() > WIDTH);
     }
 
     #[test]
