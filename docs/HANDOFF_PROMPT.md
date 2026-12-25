@@ -11,13 +11,14 @@
 
 **然后按这个顺序干活**：
 
-1. 依次跑四道门禁确认基线（`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo build --workspace`；当前 452 项测试全过、编译零错误）
+1. 依次跑四道门禁确认基线（`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo build --workspace`；当前 608 项测试通过、6 项忽略，编译零错误；6 项忽略都是手工 release 基准）
 2. 读 `docs/HANDOFF.md` 第八节的下一步建议，挑一项开工
 3. 改完跑四道门禁：`cargo fmt --all -- --check` + `cargo clippy --workspace --all-targets -- -D warnings` + `cargo test --workspace` + `cargo build --workspace`
 
 **分支与提交**（详见 `AGENTS.md` 第 9 节）：
 - 开工前 `git fetch origin`，从最新 `origin/develop` 创建分支（如 `git switch -c <type>/<short-name> origin/develop`），不要在 `main`/`develop` 上直接开发
 - 改动和提交留在分支；完成后合并回 `develop`，在 `develop` 上确认合并无误并通过四道门禁，之后才能合并回 `main`
+- GitHub 上的 `main` 受分支保护，直推会被拒绝：本地合并到 `main` 后，需从 `develop` 向 `main` 开 PR 并等必需检查 `CI gate` 通过再合并；`develop` 可直推
 - 只 `git add` 明确路径，禁止 `git add -A` / `git add .`；禁止 `git reset --hard`、`git checkout .`、`git clean -fd`、`git stash`、force push 与 `git commit --no-verify`
 
 **文档**：
@@ -41,3 +42,5 @@
 - Windows，Rust 1.100.1，cargo 在 `D:\develop\rust-tool\cargo\bin\`（PATH 可能没配，需要 `export PATH="/d/develop/rust-tool/cargo/bin:$PATH"`）
 - bash 的 `ls`/`grep`/`head`/`tail` 不在 PATH 上，要用 `/usr/bin/ls` 等绝对路径
 - 编辑文件用编辑工具，不要用 PowerShell 的 `Set-Content`（会写 BOM）
+- `git status` 可能因行尾把没改过的文件标成已修改（`core.autocrlf=true`，而文件被写成了 LF）：先看 `git diff`，为空就不是真改动
+- 本机能启动原生窗口（2026-12-26 实测），涉及界面的改动可以实机点验；启动时把 `SODAMD_CONFIG_DIR` 指向临时目录，免得改动真实的偏好设置

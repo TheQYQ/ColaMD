@@ -89,7 +89,7 @@ cargo test --workspace
 - 有 warning 就修，不要用 `#[allow]` 绕过（除非附注释说明理由）。
 - 报告门禁时必须给退出码，也要明说哪一门没跑。
 - 构建前先关掉正在运行的 `sodamd.exe`，否则 Windows 文件锁会报 `拒绝访问 (os error 5)`。
-- CI（`.github/workflows/ci.yml`）在 ubuntu 上跑 fmt，在 ubuntu 与 windows 上跑 clippy / test / build，并额外运行 `--locked` 的 release 测试、rustdoc（`-D warnings`）、MSRV 1.98、未使用依赖、actionlint、行覆盖率（≥75%）、依赖审计/许可证检查与 Windows 安装包干跑；`main` 的必需检查是聚合的 `CI gate`。CI 红与本地门禁红同等对待。
+- CI（`.github/workflows/ci.yml`）在 ubuntu 上跑 fmt，在 ubuntu 与 windows 上跑 clippy / test / build，并额外运行 `--locked` 的 release 测试、rustdoc（`-D warnings`）、MSRV 1.98、未使用依赖、actionlint、行覆盖率（≥76%）、依赖审计/许可证检查与 Windows 安装包干跑；`main` 的必需检查是聚合的 `CI gate`。CI 红与本地门禁红同等对待。
 - 依赖审计基线在 `deny.toml` 与 `.cargo/audit.toml`；新增漏洞忽略项必须写明原因并同步两处，unmaintained 忽略项只记入 `deny.toml`。
 
 ## 5. 开发流程
@@ -140,6 +140,8 @@ cargo test --workspace
 - **主题数量**：65 个预设由 `build.rs` 从 `assets/themes/` 生成（另有手写 Light/Dark）；移动/删除该目录会让生成的预设减少或归零，普通构建只发 `cargo:warning`，但 `cargo test` 会因 65 个预设的断言失败。
 - **GUI 自动化（本机）**：窗口坐标每次启动都变（先 `GetWindowRect`）；中文 IME 激活时 `SendKeys` 输入不可靠（用剪贴板粘贴）；截图用 Pillow `ImageGrab` 按窗口矩形；bash 单行命令里的 `$` 会被吞，PowerShell 脚本要写成 `.ps1` 文件执行。
 - **构建前关程序**：见第 4 节，Windows 会锁住 exe。
+- **行尾假阳性**：本机 `core.autocrlf=true`（检出为 CRLF），而 `.editorconfig` 要求 LF；被工具以 LF 重写的文件会被 `git status` 标成已修改，但 `git diff` 为空（索引按文件大小判断，LF 比 CRLF 每行少 1 字节）。`git diff` 确认为空后，对该路径 `git add` 只刷新索引里的缓存大小，不会暂存任何内容。
+- **实机验证可用**：本机能启动原生 `egui_glow` 窗口（2026-12-26 实测）；用 `SODAMD_CONFIG_DIR` 指向临时目录启动，就不会改动真实的 `preferences.json`。
 
 ## 9. Git 与多会话安全
 
@@ -158,6 +160,7 @@ cargo test --workspace
 2. 改动和提交留在该分支；完成后把分支合并回 `develop`，在 `develop` 上确认合并无误并通过四道门禁。
 3. `develop` 验证通过后，再把 `develop` 合并回 `main`；在 `develop` 合并验证前不得合并到 `main`。
 4. `main` 和 `develop` 只接收经过验证的合并，不绕过 `develop` 直接向 `main` 合并。
+5. GitHub 上的 `main` 受分支保护，直推会被拒绝（"Changes must be made through a pull request"）：本地合并后还要从 `develop` 向 `main` 开 PR，等必需检查 `CI gate` 通过再合并；`develop` 可以直推。
 
 ## 10. 团队与协作
 

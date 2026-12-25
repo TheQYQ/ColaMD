@@ -28,6 +28,33 @@ and this project adheres to
   unused-image asset scanning, PDF export/print rendering, and editor image
   decoding/downscaling, with paired EN/ZH status strings (`searching`,
   `exporting_pdf`, `scanning_assets`).
+- Editor context menu (cut, copy, paste, select all, Insert and Format
+  submenus, table row/column and alignment actions), a tab context menu
+  (Close Others, Close Saved, Copy Path), and drag-to-reorder document tabs.
+- A floating format strip above a non-empty selection (bold, italic,
+  strikethrough, inline code, inline math, link), hidden while an IME
+  composition is active.
+- A `/` slash quick-insert popup at the start of a line for headings, lists,
+  task lists, blockquotes, code blocks, math blocks, tables, horizontal rules
+  and images; it stays inactive inside fenced code and YAML front matter.
+- Code-block controls: a clickable language chip that rewrites the fence
+  language and a hover-revealed Copy button; a table toolbar for adding and
+  deleting rows and columns and setting column alignment.
+- An interactive status bar: click the line-ending badge to switch LF/CRLF and
+  the zoom badge to reset the zoom to 100%.
+- Link tooltips showing the destination on hover, an outline that follows the
+  viewport once the caret leaves it, and scrolling past the end of the page.
+- GFM alert blockquotes (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`,
+  `[!CAUTION]`) drawn as alert bands, and YAML front matter drawn as a
+  metadata card with highlighted keys and values.
+- Smart selection wrapping: typing `` ` ``, `*`, `~`, `$`, `"`, `[` or `(`
+  around a non-empty selection wraps it, and pasting a web URL over a
+  single-line selection turns it into a link.
+- Native window behavior on Windows: resize borders, an Aero Snap caption and
+  a DWM drop shadow for the borderless window, through a Win32 non-client
+  subclass in `chrome.rs`.
+- The Windows installer removes the legacy `ColaMD.exe`, its shortcuts and the
+  `ColaMD.Markdown` file-association entries when upgrading.
 
 ### Changed
 
@@ -46,6 +73,15 @@ and this project adheres to
   missing-glyph boxes for non-GB2312 Simplified names and Traditional Chinese
   in both the editor and exported PDFs (`assets/fonts/gbk-subset.txt`,
   release binary `17,524,224 → 28,074,496 B`, `+10.06 MiB`).
+- Blank lines holding the caret use a compact line height (`font_size × 1.25`)
+  instead of the full body line height.
+- The IME composition guard covers Microsoft Pinyin sequences (arrow-key
+  candidate selection with Enter commit, Escape on an empty preedit, and
+  continuous whole-sentence commits).
+- Synchronized the documentation with the code as of `4067a4f`: the command
+  palette size (75 commands), the CI line-coverage threshold (76%), the
+  trilingual installer wizard, the 608-test baseline, and where undo/redo
+  lives.
 
 ### Fixed
 
@@ -73,6 +109,14 @@ and this project adheres to
   parsing, shortcut sheet `"Export PDF"` row, high-DPI scrollable settings
   dialog, folder search unsearched empty state, command palette arrow-key
   scrolling, and menu label truncation before shortcuts.
+- Ctrl+wheel zoom advances in discrete 10% steps read from the raw events,
+  instead of dozens of fractional zoom calls per notch through egui's
+  multi-frame wheel smoothing.
+- Inline-code pills no longer overlap neighbouring pills or adjacent lines.
+- Empty fenced code blocks and blocks with trailing blank lines stay one
+  contiguous band; a code block inserted with an empty selection is isolated
+  from neighbouring blocks by blank lines, and a code-block band no longer
+  bleeds over the list item that follows it.
 
 ## [0.4.0] - 2026-12-24
 
