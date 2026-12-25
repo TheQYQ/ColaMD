@@ -185,10 +185,20 @@ fn band_padding(tokens: &Tokens) -> f32 {
 fn code_bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> Vec<Band> {
     let pad = band_padding(tokens);
     let mut cursor = ByteCursor::new(galley.text());
-    let mut rects: Vec<Rect> = spans
-        .iter()
-        .filter(|span| span.style.code_block)
-        .filter_map(|span| span_rect_with(galley, &mut cursor, span.range.clone(), width))
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for span in spans.iter().filter(|span| span.style.code_block) {
+        if let Some(last) = merged
+            .last_mut()
+            .filter(|prev| span.range.start <= prev.end)
+        {
+            last.end = last.end.max(span.range.end);
+        } else {
+            merged.push(span.range.clone());
+        }
+    }
+    let mut rects: Vec<Rect> = merged
+        .into_iter()
+        .filter_map(|range| span_rect_with(galley, &mut cursor, range, width))
         .collect();
     rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
     let mut bands: Vec<Band> = Vec::new();
