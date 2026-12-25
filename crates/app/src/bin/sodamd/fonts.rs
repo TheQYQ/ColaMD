@@ -19,13 +19,17 @@ macro_rules! embedded {
 }
 
 /// Registers the embedded fonts under every family the UI uses.
+///
+/// The Chinese faces are subsets: they carry the GB2312 hanzi and the symbols
+/// the app draws, not the whole 10 MB face. `assets/fonts/README.md` explains
+/// the character set and how to ship the full face instead.
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::empty();
     for (key, data) in [
         ("Inter", embedded!("Inter-Regular.ttf")),
         ("Inter Bold", embedded!("Inter-Bold.ttf")),
-        ("Noto Sans SC", embedded!("NotoSansSC-Regular.ttf")),
-        ("Noto Sans SC Bold", embedded!("NotoSansSC-Bold.ttf")),
+        ("Noto Sans SC", embedded!("NotoSansSC-Regular.subset.ttf")),
+        ("Noto Sans SC Bold", embedded!("NotoSansSC-Bold.subset.ttf")),
         ("JetBrains Mono", embedded!("JetBrainsMono-Regular.ttf")),
         ("Noto Emoji", embedded!("NotoEmoji-Regular.ttf")),
     ] {
