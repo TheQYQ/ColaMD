@@ -11,7 +11,7 @@ Do **not** open a public issue for an undisclosed vulnerability.
 
 Use GitHub's private vulnerability reporting on this repository
 (`Security` tab → `Report a vulnerability`, or
-<https://github.com/TheQYQ/ColaMD/security/advisories/new>). Please include:
+<https://github.com/TheQYQ/SodaMD/security/advisories/new>). Please include:
 
 - the affected version or commit,
 - a description of the issue and its impact,

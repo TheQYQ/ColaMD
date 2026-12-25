@@ -19,9 +19,9 @@ AppName=SodaMD
 AppVersion={#AppVersion}
 AppVerName=SodaMD {#AppVersion}
 AppPublisher=TheQYQ
-AppPublisherURL=https://github.com/TheQYQ/ColaMD
-AppSupportURL=https://github.com/TheQYQ/ColaMD/issues
-AppUpdatesURL=https://github.com/TheQYQ/ColaMD/releases
+AppPublisherURL=https://github.com/TheQYQ/SodaMD
+AppSupportURL=https://github.com/TheQYQ/SodaMD/issues
+AppUpdatesURL=https://github.com/TheQYQ/SodaMD/releases
 DefaultDirName={autopf}\SodaMD
 ; Always let the user confirm or change the destination, including upgrades.
 DisableDirPage=no

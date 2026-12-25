@@ -1,6 +1,6 @@
 # SodaMD
 
-[![CI](https://github.com/TheQYQ/ColaMD/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/TheQYQ/ColaMD/actions/workflows/ci.yml)
+[![CI](https://github.com/TheQYQ/SodaMD/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/TheQYQ/SodaMD/actions/workflows/ci.yml)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 **简体中文** | [English](README.en.md)
