@@ -123,7 +123,7 @@ cargo test --workspace
 
 改动类型 → 先看哪里（路径相对仓库根目录）：
 
-- 应用壳各模块 → `crates/app/src/bin/sodamd/`；内嵌字体在 `fonts.rs`，token 到 egui 样式的映射在 `style.rs`，编辑器在 `editor/`（绘制 `view.rs`、装饰 `decorations.rs`、列布局 `layout.rs`）
+- 应用壳各模块 → `crates/app/src/bin/sodamd/`；内嵌字体在 `fonts.rs`，token 到 egui 样式的映射在 `style.rs`，模态对话框与浮层窗口在 `dialogs.rs`，菜单栏与菜单在 `menus.rs`，编辑器在 `editor/`（绘制 `view.rs`、装饰 `decorations.rs`、列布局 `layout.rs`）
 - 设计 token（亮暗两套的颜色/字号/间距）→ `crates/theme/src/lib.rs` 的 `Tokens`
 - 界面文案、中英文 → `crates/app/src/i18n.rs`（字段 + `EN`/`ZH` 两份静态表）
 - 一致性块树 → `crates/document/src/lib.rs`；大纲 → `outline.rs`；版本历史 → `history.rs`（编辑器 undo/redo 用 egui 的 `TextEdit` undoer，在 `crates/app/src/bin/sodamd/editor/view.rs`）
