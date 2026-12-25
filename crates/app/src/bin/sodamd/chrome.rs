@@ -46,10 +46,10 @@ mod win {
     /// `GWL_EXSTYLE`.
     const EXSTYLE: i32 = -20;
     /// `WS_EX_TOOLWINDOW`: winit's invisible event-target window carries it.
-    const TOOLWINDOW: isize = 0x80;
+    const TOOLWINDOW: i32 = 0x80;
 
     unsafe extern "system" {
-        fn GetWindowLongW(hwnd: Hwnd, index: i32) -> isize;
+        fn GetWindowLongW(hwnd: Hwnd, index: i32) -> i32;
         fn EnumWindows(callback: extern "system" fn(Hwnd, isize) -> i32, data: isize) -> i32;
         fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
         fn IsWindowVisible(hwnd: Hwnd) -> i32;
@@ -124,16 +124,23 @@ mod win {
         value.encode_wide().chain(std::iter::once(0)).collect()
     }
 
+    fn strip_verbatim_prefix(path: &Path) -> std::borrow::Cow<'_, OsStr> {
+        let s = path.as_os_str();
+        if let Some(text) = s.to_str()
+            && let Some(rest) = text.strip_prefix(r"\\?\")
+            && !rest.starts_with(r"UNC\")
+            && !rest.starts_with(r"unc\")
+        {
+            return std::borrow::Cow::Owned(OsStr::new(rest).to_os_string());
+        }
+        std::borrow::Cow::Borrowed(s)
+    }
+
     /// ShellExecute returns a value <= 32 when no print handler accepted.
     pub fn print_pdf(path: &Path) -> Result<(), super::PrintError> {
         let operation = wide(OsStr::new("print"));
-        let file = path
-            .canonicalize()
-            .unwrap_or_else(|_| path.to_path_buf())
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect::<Vec<_>>();
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let file = wide(&strip_verbatim_prefix(&canonical));
         // SAFETY: both UTF-16 buffers are NUL-terminated and live through the
         // call; null parent/parameters/directory pointers are accepted by
         // ShellExecuteW for this operation.
@@ -151,6 +158,23 @@ mod win {
             Ok(())
         } else {
             Err(super::PrintError::Shell)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::path::Path;
+
+        #[test]
+        fn strip_verbatim_prefix_removes_drive_prefix_only() {
+            assert_eq!(
+                &*super::strip_verbatim_prefix(Path::new(r"\\?\C:\temp\a.pdf")),
+                Path::new(r"C:\temp\a.pdf").as_os_str()
+            );
+            assert_eq!(
+                &*super::strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share\a.pdf")),
+                Path::new(r"\\?\UNC\server\share\a.pdf").as_os_str()
+            );
         }
     }
 }
