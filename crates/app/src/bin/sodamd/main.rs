@@ -1987,13 +1987,27 @@ impl Shell {
                 .tab_index(*id)
                 .filter(|&index| self.tabs[index].is_dirty()),
             Pending::Quit => self.tabs.iter().position(Tab::is_dirty),
-            Pending::Delete(path) => self.tabs.iter().position(|tab| {
-                tab.is_dirty() && tab.path.as_ref().is_some_and(|open| open.starts_with(path))
-            }),
+            Pending::Delete(path) => self.dirty_under(path).next(),
             Pending::Reload(id) => self
                 .tab_index(*id)
                 .filter(|&index| self.tabs[index].is_dirty()),
         }
+    }
+
+    /// Indexes of the unsaved tabs holding a file under `path`.
+    fn dirty_under<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = usize> + 'a {
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, tab)| {
+                (tab.is_dirty() && tab.path.as_ref().is_some_and(|open| open.starts_with(path)))
+                    .then_some(index)
+            })
+    }
+
+    /// Whether any unsaved tab holds a file under `path`.
+    fn has_dirty_under(&self, path: &Path) -> bool {
+        self.dirty_under(path).next().is_some()
     }
 
     /// Carries out what the prompt was waiting for.
@@ -2005,7 +2019,14 @@ impl Shell {
                 }
             }
             Some(Pending::Quit) => ctx.send_viewport_cmd(ViewportCommand::Close),
-            Some(Pending::Delete(path)) => self.tree_delete = Some(path),
+            Some(Pending::Delete(path)) => {
+                // Each unsaved tab under the folder gets its own answer first.
+                if self.has_dirty_under(&path) {
+                    self.prompt = Some(Pending::Delete(path));
+                } else {
+                    self.tree_delete = Some(path);
+                }
+            }
             Some(Pending::Reload(id)) => {
                 if let Some(index) = self.tab_index(id) {
                     self.reload(index, ctx);
@@ -3243,15 +3264,8 @@ impl Shell {
                 self.tree_focus = true;
             }
             Some(TreeMenu::Delete(path)) => {
-                // A tab with unsaved edits asks before its file goes.
-                let dirty = self.tabs.iter().any(|tab| {
-                    tab.is_dirty()
-                        && tab
-                            .path
-                            .as_ref()
-                            .is_some_and(|open| open.starts_with(&path))
-                });
-                if dirty {
+                // Tabs with unsaved edits ask before their files go.
+                if self.has_dirty_under(&path) {
                     self.prompt = Some(Pending::Delete(path));
                 } else {
                     self.tree_delete = Some(path);
@@ -6999,6 +7013,47 @@ mod tests {
         assert_eq!(disk.as_deref(), Some("updated"));
         assert!(shell.prompt.is_none());
         assert_eq!(shell.tree_delete, Some(path));
+    }
+
+    #[test]
+    fn pending_delete_prompts_for_every_dirty_tab_under_the_folder() {
+        let dir = std::env::temp_dir().join(format!(
+            "sodamd-pending-delete-many-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let first = dir.join("one.md");
+        let second = dir.join("two.md");
+        std::fs::write(&first, "one").expect("seed file");
+        std::fs::write(&second, "two").expect("seed file");
+        let folder = tabs::plain(&dir);
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(first.clone());
+        shell.open_file(second.clone());
+        for tab in &mut shell.tabs {
+            tab.text.push_str(" edited");
+            tab.edited();
+        }
+        shell.prompt = Some(Pending::Delete(folder.clone()));
+        let ctx = egui::Context::default();
+
+        // "Don't save" on the first tab keeps the prompt for the second.
+        shell.tabs[0].discard();
+        shell.resolve_prompt(&ctx);
+        assert!(shell.prompt == Some(Pending::Delete(folder.clone())));
+        assert!(shell.tree_delete.is_none());
+
+        shell.tabs[1].discard();
+        shell.resolve_prompt(&ctx);
+        assert!(shell.prompt.is_none());
+        assert!(shell.tree_delete == Some(folder));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
