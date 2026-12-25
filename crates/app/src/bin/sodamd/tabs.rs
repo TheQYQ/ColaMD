@@ -200,6 +200,11 @@ impl Tab {
         self.rearm();
     }
 
+    /// Stops watching the file so Windows lets a parent folder be renamed or deleted.
+    pub fn disarm(&mut self) {
+        self.watcher = None;
+    }
+
     /// Starts watching the file afresh, dropping any pending events.
     pub fn rearm(&mut self) {
         self.watcher = self.path.as_deref().and_then(|path| match &self.wake {

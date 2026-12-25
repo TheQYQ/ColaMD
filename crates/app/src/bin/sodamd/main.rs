@@ -58,6 +58,9 @@ const INDENT: usize = 2;
 const FONT_SIZE_RANGE: RangeInclusive<f32> = 8.0..=32.0;
 
 fn clamp_font_size(size: f32) -> f32 {
+    if !size.is_finite() {
+        return 16.0;
+    }
     size.clamp(*FONT_SIZE_RANGE.start(), *FONT_SIZE_RANGE.end())
 }
 
@@ -69,8 +72,53 @@ const ZOOM_STEP: f32 = 0.1;
 
 /// Rounding keeps repeated steps and wheel deltas from accumulating float noise.
 fn clamp_zoom_factor(factor: f32) -> f32 {
+    if !factor.is_finite() {
+        return 1.0;
+    }
     let clamped = factor.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
     (clamped * 1000.0).round() / 1000.0
+}
+
+fn clamp_pref_line_height(value: f32) -> f32 {
+    if !value.is_finite() {
+        return sodamd_config::Preferences::default().line_height;
+    }
+    value.clamp(1.2, 2.4)
+}
+
+fn clamp_pref_content_width(value: f32) -> f32 {
+    if !value.is_finite() {
+        return sodamd_config::Preferences::default().content_width;
+    }
+    value.clamp(480.0, 1280.0)
+}
+
+fn clamp_window_size(size: Option<(f32, f32)>) -> egui::Vec2 {
+    match size {
+        Some((w, h)) if w.is_finite() && h.is_finite() => {
+            egui::vec2(w.clamp(640.0, 7680.0), h.clamp(400.0, 4320.0))
+        }
+        _ => egui::vec2(1040.0, 807.0),
+    }
+}
+
+/// Returns `true` when `name` is a single normal path component with no separators.
+fn valid_tree_name(name: &str) -> bool {
+    if name.contains(['/', '\\']) {
+        return false;
+    }
+    let mut components = Path::new(name).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none()
+}
+
+/// Remaps `entry` when it equals `from` or lives under directory `from`.
+fn remap_path_prefix(entry: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    if entry == from {
+        Some(to.to_path_buf())
+    } else {
+        entry.strip_prefix(from).ok().map(|rel| to.join(rel))
+    }
 }
 
 /// The name field of the tree's new-file/new-folder/rename dialog.
@@ -584,6 +632,8 @@ struct Shell {
     error: Option<(PathBuf, String)>,
     /// A file changed on disk while its tab had unsaved edits.
     conflict: Option<PathBuf>,
+    /// Additional dirty tabs with disk conflicts waiting behind `conflict`.
+    pending_conflicts: std::collections::VecDeque<PathBuf>,
     /// A tree change waiting for its name.
     tree_edit: Option<TreeEdit>,
     /// Asks for the keyboard focus in the tree edit dialog.
@@ -685,10 +735,11 @@ impl Shell {
     /// A fresh shell with no documents; [`Shell::new`] restores the session.
     fn blank(mut prefs: sodamd_config::Preferences) -> Self {
         prefs.zoom_factor = clamp_zoom_factor(prefs.zoom_factor);
+        prefs.font_size = clamp_font_size(prefs.font_size);
+        prefs.line_height = clamp_pref_line_height(prefs.line_height);
+        prefs.content_width = clamp_pref_content_width(prefs.content_width);
         let tokens = Tokens::preset(&prefs.theme).unwrap_or_else(Tokens::light);
-        let window_size = prefs
-            .window_size
-            .map_or(egui::vec2(1040.0, 807.0), |(w, h)| egui::vec2(w, h));
+        let window_size = clamp_window_size(prefs.window_size);
         let (font_size, line_height, content_width) =
             (prefs.font_size, prefs.line_height, prefs.content_width);
         Self {
@@ -719,6 +770,7 @@ impl Shell {
             prompt: None,
             error: None,
             conflict: None,
+            pending_conflicts: std::collections::VecDeque::new(),
             tree_edit: None,
             tree_focus: false,
             tree_delete: None,
@@ -1219,20 +1271,42 @@ impl Shell {
         self.persist();
     }
 
+    /// Promotes the next queued conflict whose tab is still open and dirty.
+    pub(crate) fn promote_next_conflict(&mut self) {
+        while self.conflict.is_none() {
+            let Some(next) = self.pending_conflicts.pop_front() else {
+                break;
+            };
+            let still_dirty = self
+                .tabs
+                .iter()
+                .any(|tab| tab.is_dirty() && tab.path.as_deref() == Some(next.as_path()));
+            if still_dirty {
+                self.conflict = Some(next);
+            }
+        }
+    }
+
     /// Takes in files that changed on disk: a tab without edits reloads, a
-    /// tab with edits asks first.
+    /// tab with edits asks first (queueing additional dirty conflicts).
     fn check_external_change(&mut self, ctx: &egui::Context) {
         for index in 0..self.tabs.len() {
             if !self.tabs[index].externally_modified() {
                 continue;
             }
             if self.tabs[index].is_dirty() {
-                self.conflict = self.tabs[index].path.clone();
+                if let Some(path) = self.tabs[index].path.clone() {
+                    if self.conflict.as_deref() != Some(path.as_path())
+                        && !self.pending_conflicts.iter().any(|queued| queued == &path)
+                    {
+                        self.pending_conflicts.push_back(path);
+                    }
+                }
             } else {
                 self.reload(index, ctx);
             }
-            return;
         }
+        self.promote_next_conflict();
     }
 
     /// Reads a tab's file again, replacing its text.
@@ -1532,6 +1606,18 @@ impl Shell {
         if name.is_empty() {
             return;
         }
+        if !valid_tree_name(name) {
+            let base = match &edit {
+                TreeEdit::NewFile { dir, .. } | TreeEdit::NewFolder { dir, .. } => dir.clone(),
+                TreeEdit::Rename { path, .. } => path.clone(),
+            };
+            self.error = Some((
+                base,
+                io::Error::new(io::ErrorKind::InvalidInput, format!("invalid name: {name}"))
+                    .to_string(),
+            ));
+            return;
+        }
         match edit {
             TreeEdit::NewFile { dir, .. } => {
                 let path = dir.join(name);
@@ -1558,23 +1644,53 @@ impl Shell {
                 if to == path {
                     return;
                 }
+                let moving: Vec<(usize, PathBuf)> = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, tab)| {
+                        tab.path
+                            .as_deref()
+                            .and_then(|open| remap_path_prefix(open, &path, &to))
+                            .map(|moved| (index, moved))
+                    })
+                    .collect();
+                // Windows directory watchers hold a handle inside watched folders,
+                // blocking parent folder renames until dropped.
+                for &(index, _) in &moving {
+                    self.tabs[index].disarm();
+                }
                 match sodamd_fs::rename_path(&path, &to) {
                     Ok(()) => {
-                        for tab in &mut self.tabs {
-                            if tab.path.as_deref() == Some(path.as_path()) {
-                                tab.moved_to(to.clone());
+                        for (index, moved) in moving {
+                            self.tabs[index].moved_to(moved);
+                        }
+                        self.expanded = self
+                            .expanded
+                            .iter()
+                            .map(|entry| {
+                                remap_path_prefix(entry, &path, &to)
+                                    .unwrap_or_else(|| entry.clone())
+                            })
+                            .collect();
+                        let mut recent_changed = false;
+                        for recent in &mut self.prefs.recent_files {
+                            if let Some(moved) = remap_path_prefix(Path::new(recent), &path, &to) {
+                                *recent = moved.to_string_lossy().into_owned();
+                                recent_changed = true;
                             }
                         }
-                        let from = path.to_string_lossy().into_owned();
-                        let into = to.to_string_lossy().into_owned();
-                        for recent in &mut self.prefs.recent_files {
-                            if *recent == from {
-                                *recent = into.clone();
-                            }
+                        if recent_changed {
+                            self.persist();
                         }
                         self.refresh_tree();
                     }
-                    Err(error) => self.error = Some((path, error.to_string())),
+                    Err(error) => {
+                        for (index, _) in moving {
+                            self.tabs[index].rearm();
+                        }
+                        self.error = Some((path, error.to_string()));
+                    }
                 }
             }
         }
@@ -1583,23 +1699,36 @@ impl Shell {
     /// Deletes a path from the folder tree and closes the tabs it held.
     fn delete_tree_path(&mut self, path: PathBuf) {
         self.tree_delete = None;
+        let affected: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| {
+                tab.path
+                    .as_ref()
+                    .is_some_and(|open| open.starts_with(&path))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        for &index in &affected {
+            self.tabs[index].disarm();
+        }
         match sodamd_fs::delete_path(&path) {
             Ok(()) => {
-                for index in (0..self.tabs.len()).rev() {
-                    if self.tabs[index]
-                        .path
-                        .as_ref()
-                        .is_some_and(|open| open.starts_with(&path))
-                    {
-                        self.remove_tab(index);
-                    }
+                for &index in affected.iter().rev() {
+                    self.remove_tab(index);
                 }
                 self.prefs
                     .recent_files
                     .retain(|entry| !Path::new(entry).starts_with(&path));
                 self.refresh_tree();
             }
-            Err(error) => self.error = Some((path, error.to_string())),
+            Err(error) => {
+                for index in affected {
+                    self.tabs[index].rearm();
+                }
+                self.error = Some((path, error.to_string()));
+            }
         }
     }
 
@@ -5188,6 +5317,118 @@ mod tests {
         assert_eq!(clamp_zoom_factor(0.25), 0.5);
         assert_eq!(clamp_zoom_factor(1.23456), 1.235);
         assert_eq!(clamp_zoom_factor(3.0), 2.0);
+        assert_eq!(clamp_zoom_factor(f32::NAN), 1.0);
+        assert_eq!(clamp_zoom_factor(f32::INFINITY), 1.0);
+    }
+
+    #[test]
+    fn blank_shell_clamps_corrupt_preferences() {
+        let defaults = sodamd_config::Preferences::default();
+        let prefs = sodamd_config::Preferences {
+            font_size: f32::NAN,
+            line_height: 99.0,
+            content_width: 10.0,
+            zoom_factor: f32::NEG_INFINITY,
+            window_size: Some((100.0, f32::NAN)),
+            ..defaults.clone()
+        };
+        let shell = Shell::blank(prefs);
+        assert_eq!(shell.font_size, 16.0);
+        assert_eq!(shell.line_height, 2.4);
+        assert_eq!(shell.content_width, 480.0);
+        assert_eq!(shell.prefs.zoom_factor, 1.0);
+        assert_eq!(shell.window_size, egui::vec2(1040.0, 807.0));
+    }
+
+    #[test]
+    fn tree_edit_rejects_traversal_and_separators() {
+        let root = std::env::temp_dir().join(format!("sodamd-tree-val-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        for bad in ["../evil.md", "a/b.md", "a\\b.md", ".", ".."] {
+            shell.error = None;
+            shell.apply_tree_edit(
+                TreeEdit::NewFile {
+                    dir: root.clone(),
+                    name: String::new(),
+                },
+                bad,
+            );
+            assert!(shell.error.is_some(), "expected rejection for {bad:?}");
+        }
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn folder_rename_remaps_descendant_tab_expanded_and_recent() {
+        let root = std::env::temp_dir().join(format!("sodamd-tree-ren-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let old_dir = root.join("old");
+        let sub = old_dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let root = tabs::plain(&root);
+        let old_dir = root.join("old");
+        let sub = old_dir.join("sub");
+        let doc = sub.join("note.md");
+        std::fs::write(&doc, "hello").unwrap();
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(doc.clone());
+        shell.expanded.insert(old_dir.clone());
+        shell.expanded.insert(sub.clone());
+
+        shell.apply_tree_edit(
+            TreeEdit::Rename {
+                path: old_dir.clone(),
+                name: "old".into(),
+            },
+            "new",
+        );
+        let new_dir = root.join("new");
+        let expected_doc = new_dir.join("sub").join("note.md");
+        assert_eq!(shell.tabs[0].path.as_deref(), Some(expected_doc.as_path()));
+        assert!(shell.expanded.contains(&new_dir));
+        assert!(shell.expanded.contains(&new_dir.join("sub")));
+        assert!(!shell.expanded.contains(&old_dir));
+        assert_eq!(
+            shell.prefs.recent_files.first().map(String::as_str),
+            Some(expected_doc.to_string_lossy().as_ref())
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn multiple_external_conflicts_queue_and_promote_in_order() {
+        let root = std::env::temp_dir().join(format!("sodamd-conflict-q-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = tabs::plain(&root);
+        let a = root.join("a.md");
+        let b = root.join("b.md");
+        std::fs::write(&a, "a1").unwrap();
+        std::fs::write(&b, "b1").unwrap();
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(a.clone());
+        shell.open_file(b.clone());
+        shell.tabs[0].edited();
+        shell.tabs[1].edited();
+
+        shell.pending_conflicts.push_back(a.clone());
+        shell.pending_conflicts.push_back(b.clone());
+        shell.promote_next_conflict();
+        assert_eq!(shell.conflict.as_deref(), Some(a.as_path()));
+
+        shell.conflict = None;
+        shell.promote_next_conflict();
+        assert_eq!(shell.conflict.as_deref(), Some(b.as_path()));
+
+        shell.conflict = None;
+        shell.promote_next_conflict();
+        assert_eq!(shell.conflict, None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

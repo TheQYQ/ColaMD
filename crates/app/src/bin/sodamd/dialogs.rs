@@ -192,6 +192,7 @@ fn conflict(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
                 shell.tabs[index].rearm();
             }
         }
+        shell.promote_next_conflict();
     }
 }
 
