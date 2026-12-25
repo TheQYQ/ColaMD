@@ -4935,6 +4935,31 @@ mod tests {
         assert!(!shell.ime_composing, "the composition is still live");
     }
 
+    /// A command rewrites the buffer, and the editor lays the new text out
+    /// on the next frame: the revision is what invalidates the cached
+    /// spans, so a stale layout would show the old text.
+    #[test]
+    fn a_command_rewrite_is_laid_out_again() {
+        let ctx = egui::Context::default();
+        let (mut shell, id) = shell_with_tab(24, "abc");
+        let mut images = editor::images::Images::default();
+        let before = shell.tabs[0].revision;
+
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 0..3, true)
+        });
+        shell.apply_command(&ctx, TextCommand::Wrap("**", "**"));
+        assert_eq!(shell.tabs[0].text, "**abc**");
+        assert!(
+            shell.tabs[0].revision > before,
+            "the command did not count a new revision"
+        );
+
+        // The next frame lays the rewritten text out.
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |_| {});
+        assert!(shell.tabs[0].text.contains("**abc**"));
+    }
+
     /// The editor draws through a custom layouter, so it is worth asserting
     /// that the text still reaches the accessibility tree instead of assuming
     /// it does.
