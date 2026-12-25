@@ -170,7 +170,7 @@ enum SidebarTab {
 enum Pending {
     Close(u64),
     Quit,
-    /// Delete this path once its unsaved tabs are settled.
+    /// Open the delete confirmation once this path's unsaved tabs are settled.
     Delete(PathBuf),
     /// Read this tab's file again once its unsaved changes are settled.
     Reload(u64),
@@ -1450,7 +1450,7 @@ impl Shell {
                 }
             }
             Some(Pending::Quit) => ctx.send_viewport_cmd(ViewportCommand::Close),
-            Some(Pending::Delete(path)) => self.delete_tree_path(path),
+            Some(Pending::Delete(path)) => self.tree_delete = Some(path),
             Some(Pending::Reload(id)) => {
                 if let Some(index) = self.tab_index(id) {
                     self.reload(index, ctx);
@@ -5921,5 +5921,37 @@ mod tests {
             shell.shortcuts(ctx);
         });
         assert_eq!(shell.tabs.len(), 2);
+    }
+
+    #[test]
+    fn pending_delete_transitions_to_delete_confirmation() {
+        let dir = std::env::temp_dir().join(format!(
+            "sodamd-pending-delete-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("note.md");
+        std::fs::write(&path, "original").expect("seed file");
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(path.clone());
+        shell.tabs[0].text = "updated".to_owned();
+        shell.tabs[0].edited();
+        shell.prompt = Some(Pending::Delete(path.clone()));
+
+        let ctx = egui::Context::default();
+        shell.save_prompted(&ctx, 0);
+
+        let exists = path.exists();
+        let disk = std::fs::read_to_string(&path).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(exists, "saving a dirty file must not delete it immediately");
+        assert_eq!(disk.as_deref(), Some("updated"));
+        assert!(shell.prompt.is_none());
+        assert_eq!(shell.tree_delete, Some(path));
     }
 }
