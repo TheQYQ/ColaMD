@@ -1063,6 +1063,9 @@ impl Shell {
         let id = editor::edit_id(tab.id);
         let selection = editor::selection(ctx, id);
         let outcome = match command {
+            TextCommand::Wrap("```\n", "\n```") if selection.is_empty() => Some(
+                commands::insert_block(&tab.text, selection, "```\n\n```", 4),
+            ),
             TextCommand::Wrap(prefix, suffix) => {
                 Some(commands::toggle_wrap(&tab.text, selection, prefix, suffix))
             }
@@ -4897,6 +4900,28 @@ mod tests {
         // The mapped parameters are the ones the command functions expect.
         let outcome = commands::toggle_wrap("abc", 0..3, "**", "**");
         assert_eq!(outcome.text, "**abc**");
+    }
+
+    #[test]
+    fn code_block_inserts_on_own_lines_when_empty_and_wraps_selection() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(40, "hello world");
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 5..5, true)
+        });
+        shell.apply_command(&ctx, Command::CodeBlock.text_command().unwrap());
+        assert_eq!(shell.tabs[0].text, "hello\n```\n\n```\n world");
+        let sel = editor::selection(&ctx, id);
+        let caret_byte = byte_range(&shell.tabs[0].text, sel).start;
+        assert_eq!(&shell.tabs[0].text[caret_byte..caret_byte + 1], "\n");
+
+        let (mut shell2, id2) = shell_with_tab(41, "let x = 1;");
+        editor_frame(&ctx, &mut shell2, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id2, 0..10, true)
+        });
+        shell2.apply_command(&ctx, Command::CodeBlock.text_command().unwrap());
+        assert_eq!(shell2.tabs[0].text, "```\nlet x = 1;\n```");
     }
 
     /// Every command is either mapped to a text edit or handled by
