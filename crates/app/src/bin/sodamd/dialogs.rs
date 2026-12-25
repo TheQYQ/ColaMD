@@ -935,7 +935,13 @@ impl Shell {
                     }
                 });
                 ui.add_space(control.space_sm);
-                if self.search.query.trim().is_empty()
+                if self.search.searching {
+                    ui.add_space(control.space_xl);
+                    ui.vertical_centered(|ui| {
+                        dialog_copy(ui, tokens, s.searching);
+                    });
+                    ui.add_space(control.space_xl);
+                } else if self.search.query.trim().is_empty()
                     || self.search.searched.as_deref() != Some(self.search.query.trim())
                 {
                     ui.add_space(control.space_xl);

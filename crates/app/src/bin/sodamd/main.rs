@@ -30,7 +30,11 @@ use std::{
     io,
     ops::{Range, RangeInclusive},
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{self, AtomicBool},
+        mpsc,
+    },
 };
 
 use eframe::egui::text::{LayoutJob, TextWrapping};
@@ -571,7 +575,6 @@ struct Palette {
 }
 
 /// Search across every text file of the open folder.
-#[derive(Default)]
 struct FolderSearch {
     open: bool,
     query: String,
@@ -581,6 +584,49 @@ struct FolderSearch {
     hits: Vec<(PathBuf, usize, String)>,
     /// Asks for the keyboard focus after opening.
     focus: bool,
+    /// Monotonic id used to discard stale background search results.
+    generation: u64,
+    /// True while a background search thread is running.
+    searching: bool,
+    /// Cancellation flag shared with the active background search worker.
+    cancel: Arc<AtomicBool>,
+}
+
+impl Default for FolderSearch {
+    fn default() -> Self {
+        Self {
+            open: false,
+            query: String::new(),
+            searched: None,
+            hits: Vec::new(),
+            focus: false,
+            generation: 0,
+            searching: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+/// Completed work sent back from background threads to the UI thread.
+enum BackgroundResult {
+    FolderSearch {
+        generation: u64,
+        query: String,
+        hits: Vec<(PathBuf, usize, String)>,
+    },
+    AssetCleanup {
+        generation: u64,
+        path: PathBuf,
+        result: io::Result<editor::assets::AssetCleanup>,
+    },
+    PdfExport {
+        path: PathBuf,
+        result: Result<(), String>,
+    },
+    PrintPdf {
+        path: PathBuf,
+        result: Result<(), String>,
+    },
 }
 
 /// A document tab's parts: the whole tab and its close button.
@@ -703,6 +749,13 @@ struct Shell {
     edit_history_cache: Option<EditHistoryCache>,
     /// Repaint callback passed to file watchers so background disk changes wake idle UI.
     repaint_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Channel carrying completed background search, asset-scan, and PDF jobs.
+    bg_tx: mpsc::Sender<BackgroundResult>,
+    bg_rx: mpsc::Receiver<BackgroundResult>,
+    /// Monotonic id used to ignore stale asset cleanup scans.
+    asset_scan_gen: u64,
+    /// True while an unused-image scan is running in the background.
+    asset_scanning: bool,
 }
 
 impl Shell {
@@ -744,6 +797,7 @@ impl Shell {
         let window_size = clamp_window_size(prefs.window_size);
         let (font_size, line_height, content_width) =
             (prefs.font_size, prefs.line_height, prefs.content_width);
+        let (bg_tx, bg_rx) = mpsc::channel();
         Self {
             lang: if prefs.lang == "zh" {
                 Lang::Zh
@@ -812,13 +866,88 @@ impl Shell {
             evicted_tabs: Vec::new(),
             edit_history_cache: None,
             repaint_wake: None,
+            bg_tx,
+            bg_rx,
+            asset_scan_gen: 0,
+            asset_scanning: false,
         }
     }
 
     fn set_repaint_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
         self.repaint_wake = Some(Arc::clone(&wake));
+        self.images.enable_async();
         for tab in &mut self.tabs {
             tab.set_wake(Arc::clone(&wake));
+        }
+    }
+
+    /// Applies finished background search, asset-scan, and PDF results on the UI thread.
+    fn poll_background(&mut self) {
+        let mut results = Vec::new();
+        while let Ok(item) = self.bg_rx.try_recv() {
+            results.push(item);
+        }
+        for item in results {
+            match item {
+                BackgroundResult::FolderSearch {
+                    generation,
+                    query,
+                    hits,
+                } => {
+                    if generation != self.search.generation {
+                        continue;
+                    }
+                    self.search.searching = false;
+                    self.search.searched = Some(query);
+                    self.search.hits = hits;
+                }
+                BackgroundResult::AssetCleanup {
+                    generation,
+                    path,
+                    result,
+                } => {
+                    if generation != self.asset_scan_gen {
+                        continue;
+                    }
+                    self.asset_scanning = false;
+                    match result {
+                        Ok(plan) if plan.orphans.is_empty() => {
+                            self.export_status = Some(strings(self.lang).asset_cleanup_none.into());
+                        }
+                        Ok(plan) => {
+                            self.export_status = None;
+                            self.asset_cleanup = Some(plan);
+                        }
+                        Err(error) => {
+                            self.export_status = None;
+                            self.error = Some((path, error.to_string()));
+                        }
+                    }
+                }
+                BackgroundResult::PdfExport { path, result } => match result {
+                    Ok(()) => {
+                        self.export_status = Some(format!("PDF: {}", path.display()));
+                    }
+                    Err(error) => {
+                        self.export_status = None;
+                        self.error = Some((path, error));
+                    }
+                },
+                BackgroundResult::PrintPdf { path, result } => match result {
+                    Ok(()) => {
+                        self.export_status = None;
+                        if chrome::print_pdf(&path).is_err() {
+                            let message = strings(self.lang).print_failed.to_string();
+                            self.error = Some((path.clone(), message));
+                        }
+                        self.print_temps.push(path);
+                    }
+                    Err(error) => {
+                        self.export_status = None;
+                        self.error = Some((path, error));
+                    }
+                },
+            }
         }
     }
 
@@ -955,20 +1084,41 @@ impl Shell {
         else {
             return;
         };
-        let open: Vec<(Option<&Path>, &str)> = self
+        let open: Vec<(Option<PathBuf>, String)> = self
             .tabs
             .iter()
-            .map(|tab| (tab.path.as_deref(), tab.text.as_str()))
+            .map(|tab| (tab.path.clone(), tab.text.clone()))
             .collect();
-        let result = sodamd_fs::list_images(&path).and_then(|images| {
-            editor::assets::plan_cleanup(&path, &images, &text, &open, self.folder.as_deref())
-        });
-        match result {
-            Ok(plan) if plan.orphans.is_empty() => {
-                self.export_status = Some(strings(self.lang).asset_cleanup_none.into());
-            }
-            Ok(plan) => self.asset_cleanup = Some(plan),
-            Err(error) => self.error = Some((path, error.to_string())),
+        let workspace = self.folder.clone();
+        self.asset_scan_gen = self.asset_scan_gen.wrapping_add(1);
+        let generation = self.asset_scan_gen;
+        self.asset_scanning = true;
+        self.export_status = Some(strings(self.lang).scanning_assets.into());
+        let tx = self.bg_tx.clone();
+        let wake = self.repaint_wake.clone();
+        let spawned = std::thread::Builder::new()
+            .name("sodamd-asset-scan".into())
+            .spawn(move || {
+                let refs: Vec<(Option<&Path>, &str)> = open
+                    .iter()
+                    .map(|(p, t)| (p.as_deref(), t.as_str()))
+                    .collect();
+                let result = sodamd_fs::list_images(&path).and_then(|images| {
+                    editor::assets::plan_cleanup(&path, &images, &text, &refs, workspace.as_deref())
+                });
+                let _ = tx.send(BackgroundResult::AssetCleanup {
+                    generation,
+                    path,
+                    result,
+                });
+                if let Some(wake) = wake {
+                    wake();
+                }
+            });
+        if let Err(error) = spawned {
+            self.asset_scanning = false;
+            self.export_status = None;
+            self.error = Some((PathBuf::from("assets"), error.to_string()));
         }
     }
 
@@ -1220,6 +1370,9 @@ impl Shell {
         let path = tabs::plain(&path);
         if self.folder.as_ref() != Some(&path) {
             self.expanded.clear();
+            self.search.cancel.store(true, atomic::Ordering::Relaxed);
+            self.search.generation = self.search.generation.wrapping_add(1);
+            self.search.searching = false;
             self.search.searched = None;
             self.search.hits.clear();
         }
@@ -1531,11 +1684,26 @@ impl Shell {
         else {
             return;
         };
-        match pdf_export::write_pdf(&markdown, &title, &path, source.as_deref()) {
-            Ok(()) => {
-                self.export_status = Some(format!("PDF: {}", path.display()));
-            }
-            Err(error) => self.error = Some((path, error)),
+        self.export_status = Some(strings(self.lang).exporting_pdf.into());
+        let tx = self.bg_tx.clone();
+        let wake = self.repaint_wake.clone();
+        let worker_path = path.clone();
+        let spawned = std::thread::Builder::new()
+            .name("sodamd-pdf-export".into())
+            .spawn(move || {
+                let result =
+                    pdf_export::write_pdf(&markdown, &title, &worker_path, source.as_deref());
+                let _ = tx.send(BackgroundResult::PdfExport {
+                    path: worker_path,
+                    result,
+                });
+                if let Some(wake) = wake {
+                    wake();
+                }
+            });
+        if let Err(error) = spawned {
+            self.export_status = None;
+            self.error = Some((path, error.to_string()));
         }
     }
 
@@ -1555,15 +1723,27 @@ impl Shell {
                 .map(|elapsed| elapsed.as_millis())
                 .unwrap_or(0)
         ));
-        if let Err(error) = pdf_export::write_pdf(&markdown, &title, &path, source.as_deref()) {
-            self.error = Some((path, error));
-            return;
+        self.export_status = Some(strings(self.lang).exporting_pdf.into());
+        let tx = self.bg_tx.clone();
+        let wake = self.repaint_wake.clone();
+        let worker_path = path.clone();
+        let spawned = std::thread::Builder::new()
+            .name("sodamd-pdf-print".into())
+            .spawn(move || {
+                let result =
+                    pdf_export::write_pdf(&markdown, &title, &worker_path, source.as_deref());
+                let _ = tx.send(BackgroundResult::PrintPdf {
+                    path: worker_path,
+                    result,
+                });
+                if let Some(wake) = wake {
+                    wake();
+                }
+            });
+        if let Err(error) = spawned {
+            self.export_status = None;
+            self.error = Some((path, error.to_string()));
         }
-        if chrome::print_pdf(&path).is_err() {
-            let message = strings(self.lang).print_failed.to_string();
-            self.error = Some((path.clone(), message));
-        }
-        self.print_temps.push(path);
     }
 
     // ── Unsaved changes ───────────────────────────────────────────────
@@ -2322,10 +2502,13 @@ impl Shell {
         self.search.focus = true;
     }
 
-    /// Fills the search window with every hit of the query in the folder.
+    /// Searches every text file in the open folder on a background thread.
     fn run_search(&mut self) {
+        self.search.cancel.store(true, atomic::Ordering::Relaxed);
+        self.search.generation = self.search.generation.wrapping_add(1);
         self.search.hits.clear();
         self.search.searched = None;
+        self.search.searching = false;
         let Some(folder) = self.folder.clone() else {
             return;
         };
@@ -2333,29 +2516,59 @@ impl Shell {
         if trimmed.is_empty() {
             return;
         }
-        self.search.searched = Some(trimmed.clone());
+        let generation = self.search.generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.search.cancel = Arc::clone(&cancel);
+        self.search.searching = true;
         let query = trimmed.to_lowercase();
-        for path in files_under(&folder) {
-            let text_file = path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| matches!(extension, "md" | "markdown" | "txt"));
-            if !text_file {
-                continue;
-            }
-            let Ok(file) = sodamd_fs::read_text_file(&path) else {
-                continue;
-            };
-            for (number, line) in file.text.lines().enumerate() {
-                if line.to_lowercase().contains(&query) {
-                    self.search
-                        .hits
-                        .push((path.clone(), number, line.trim().to_owned()));
-                    if self.search.hits.len() >= SEARCH_HITS {
+        let tx = self.bg_tx.clone();
+        let wake = self.repaint_wake.clone();
+        let worker_folder = folder.clone();
+        let spawned = std::thread::Builder::new()
+            .name("sodamd-folder-search".into())
+            .spawn(move || {
+                let mut hits = Vec::new();
+                for path in files_under(&worker_folder) {
+                    if cancel.load(atomic::Ordering::Relaxed) {
                         return;
                     }
+                    let text_file = path
+                        .extension()
+                        .and_then(|extension| extension.to_str())
+                        .is_some_and(|extension| matches!(extension, "md" | "markdown" | "txt"));
+                    if !text_file {
+                        continue;
+                    }
+                    let Ok(file) = sodamd_fs::read_text_file(&path) else {
+                        continue;
+                    };
+                    for (number, line) in file.text.lines().enumerate() {
+                        if line.to_lowercase().contains(&query) {
+                            hits.push((path.clone(), number, line.trim().to_owned()));
+                            if hits.len() >= SEARCH_HITS {
+                                break;
+                            }
+                        }
+                    }
+                    if hits.len() >= SEARCH_HITS {
+                        break;
+                    }
                 }
-            }
+                if cancel.load(atomic::Ordering::Relaxed) {
+                    return;
+                }
+                let _ = tx.send(BackgroundResult::FolderSearch {
+                    generation,
+                    query: trimmed,
+                    hits,
+                });
+                if let Some(wake) = wake {
+                    wake();
+                }
+            });
+        if let Err(error) = spawned {
+            self.search.searching = false;
+            self.error = Some((folder, error.to_string()));
         }
     }
 
@@ -4810,6 +5023,8 @@ impl eframe::App for Shell {
             return;
         }
         self.flush_evicted_tabs(ctx);
+        self.images.poll(ctx);
+        self.poll_background();
         if !self.chrome_applied {
             // The window is only shown after the first frame, so this retries.
             self.chrome_applied = chrome::apply();
@@ -5452,6 +5667,203 @@ mod tests {
         shell.promote_next_conflict();
         assert_eq!(shell.conflict, None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn folder_search_runs_in_background_and_drops_stale_generation() {
+        let root = std::env::temp_dir().join(format!("sodamd-bg-search-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let doc = root.join("note.md");
+        std::fs::write(&doc, "hello needle\nsecond line\n").unwrap();
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.folder = Some(root.clone());
+        shell.search.query = "needle".into();
+        shell.run_search();
+        assert!(shell.search.searching);
+
+        // Inject a stale result from an earlier generation; poll must ignore it.
+        let _ = shell.bg_tx.send(BackgroundResult::FolderSearch {
+            generation: shell.search.generation.wrapping_sub(1),
+            query: "stale".into(),
+            hits: vec![(PathBuf::from("stale.md"), 0, "stale".into())],
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while shell.search.searching && std::time::Instant::now() < deadline {
+            shell.poll_background();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!shell.search.searching);
+        assert_eq!(shell.search.searched.as_deref(), Some("needle"));
+        assert_eq!(shell.search.hits.len(), 1);
+        assert_eq!(shell.search.hits[0].2, "hello needle");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn asset_cleanup_runs_in_background_and_delivers_plan() {
+        let root = std::env::temp_dir().join(format!("sodamd-bg-assets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let assets = root.join("note.assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        let doc = root.join("note.md");
+        std::fs::write(&doc, "no images here\n").unwrap();
+        let orphan = assets.join("unused.png");
+        std::fs::write(&orphan, b"png").unwrap();
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut tab = Tab::new(1);
+        tab.path = Some(doc.clone());
+        tab.text = "no images here\n".into();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        shell.folder = Some(root.clone());
+
+        shell.request_asset_cleanup();
+        assert!(shell.asset_scanning);
+        assert_eq!(
+            shell.export_status.as_deref(),
+            Some(strings(shell.lang).scanning_assets)
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while shell.asset_scanning && std::time::Instant::now() < deadline {
+            shell.poll_background();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!shell.asset_scanning);
+        let plan = shell.asset_cleanup.expect("cleanup plan delivered");
+        assert_eq!(plan.orphans.len(), 1);
+        assert_eq!(plan.orphans[0], orphan);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pdf_export_and_print_background_results_update_shell_state() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let out_ok = PathBuf::from("report.pdf");
+        let _ = shell.bg_tx.send(BackgroundResult::PdfExport {
+            path: out_ok.clone(),
+            result: Ok(()),
+        });
+        shell.poll_background();
+        assert_eq!(shell.export_status.as_deref(), Some("PDF: report.pdf"));
+
+        let out_err = PathBuf::from("broken.pdf");
+        let _ = shell.bg_tx.send(BackgroundResult::PdfExport {
+            path: out_err.clone(),
+            result: Err("disk full".into()),
+        });
+        shell.poll_background();
+        assert_eq!(shell.export_status, None);
+        assert_eq!(shell.error, Some((out_err, "disk full".into())));
+
+        let print_err = PathBuf::from("print.pdf");
+        let _ = shell.bg_tx.send(BackgroundResult::PrintPdf {
+            path: print_err.clone(),
+            result: Err("render error".into()),
+        });
+        shell.poll_background();
+        assert_eq!(shell.error, Some((print_err, "render error".into())));
+    }
+
+    #[test]
+    fn headless_f23_dialogs_render_expected_states() {
+        fn collect_text(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::epaint::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        collect_text(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        fn run_two_frames(
+            ctx: &egui::Context,
+            input: &egui::RawInput,
+            mut f: impl FnMut(&egui::Context),
+        ) -> String {
+            let _ = ctx.run(input.clone(), &mut f);
+            let out = ctx.run(input.clone(), &mut f);
+            let mut texts = Vec::new();
+            for clipped in &out.shapes {
+                collect_text(&clipped.shape, &mut texts);
+            }
+            texts.join("\n")
+        }
+
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1040.0, 807.0))),
+            ..egui::RawInput::default()
+        };
+
+        // Settings dialog at 200% zoom renders with ScrollArea and Close button.
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        style::install(&ctx);
+        let tokens = Tokens::light();
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.settings = true;
+        let text = run_two_frames(&ctx, &input, |ctx| {
+            ctx.set_zoom_factor(2.0);
+            dialogs::show(&mut shell, ctx, &tokens, false);
+        });
+        assert!(text.contains(strings(Lang::En).language), "got: {text}");
+        assert!(text.contains(strings(Lang::En).close), "got: {text}");
+
+        // Shortcuts dialog keeps Export PDF as an action row with em-dash.
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        style::install(&ctx);
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.shortcuts_help = true;
+        let text = run_two_frames(&ctx, &input, |ctx| {
+            dialogs::show(&mut shell, ctx, &tokens, false);
+        });
+        assert!(
+            text.contains(strings(Lang::En).item_export_pdf),
+            "got: {text}"
+        );
+        assert!(text.contains('—'), "got: {text}");
+
+        // Folder search: prompt -> searching -> no results.
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        style::install(&ctx);
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.search.open = true;
+        shell.search.query = "needle".into();
+        let prompt_text = run_two_frames(&ctx, &input, |ctx| {
+            shell.folder_search(ctx, &tokens);
+        });
+        assert!(
+            prompt_text.contains(strings(Lang::En).folder_search_prompt),
+            "got: {prompt_text}"
+        );
+        assert!(!prompt_text.contains(strings(Lang::En).no_results));
+
+        shell.search.searching = true;
+        let searching_text = run_two_frames(&ctx, &input, |ctx| {
+            shell.folder_search(ctx, &tokens);
+        });
+        assert!(
+            searching_text.contains(strings(Lang::En).searching),
+            "got: {searching_text}"
+        );
+
+        shell.search.searching = false;
+        shell.search.searched = Some("needle".into());
+        let empty_text = run_two_frames(&ctx, &input, |ctx| {
+            shell.folder_search(ctx, &tokens);
+        });
+        assert!(
+            empty_text.contains(strings(Lang::En).no_results),
+            "got: {empty_text}"
+        );
     }
 
     #[test]
