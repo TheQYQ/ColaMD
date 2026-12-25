@@ -519,6 +519,12 @@ struct Chip {
     close: Option<Response>,
 }
 
+#[derive(Clone, Copy)]
+struct EditHistoryCache {
+    key: (u64, u64, u64),
+    available: (bool, bool),
+}
+
 struct Shell {
     lang: Lang,
     /// The active design tokens, rebuilt by [`Shell::set_theme`].
@@ -616,7 +622,7 @@ struct Shell {
     /// Closed tab ids whose egui memory entries will be purged on the next frame.
     evicted_tabs: Vec<u64>,
     /// Cached Edit-menu undo/redo flags keyed by `(tab_id, revision, history_key)`.
-    edit_history_cache: Option<((u64, u64, u64), (bool, bool))>,
+    edit_history_cache: Option<EditHistoryCache>,
 }
 
 impl Shell {
@@ -3303,14 +3309,14 @@ impl Shell {
         };
         let id = editor::edit_id(tab.id);
         let key = (tab.id, tab.revision, editor::history_key(ctx, id));
-        if let Some((cached_key, value)) = self.edit_history_cache
-            && cached_key == key
+        if let Some(cached) = self.edit_history_cache
+            && cached.key == key
         {
-            return value;
+            return cached.available;
         }
-        let value = editor::history_available(ctx, id, &tab.text);
-        self.edit_history_cache = Some((key, value));
-        value
+        let available = editor::history_available(ctx, id, &tab.text);
+        self.edit_history_cache = Some(EditHistoryCache { key, available });
+        available
     }
 
     /// Undoes or redoes one step in the focused editor widget.
