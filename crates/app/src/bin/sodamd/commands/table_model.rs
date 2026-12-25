@@ -82,16 +82,6 @@ pub struct CellLocation {
     pub col: usize,
 }
 
-/// The result of replacing one cell's trimmed content.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CellReplacement {
-    pub text: String,
-    /// The replacement's span in `text`.
-    pub content: Range<usize>,
-    /// A byte caret at the end of the replacement.
-    pub cursor: usize,
-}
-
 /// Finds all structurally valid tables outside fenced and indented code.
 pub fn tables(text: &str) -> Vec<TableBlock> {
     let lines = source_lines(text);
@@ -217,38 +207,6 @@ pub fn escape_cell_input(raw: &str) -> String {
         }
     }
     out
-}
-
-/// Replaces one existing header or body cell's trimmed content.
-///
-/// Only that content byte span changes; padding, pipes, line endings and all
-/// bytes outside the cell are copied verbatim. Returns `None` for an invalid
-/// table/row/column or an attempt to edit the delimiter row.
-pub fn replace_cell(
-    text: &str,
-    table_index: usize,
-    row: usize,
-    col: usize,
-    raw: &str,
-) -> Option<CellReplacement> {
-    let blocks = tables(text);
-    let block = blocks.get(table_index)?;
-    if row == 1 {
-        return None;
-    }
-    let cell = block.row(row)?.cells.get(col)?;
-    let content = cell.content.clone();
-    let replacement = escape_cell_input(raw);
-    let mut out = String::with_capacity(text.len() + replacement.len());
-    out.push_str(&text[..content.start]);
-    out.push_str(&replacement);
-    out.push_str(&text[content.end..]);
-    let new_end = content.start + replacement.len();
-    Some(CellReplacement {
-        text: out,
-        content: content.start..new_end,
-        cursor: new_end,
-    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -414,7 +372,7 @@ fn fence_close_has_only_space(line: &str, length: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{CellLocation, ColumnAlign, escape_cell_input, locate_cell, replace_cell, tables};
+    use super::{CellLocation, ColumnAlign, escape_cell_input, locate_cell, tables};
     fn cell_values<'a>(text: &'a str, row: &super::TableRow) -> Vec<&'a str> {
         row.cells
             .iter()
@@ -501,51 +459,12 @@ mod tests {
     }
 
     #[test]
-    fn replacement_changes_only_the_content_range_and_returns_the_new_cursor() {
-        let text = "intro\n| a | b |\n| --- | --- |\n| c | d |\noutro\n";
-        let old = tables(text)[0].body[0].cells[0].content.clone();
-        let suffix_len = text.len() - old.end;
-        let replacement = replace_cell(text, 0, 2, 0, "c | 中文\nnext").unwrap();
-        let escaped = "c \\| 中文<br>next";
-        assert_eq!(
-            replacement.text,
-            "intro\n| a | b |\n| --- | --- |\n| c \\| 中文<br>next | d |\noutro\n"
-        );
-        assert_eq!(&replacement.text[replacement.content.clone()], escaped);
-        assert_eq!(replacement.cursor, replacement.content.end);
-        assert_eq!(
-            locate_cell(&replacement.text, replacement.cursor),
-            Some(CellLocation {
-                table: 0,
-                row: 2,
-                col: 0
-            })
-        );
-        assert_eq!(&replacement.text[..old.start], &text[..old.start]);
-        assert_eq!(
-            &replacement.text[replacement.text.len() - suffix_len..],
-            &text[old.end..]
-        );
-
-        let same = replace_cell(text, 0, 2, 0, "c").unwrap();
-        assert_eq!(same.text, text);
-        assert_eq!(same.content, old);
-        assert!(replace_cell(text, 0, 1, 0, "x").is_none());
-        assert!(replace_cell(text, 0, 9, 0, "x").is_none());
-        assert!(replace_cell(text, 9, 2, 0, "x").is_none());
-    }
-
-    #[test]
     fn empty_cells_have_a_valid_zero_width_content_range() {
         let text = "|  | a |\n| --- | --- |\n|  | b |\n";
         let block = &tables(text)[0];
-        for (row, col, cell) in block.editable_cells().filter(|(_, col, _)| *col == 0) {
+        for (_, _, cell) in block.editable_cells().filter(|(_, col, _)| *col == 0) {
             assert_eq!(cell.content.start, cell.content.end);
             assert_eq!(cell.content.end, cell.range.end);
-            let at = cell.content.start;
-            let replaced = replace_cell(text, 0, row, col, "x").unwrap();
-            assert_eq!(&replaced.text[..at], &text[..at]);
-            assert_eq!(&replaced.text[at + 1..], &text[at..]);
         }
     }
 
@@ -576,7 +495,6 @@ mod tests {
         let blocks = tables(text);
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].body[0].cells.len(), 1);
-        assert!(replace_cell(text, 0, 2, 1, "missing").is_none());
     }
 
     #[test]
@@ -618,7 +536,5 @@ mod tests {
                 col: 0
             })
         );
-        let replaced = replace_cell(text, 1, 0, 0, "B").unwrap();
-        assert_eq!(replaced.text, "| a |\n| --- |\n\n| B |\n| --- |\n");
     }
 }
