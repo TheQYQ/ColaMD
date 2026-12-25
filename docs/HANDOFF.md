@@ -10,6 +10,23 @@
 
 ## 近期变更（2026-12-20 → 2026-12-25）
 
+- **2026-12-25：发布产物瘦身，release 二进制 54.53 MB → 16.24 MB（−70.2%）。**
+  - **release profile**（根 `Cargo.toml` 新增 `[profile.release]`）：`lto = "fat"`、`codegen-units = 1`、`strip = "debuginfo"`。
+    不启用 `panic = "abort"`：unwind 表的体积可以忽略，崩溃回溯更值钱。全新 release 构建耗时 **6 分 27 秒**（CI 上限 60 min）。
+  - **Noto Sans SC 子集化**：两个权重各 10.07 MB → **2.42 MB**。字符集是 GB2312 的 6763 常用字 + Latin/标点/符号区间 +
+    应用源码里会画出的每个符号（数学算子、状态栏符号、界面文案），共 8549 个码位，清单入库在 `assets/fonts/gb2312-subset.txt`。
+    上游完整字体保留在 `assets/fonts/upstream/`，**不再随二进制分发**；`fonts.rs`（编辑器）与 `pdf_export.rs`（PDF 导出）
+    都改用子集，所以 PDF 的覆盖范围与屏幕一致。
+  - **覆盖度审计**：`scripts/fonts/` 提供子集生成（`Subset-Fonts.ps1` / `subset-fonts.py` / `gb2312-charset.py`）与
+    `Check-Coverage.ps1`（`check-coverage.py`）。审计读取三个内嵌字体的 cmap，要求仓库里能画出的每个字符都有覆盖；
+    当前 **缺失 0**。字符集随源码自动扩充：新增一个数学符号，审计会指出，重跑生成脚本即可。
+  - 体积实测（release，Windows）：基线 `57,181,696 B` → 加 profile `33,172,480 B` → 加子集 `17,029,120 B`（SHA-256 `6f155186…`）。
+  - **已知限制**：GB2312 之外的汉字在屏幕与导出的 PDF 里都是缺字框。回退只需把 `fonts.rs` 与 `pdf_export.rs` 的文件名
+    改回 `assets/fonts/upstream/`。
+  - 顺带修正文档失真：`AGENTS.md` §3 与本文「Markdown」小节原先把 `document::Block` 块树说成编辑器的运行时模型，
+    实际它只支撑 GFM 一致性语料（`crates/markdown/tests/conformance.rs` 是 `parse`/`serialize` 的唯一调用方）；
+    编辑器运行时以 `Tab.text` + `editor::markdown::Span` 为准。
+
 - **2026-12-25：GitHub 仓库与本地目录改名 SodaMD。**
   - GitHub 仓库 `TheQYQ/ColaMD` 改名为 **`TheQYQ/SodaMD`**（旧地址由 GitHub 自动重定向，新地址可用）；仓库简介同步改为
     "SodaMD is a simple and refreshing Markdown editor."；本地 `origin` 指向 `git@github.com:TheQYQ/SodaMD.git`。
@@ -211,6 +228,8 @@ SodaMD/
 - ✅ 块模型：Paragraph / Heading / CodeBlock / ThematicBreak / BlockQuote / List；表格与脚注定义等保留为 `Raw` 文本
 - ✅ 解析 + 序列化往返；解析器启用 GFM 扩展（表格、删除线、任务列表、GFM 自动链接），表格以规范化的管道表格原文保留在块树里
 - ✅ 块树往返一致性 672/672 = 100%（断言锁在 100%，只升不降）
+- ℹ️ **块树不是编辑器的运行时模型**：它只支撑上面的一致性语料（`crates/markdown/tests/conformance.rs` 是 `parse`/`serialize` 的唯一调用方）。
+  编辑器运行时以 `Tab.text` 为唯一真源，经 `editor::markdown::spans`（pulldown-cmark 的字节区间 + 样式标志）进入排版；app 侧只从 `document` 取 `history` 与 `outline`。
 - ✅ GFM HTML 导出：表格对齐与 thead/tbody、任务列表复选框、引用与 alert 转义、自动链接字面量与内联 HTML tagfilter；
   一致性 664/672 = 98.81%（断言下限 664，只升不降）
 

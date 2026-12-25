@@ -44,14 +44,15 @@ serde/serde_json · chardetng/encoding_rs · notify · rfd。字体全部内嵌�
 | crate | 职责 |
 |---|---|
 | `app` | 应用壳：窗口、菜单栏、标签页、侧栏、面板、快捷键、i18n、消息分派；egui 界面在 `src/bin/sodamd/` |
-| `document` | 文档模型：块树、undo/redo、大纲（heading 提取）、版本历史 |
+| `document` | Markdown 块树（`Block`，只供 GFM 一致性语料）、版本历史（磁盘快照）、大纲（heading 提取）；**不是**编辑器的运行时模型 |
 | `markdown` | pulldown-cmark 解析/序列化、HTML 导出、GFM 一致性语料 |
 | `fs` | 编码检测、原子写、文件监听（notify）、目录树操作 |
 | `theme` | 设计 token `Tokens`（亮暗两套基础外观，界面所有颜色/字号/间距的来源）；`Theme` 是各预设的编辑器调色板，由 build.rs 从 `assets/themes/*.theme.css` 生成 65 个，并经 `Theme::tokens()` 派生对应的 `Tokens` |
 | `config` | 设置持久化（`%APPDATA%\sodamd\preferences.json`） |
 
 - 依赖方向保持单向：`app` → 其余全部；`markdown` → `document`；`fs`/`config` 尽量只依赖 std 与 serde。不要制造环。
-- 数据流：磁盘文件 → `fs`（检测/读取）→ `markdown`（解析）→ `document`（模型/历史）→ `app`（绘制、编辑与消息）。
+- 数据流（运行时）：磁盘文件 → `fs`（检测/读取）→ `Tab.text`（编辑器唯一真源）→ `editor::markdown::spans`（pulldown-cmark 的字节区间 + 样式标志）→ `editor::layout`（LayoutJob / Galley）→ `app`（绘制、编辑与消息）。
+- `document::Block` 块树**不在编辑路径上**：它只支撑 GFM 一致性语料（`crates/markdown/tests/conformance.rs` 的块树往返 672/672），app 侧只用 `document` 的 `history` 与 `outline`。撤销/重做由 egui 的 `TextEdit` undoer 承担，不在 `document` 里。
 - 所有 UI 状态集中在 `Shell` 结构体，`update()` 是唯一的帧入口；面板按职责拆在 `crates/app/src/bin/sodamd/` 的模块里。
 - 浮层（下拉菜单、对话框、命令面板）叠在正文之上，**不挤压**正文布局。
 - 零 `unsafe`（整个 workspace），唯一例外是 `crates/app/src/bin/sodamd/chrome.rs` 里的 Win32 调用
@@ -125,7 +126,7 @@ cargo test --workspace
 - 应用壳各模块 → `crates/app/src/bin/sodamd/`；内嵌字体在 `fonts.rs`，token 到 egui 样式的映射在 `style.rs`，编辑器在 `editor/`（绘制 `view.rs`、装饰 `decorations.rs`、列布局 `layout.rs`）
 - 设计 token（亮暗两套的颜色/字号/间距）→ `crates/theme/src/lib.rs` 的 `Tokens`
 - 界面文案、中英文 → `crates/app/src/i18n.rs`（字段 + `EN`/`ZH` 两份静态表）
-- 块树、undo/redo → `crates/document/src/`；大纲 → `outline.rs`；版本历史 → `history.rs`
+- 一致性块树 → `crates/document/src/lib.rs`；大纲 → `outline.rs`；版本历史 → `history.rs`（编辑器 undo/redo 用 egui 的 `TextEdit` undoer，在 `crates/app/src/bin/sodamd/editor/view.rs`）
 - Markdown 解析/序列化 → `crates/markdown/src/lib.rs`；HTML 导出 → `export.rs`；GFM 一致性 → `tests/conformance.rs` + `tests/fixtures/gfm-spec-0.29-gfm.json`
 - 文件读写、编码、监听、目录操作 → `crates/fs/src/`
 - 主题配色与预设 → `crates/theme/src/lib.rs` + `assets/themes/*.theme.css`
