@@ -14,7 +14,7 @@
   - 自上次更新本文（`9c07b2c`）之后合入的 7 个提交此前没有入档，本次补记为下面四条；两份 README、`CONTRIBUTING.md`、`HANDOFF_PROMPT.md`、`CHANGELOG.md` 与 `AGENTS.md` 同步到当前代码：命令面板 75 条（原写 73）、CI 行覆盖率门槛 76%（原写 75%）、安装向导为英/简/繁三语（原写仅英文）、撤销/重做归属 egui `TextEdit`（原写在 `sodamd-document`）、workspace 版本 0.4.0（原写 0.3.1）。
   - **实机结论（Windows，debug 构建，`SODAMD_CONFIG_DIR` 指向临时目录）**：本机可以启动原生 `egui_glow` 窗口并完整渲染，12-25 记录的"无法启动"只适用于当时的 VM。窗口 `GWL_STYLE` 带 `WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX`；向窗口发送 `WM_NCHITTEST`，四边与角依次返回 `HTLEFT`/`HTRIGHT`/`HTTOP`/`HTBOTTOM`/`HTTOPLEFT`，菜单栏空白处返回 `HTCAPTION`，页面中央为 `HTCLIENT`，即原生缩放边框与标题栏已生效。拖到屏幕边缘的吸附过程与系统阴影未实测。
   - **验证**：`main@4067a4f` 上四道门禁 `fmt=0 clippy=0 test=0 build=0`，workspace 测试 **608 passed / 0 failed / 6 ignored**（app 415、config 12、document 50、fs 58、markdown 54、conformance 3、theme 16；6 项忽略均为手工 release 基准）。release 构建与二进制体积本次未测。文档合并到 `develop`（`c95531e`）后复跑：fmt / clippy / build 均为 0，test 首跑退出码 101（原因见第五节"不稳定的测试"），重跑退出码 0，同样 608 / 0 / 6。
-  - **分支保护**：GitHub 上的 `main` 拒绝直推（"Changes must be made through a pull request"，并要求 `CI gate`）；本地合并到 `main` 后需从 `develop` 向 `main` 开 PR，`develop` 可直推。
+  - **分支保护**：GitHub 上的 `main` 拒绝直推（"Changes must be made through a pull request"，并要求 `CI gate`）；本地合并到 `main` 后需从 `develop` 向 `main` 开 PR，`develop` 可直推。本次已直推 `develop`（`5694164..c074ca2`），它触发的 CI 为红，原因见第五节"CI 红"。
   - **行尾假阳性**：`core.autocrlf=true` 而 `.editorconfig` 要求 LF，被工具写成 LF 的文件会按"大小变化"被 `git status` 标成已修改，但 `git diff` 为空（`table_grid.rs` 即如此）；对该路径 `git add` 只刷新索引里的缓存大小，不暂存任何内容。
 
 - **2026-12-26：代码块两处修复（`3d6d998`、`3d99303`）。**
@@ -378,6 +378,7 @@ SodaMD/
 - **性能与虚拟化范围**：视口虚拟化已把含表格 5MB 文档的官方 7 样本启动中位数降到 900.9 ms、settle 工作集降到 107.4 MiB、关闭降到 102 ms（单机 release，非跨机器门槛）；目前只对含表格的非源码文档生效，无表格大文档仍走整篇 `text_view`。启动首帧（5MB 约 0.6 s）是当前剩余主要启动成本；旧的 debug/release 基线仅作历史对照。详见 [视口虚拟化报告](benchmarks/2026-12-24-viewport-virtualization.md)、[P1 复核](benchmarks/2026-12-24-p1-recheck.md)、[debug 基线](benchmarks/2026-12-23-baseline.md) 与 [release 报告](benchmarks/2026-12-23-release-profile.md)。
 - **版本历史**：每文档最多保留最近 50 份快照，超出部分会被删除，不能当作无限归档；需要长期保留时应另存或纳入备份。
 - **不稳定的测试**：`sodamd-fs` 的 `media::tests::quarantine_images_rolls_back_when_a_move_fails` 在 Windows 上间歇性失败（本机 20 次运行失败 2 次）：断言"回滚后 `.sodamd-trash` 已删除"不成立，而被回滚的图片都已复原。失败路径上收尾的 `remove_dir` 是尽力而为的清理（`quarantine_images_with`），系统暂时拒绝删除时目录会留下；这会让 test 门禁与 `CI gate` 偶发变红，重跑即过。根因尚未确认——生产代码丢弃了该错误，修复前应先拿到真实的 `remove_dir` 错误码，再决定改测试断言还是清理逻辑。
+- **CI 红**：GitHub 上 `develop@c074ca2` 的 CI（[run 51820959992](https://github.com/TheQYQ/SodaMD/actions/runs/51820959992)）里 `Clippy (ubuntu-latest)` 失败，`CI gate` 随之失败，其余 15 个 job 通过。`chrome.rs` 的 `HitZone` 与 `hit_test_zone`（`c744174` 引入）只在 `#[cfg(windows)]` 的 `mod win` 和 `#[cfg(test)]` 的测试里使用，Linux 的非测试构建里是 dead code，在 `-D warnings` 下成为错误；Windows 上 clippy 正常，本机也没装 Linux 目标，复现不了。修复之前 `develop → main` 的 PR 过不了 `CI gate`。最小修复是给这两项加 `#[cfg(any(windows, test))]`，改完只能靠推送后的 CI 验证 Linux。
 
 ---
 
