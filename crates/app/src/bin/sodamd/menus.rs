@@ -79,14 +79,26 @@ impl Widget for MenuRow<'_> {
                 muted,
             );
         }
-        let label = painter.layout_no_wrap(self.label.to_owned(), label_font, text_color);
+        let shortcut_galley = (!self.shortcut.is_empty()).then(|| {
+            painter.layout_no_wrap(self.shortcut.to_owned(), small_font, muted)
+        });
+        let label_right = shortcut_galley.as_ref().map_or(
+            rect.right() - spacing.button_padding.x,
+            |shortcut| rect.right() - spacing.button_padding.x * 2.0 - shortcut.size().x,
+        );
+        let avail = (label_right - (left + gutter)).max(0.0);
+        let mut label_job = egui::text::LayoutJob::single_section(
+            self.label.to_owned(),
+            egui::text::TextFormat::simple(label_font, text_color),
+        );
+        label_job.wrap = egui::text::TextWrapping::truncate_at_width(avail);
+        let label = painter.layout_job(label_job);
         painter.galley(
             egui::pos2(left + gutter, middle - label.size().y / 2.0),
             label,
             text_color,
         );
-        if !self.shortcut.is_empty() {
-            let shortcut = painter.layout_no_wrap(self.shortcut.to_owned(), small_font, muted);
+        if let Some(shortcut) = shortcut_galley {
             painter.galley(
                 egui::pos2(
                     rect.right() - spacing.button_padding.x - shortcut.size().x,

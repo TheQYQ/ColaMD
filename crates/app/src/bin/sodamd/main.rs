@@ -575,6 +575,8 @@ struct Palette {
 struct FolderSearch {
     open: bool,
     query: String,
+    /// Trimmed query that produced `hits`, so typing alone never shows "No results".
+    searched: Option<String>,
     /// Path, 0-based line and the line's text for each hit.
     hits: Vec<(PathBuf, usize, String)>,
     /// Asks for the keyboard focus after opening.
@@ -1218,6 +1220,8 @@ impl Shell {
         let path = tabs::plain(&path);
         if self.folder.as_ref() != Some(&path) {
             self.expanded.clear();
+            self.search.searched = None;
+            self.search.hits.clear();
         }
         self.folder = Some(path);
         self.refresh_tree();
@@ -2319,13 +2323,16 @@ impl Shell {
     /// Fills the search window with every hit of the query in the folder.
     fn run_search(&mut self) {
         self.search.hits.clear();
+        self.search.searched = None;
         let Some(folder) = self.folder.clone() else {
             return;
         };
-        let query = self.search.query.to_lowercase();
-        if query.is_empty() {
+        let trimmed = self.search.query.trim().to_owned();
+        if trimmed.is_empty() {
             return;
         }
+        self.search.searched = Some(trimmed.clone());
+        let query = trimmed.to_lowercase();
         for path in files_under(&folder) {
             let text_file = path
                 .extension()
@@ -3375,13 +3382,18 @@ impl Shell {
             .filter(|command| command.label(self.lang).to_lowercase().contains(&query))
             .collect();
         let last = matches.len().saturating_sub(1);
+        let mut moved_by_key = false;
         // The arrows move the selection before the list is drawn.
         ctx.input_mut(|input| {
             if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
-                self.palette.selected = (self.palette.selected + 1).min(last);
+                let next = (self.palette.selected + 1).min(last);
+                moved_by_key = next != self.palette.selected;
+                self.palette.selected = next;
             }
             if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
-                self.palette.selected = self.palette.selected.saturating_sub(1);
+                let next = self.palette.selected.saturating_sub(1);
+                moved_by_key = next != self.palette.selected || moved_by_key;
+                self.palette.selected = next;
             }
         });
         self.palette.selected = self.palette.selected.min(last);
@@ -3435,9 +3447,16 @@ impl Shell {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 for (index, command) in matches.iter().enumerate() {
                                     let selected = index == self.palette.selected;
-                                    if palette_row(ui, tokens, &command.label(self.lang), selected)
-                                        .clicked()
-                                    {
+                                    let row = palette_row(
+                                        ui,
+                                        tokens,
+                                        &command.label(self.lang),
+                                        selected,
+                                    );
+                                    if selected && moved_by_key {
+                                        row.scroll_to_me(None);
+                                    }
+                                    if row.clicked() {
                                         run = Some(*command);
                                     }
                                 }

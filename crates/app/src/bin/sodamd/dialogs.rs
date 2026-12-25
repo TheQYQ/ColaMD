@@ -283,40 +283,40 @@ fn shortcuts(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bo
         tokens.layout.sidebar_width * 2.2,
         |ui| {
             let left = [
-                (s.menu_file, ""),
-                (s.new_file, "Ctrl+N"),
-                (s.open_file, "Ctrl+O"),
-                (s.save, "Ctrl+S"),
-                (s.item_save_as, "Ctrl+Shift+S"),
-                (s.item_export_html, "Ctrl+Shift+E"),
-                (s.item_export_pdf, ""),
-                (s.item_print, "Ctrl+Shift+Alt+P"),
-                (s.item_close_tab, "Ctrl+W"),
-                (s.settings, "Ctrl+,"),
-                (s.menu_edit, ""),
-                (s.item_find, "Ctrl+F"),
-                (s.replace, "Ctrl+H"),
-                (s.item_search_folder, "Ctrl+Shift+F"),
-                (s.command_palette, "Ctrl+Shift+P"),
-                (s.item_undo, "Ctrl+Z"),
-                (s.item_redo, "Ctrl+Y"),
+                ShortcutRow::Section(s.menu_file),
+                ShortcutRow::Action(s.new_file, "Ctrl+N"),
+                ShortcutRow::Action(s.open_file, "Ctrl+O"),
+                ShortcutRow::Action(s.save, "Ctrl+S"),
+                ShortcutRow::Action(s.item_save_as, "Ctrl+Shift+S"),
+                ShortcutRow::Action(s.item_export_html, "Ctrl+Shift+E"),
+                ShortcutRow::Action(s.item_export_pdf, ""),
+                ShortcutRow::Action(s.item_print, "Ctrl+Shift+Alt+P"),
+                ShortcutRow::Action(s.item_close_tab, "Ctrl+W"),
+                ShortcutRow::Action(s.settings, "Ctrl+,"),
+                ShortcutRow::Section(s.menu_edit),
+                ShortcutRow::Action(s.item_find, "Ctrl+F"),
+                ShortcutRow::Action(s.replace, "Ctrl+H"),
+                ShortcutRow::Action(s.item_search_folder, "Ctrl+Shift+F"),
+                ShortcutRow::Action(s.command_palette, "Ctrl+Shift+P"),
+                ShortcutRow::Action(s.item_undo, "Ctrl+Z"),
+                ShortcutRow::Action(s.item_redo, "Ctrl+Y"),
             ];
             let right = [
-                (s.menu_paragraph, ""),
-                (s.item_indent, "Ctrl+]"),
-                (s.item_outdent, "Ctrl+["),
-                (s.item_math_block, "Ctrl+Shift+M"),
-                (s.menu_format, ""),
-                (s.item_bold, "Ctrl+B"),
-                (s.item_italic, "Ctrl+I"),
-                (s.item_link, "Ctrl+K"),
-                (s.menu_view, ""),
-                (s.item_toggle_sidebar, "Ctrl+Shift+B"),
-                (s.item_source_mode, "Ctrl+/"),
-                (s.item_zoom_in, "Ctrl+="),
-                (s.item_zoom_out, "Ctrl+-"),
-                (s.item_zoom_reset, "Ctrl+0"),
-                (s.item_fullscreen, "F11"),
+                ShortcutRow::Section(s.menu_paragraph),
+                ShortcutRow::Action(s.item_indent, "Ctrl+]"),
+                ShortcutRow::Action(s.item_outdent, "Ctrl+["),
+                ShortcutRow::Action(s.item_math_block, "Ctrl+Shift+M"),
+                ShortcutRow::Section(s.menu_format),
+                ShortcutRow::Action(s.item_bold, "Ctrl+B"),
+                ShortcutRow::Action(s.item_italic, "Ctrl+I"),
+                ShortcutRow::Action(s.item_link, "Ctrl+K"),
+                ShortcutRow::Section(s.menu_view),
+                ShortcutRow::Action(s.item_toggle_sidebar, "Ctrl+Shift+B"),
+                ShortcutRow::Action(s.item_source_mode, "Ctrl+/"),
+                ShortcutRow::Action(s.item_zoom_in, "Ctrl+="),
+                ShortcutRow::Action(s.item_zoom_out, "Ctrl+-"),
+                ShortcutRow::Action(s.item_zoom_reset, "Ctrl+0"),
+                ShortcutRow::Action(s.item_fullscreen, "F11"),
             ];
             egui::ScrollArea::vertical()
                 .id_salt("shortcut list")
@@ -354,6 +354,11 @@ fn settings(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
         (shell.font_size, shell.line_height, shell.content_width);
     let mut autosave = shell.prefs.autosave;
     let mut close = escape;
+    let body_max_height = (ctx.screen_rect().height()
+        - tokens.control.space_xl * 5.0
+        - tokens.typography.h4 * 2.0
+        - tokens.control.button_height)
+        .max(tokens.control.space_xl * 6.0);
     let shown = overlay_dialog(
         ctx,
         tokens,
@@ -362,54 +367,61 @@ fn settings(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
         s.close,
         tokens.layout.sidebar_width * 1.65,
         |ui| {
-            settings_label(ui, tokens, s.language);
-            if let Some(index) = segmented(
-                ui,
-                tokens,
-                &[Lang::Zh.native_name(), Lang::En.native_name()],
-                usize::from(lang != Lang::Zh),
-            ) {
-                lang = if index == 0 { Lang::Zh } else { Lang::En };
-            }
-            ui.add_space(tokens.control.space_lg);
-            settings_label(ui, tokens, s.theme);
-            if let Some(index) = segmented(ui, tokens, &[s.light, s.dark], usize::from(dark)) {
-                dark = index == 1;
-            }
-            ui.add_space(tokens.control.space_lg);
-            stepper_row(
-                ui,
-                tokens,
-                s.font_size,
-                &mut font_size,
-                FONT_SIZE_RANGE,
-                1.0,
-                0,
-            );
-            ui.add_space(tokens.control.space_lg);
-            stepper_row(
-                ui,
-                tokens,
-                s.line_height,
-                &mut line_height,
-                1.2..=2.4,
-                0.05,
-                2,
-            );
-            ui.add_space(tokens.control.space_lg);
-            stepper_row(
-                ui,
-                tokens,
-                s.page_width,
-                &mut content_width,
-                480.0..=1280.0,
-                40.0,
-                0,
-            );
-            ui.add_space(tokens.control.space_lg);
-            switch_row(ui, tokens, s.show_sidebar, &mut sidebar);
-            ui.add_space(tokens.control.space_lg);
-            switch_row(ui, tokens, s.autosave, &mut autosave);
+            egui::ScrollArea::vertical()
+                .id_salt("settings scroll")
+                .max_height(body_max_height)
+                .show(ui, |ui| {
+                    settings_label(ui, tokens, s.language);
+                    if let Some(index) = segmented(
+                        ui,
+                        tokens,
+                        &[Lang::Zh.native_name(), Lang::En.native_name()],
+                        usize::from(lang != Lang::Zh),
+                    ) {
+                        lang = if index == 0 { Lang::Zh } else { Lang::En };
+                    }
+                    ui.add_space(tokens.control.space_lg);
+                    settings_label(ui, tokens, s.theme);
+                    if let Some(index) =
+                        segmented(ui, tokens, &[s.light, s.dark], usize::from(dark))
+                    {
+                        dark = index == 1;
+                    }
+                    ui.add_space(tokens.control.space_lg);
+                    stepper_row(
+                        ui,
+                        tokens,
+                        s.font_size,
+                        &mut font_size,
+                        FONT_SIZE_RANGE,
+                        1.0,
+                        0,
+                    );
+                    ui.add_space(tokens.control.space_lg);
+                    stepper_row(
+                        ui,
+                        tokens,
+                        s.line_height,
+                        &mut line_height,
+                        1.2..=2.4,
+                        0.05,
+                        2,
+                    );
+                    ui.add_space(tokens.control.space_lg);
+                    stepper_row(
+                        ui,
+                        tokens,
+                        s.page_width,
+                        &mut content_width,
+                        480.0..=1280.0,
+                        40.0,
+                        0,
+                    );
+                    ui.add_space(tokens.control.space_lg);
+                    switch_row(ui, tokens, s.show_sidebar, &mut sidebar);
+                    ui.add_space(tokens.control.space_lg);
+                    switch_row(ui, tokens, s.autosave, &mut autosave);
+                });
             dialog_footer(ui, tokens, |ui| {
                 if style::ghost_button(ui, tokens, s.close, egui::Vec2::ZERO).clicked() {
                     close = true;
@@ -541,7 +553,7 @@ fn tree_delete(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: 
             ui.add_space(tokens.control.space_xs);
             dialog_copy(ui, tokens, s.delete_body);
             dialog_footer(ui, tokens, |ui| {
-                if style::primary_button(ui, tokens, s.confirm_delete, egui::Vec2::ZERO).clicked() {
+                if style::danger_button(ui, tokens, s.confirm_delete, egui::Vec2::ZERO).clicked() {
                     confirm = true;
                 }
                 if style::ghost_button(ui, tokens, s.cancel, egui::Vec2::ZERO).clicked() {
@@ -786,19 +798,34 @@ fn stepper_row(
     );
 }
 
+/// One row of the shortcut sheet: either a bold section title or an action.
+enum ShortcutRow<'a> {
+    Section(&'a str),
+    Action(&'a str, &'a str),
+}
+
 /// One column of the shortcut sheet: a section name, then its actions.
-fn shortcut_grid(ui: &mut Ui, tokens: &Tokens, id: &str, rows: &[(&str, &str)]) {
+fn shortcut_grid(ui: &mut Ui, tokens: &Tokens, id: &str, rows: &[ShortcutRow<'_>]) {
     let bold = FontId::new(tokens.typography.ui, FontFamily::Name(fonts::BOLD.into()));
     egui::Grid::new(id)
         .num_columns(2)
         .spacing([tokens.control.space_xl, tokens.control.space_xs])
         .show(ui, |ui| {
-            for (label, keys) in rows {
-                if keys.is_empty() {
-                    ui.label(RichText::new(*label).font(bold.clone()));
-                } else {
-                    ui.label(*label);
-                    kbd(ui, tokens, keys);
+            for row in rows {
+                match row {
+                    ShortcutRow::Section(label) => {
+                        ui.label(RichText::new(*label).font(bold.clone()));
+                    }
+                    ShortcutRow::Action(label, keys) => {
+                        ui.label(*label);
+                        if keys.is_empty() {
+                            ui.label(
+                                RichText::new("—").color(style::color(tokens.colors.text_tertiary)),
+                            );
+                        } else {
+                            kbd(ui, tokens, keys);
+                        }
+                    }
                 }
                 ui.end_row();
             }
@@ -908,7 +935,9 @@ impl Shell {
                     }
                 });
                 ui.add_space(control.space_sm);
-                if self.search.query.trim().is_empty() {
+                if self.search.query.trim().is_empty()
+                    || self.search.searched.as_deref() != Some(self.search.query.trim())
+                {
                     ui.add_space(control.space_xl);
                     ui.vertical_centered(|ui| {
                         dialog_copy(ui, tokens, s.folder_search_prompt);
