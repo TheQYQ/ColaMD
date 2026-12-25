@@ -7,10 +7,13 @@
 use eframe::egui::{self, Align, FontFamily, FontId, Key, Layout, Modifiers, RichText, Sense, Ui};
 use sodamd_theme::Tokens;
 
+use super::widgets::{
+    TextInputOptions, dialog_copy, dialog_footer, kbd, overlay_dialog, search_result_row,
+    segmented, text_input, version_row,
+};
 use super::{
-    Decision, FONT_SIZE_RANGE, Shell, TREE_INPUT_ID, TextInputOptions, TreeEdit, dialog_copy,
-    dialog_footer, editor, fonts, icons, kbd, overlay_dialog, search_result_row, segmented, size,
-    style, text_input, time_ago, version_row,
+    Decision, FONT_SIZE_RANGE, Shell, TREE_INPUT_ID, TreeEdit, editor, fonts, icons, size, style,
+    time_ago,
 };
 use crate::i18n::{Lang, strings};
 

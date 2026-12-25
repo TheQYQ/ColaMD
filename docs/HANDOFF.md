@@ -10,6 +10,10 @@
 
 ## 近期变更（2026-12-20 → 2026-12-25）
 
+- **2026-12-25：从 `main.rs` 拆分无状态控件到 `widgets.rs`（F27）。**
+  - 将 25 个无状态 egui 控件/布局辅助函数（`vertical_rule`、`search_result_row`、`palette_row`、`button_row`、`modal_backdrop`、`overlay_title`、`overlay_header`、`overlay_dialog`、`dialog_footer`、`dialog_copy`、`text_input`、`choice_button`、`segmented_inner`/`segmented`/`segmented_compact`、`kbd`、`version_row`、`row_text`、`row_surface`、`page_width`、`page_column`、`document_tab`、`icon_button`、`window_buttons`、`tree_row`、`outline_row`）及 2 个辅助结构（`Chip`、`TextInputOptions`）原样迁入 `crates/app/src/bin/sodamd/widgets.rs`（**1,075 行**），零行为变更；`dialogs.rs` 同步改从 `super::widgets` 导入；`main.rs` 由 **7,131 → 6,105 行**（−1,026 行），并清理已无用的 import。
+  - **验证与体积**：六道门禁全绿（`fmt=0 clippy=0 test=0 build=0 doc=0 release=0`），workspace 测试 **581 passed / 0 failed / 6 ignored**；release 二进制 `17,524,224 B`（`16.71 MiB`，SHA-256 `CF7915FC372763F0462980B254EFE97245A0FE5A8D566E99AD474CD2869ADF5D`）。
+
 - **2026-12-25：键盘导航与 AccessKit 无障碍补齐（F23 剩余项）。**
   - **标签页切换**：新增 `Command::NextTab` / `Command::PrevTab` 与 `Ctrl+Tab` / `Ctrl+Shift+Tab` 循环切换（弹窗打开时屏蔽，命令面板扩至 75 条，快捷键表同步补齐）。
   - **下拉菜单键盘导航**：`crates/app/src/bin/sodamd/menus.rs` 采用持久化 `MenuNav` + 零尺寸焦点持有者（锁定垂直方向键避免 egui 0.29 双跳），支持 ↑/↓ 循环跳过禁用项、悬停同步以及 Enter/Space 原生触发，禁用行改为 `Sense::hover()`。

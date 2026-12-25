@@ -36,6 +36,10 @@ and this project adheres to
 - Bumped `softprops/action-gh-release` from v2 to v3 in `release.yml`.
 - Updated `docs/HANDOFF.md` to match the 581-test baseline, release binary
   size/checksum (`17,524,224 B`), and current `v0.4.0` tag status.
+- Extracted 25 stateless egui widget helpers and 2 helper structs (`Chip`,
+  `TextInputOptions`) from `crates/app/src/bin/sodamd/main.rs` into
+  `crates/app/src/bin/sodamd/widgets.rs` (`main.rs`: 7,131 → 6,105 lines;
+  no behavior change).
 
 ### Fixed
 
