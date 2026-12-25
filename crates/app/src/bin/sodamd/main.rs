@@ -7116,6 +7116,9 @@ mod tests {
     fn renaming_the_active_file_refreshes_the_window_title() {
         let dir = std::env::temp_dir().join(format!("sodamd-rename-title-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
+        // The tree spells paths the way `tabs::plain` does; Windows can hand
+        // out a short (8.3) temp path that canonicalization expands.
+        let dir = tabs::plain(&dir);
         let old = dir.join("old.md");
         std::fs::write(&old, "text").expect("seed file");
         let mut shell = Shell::blank(sodamd_config::Preferences::default());
