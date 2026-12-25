@@ -603,6 +603,12 @@ struct Shell {
     versions_open: bool,
     /// Unsaved buffers found in the recovery folder at startup.
     recovered: Vec<tabs::Recovered>,
+    /// Snapshot files corresponding to `recovered` (deleted on restore/discard).
+    recovered_files: Vec<PathBuf>,
+    /// Whether legacy shared recovery files contributed to `recovered`.
+    recovered_legacy: bool,
+    /// Instance-scoped recovery snapshot name so multiple windows never clash.
+    recovery_name: String,
     /// The recovery snapshot exists but could not be read; keep it untouched.
     recovery_unreadable: bool,
     /// When the unsaved buffers were last written to the recovery folder.
@@ -628,13 +634,16 @@ struct Shell {
 impl Shell {
     fn new(prefs: sodamd_config::Preferences) -> Self {
         let mut shell = Self::blank(prefs);
-        let recovery_error = match tabs::recover(&recovery_root()) {
-            Ok(entries) => {
-                shell.recovered = entries;
-                None
-            }
-            Err(error) => Some(error),
-        };
+        let recovery_error =
+            match tabs::recover_stale(&recovery_root(), &shell.recovery_name, chrome::pid_alive) {
+                Ok(stale) => {
+                    shell.recovered = stale.entries;
+                    shell.recovered_files = stale.files;
+                    shell.recovered_legacy = stale.legacy;
+                    None
+                }
+                Err(error) => Some(error),
+            };
         // A path on the command line wins over the last session's documents.
         if std::env::args_os().len() > 1 {
             shell.open_arguments();
@@ -708,6 +717,14 @@ impl Shell {
             versions: Vec::new(),
             versions_open: false,
             recovered: Vec::new(),
+            recovered_files: Vec::new(),
+            recovered_legacy: false,
+            recovery_name: tabs::instance_snapshot_name(
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos() as u64),
+            ),
             recovery_unreadable: false,
             backup_at: std::time::Instant::now(),
             autosave_at: std::time::Instant::now(),
@@ -4598,16 +4615,16 @@ impl eframe::App for Shell {
             }
         }
         self.wheel_zoom(ctx);
-        // Unsaved buffers are written to the recovery folder now and then, so
-        // a crash does not lose them; a clean run clears it again.
+        // Unsaved buffers are written to this window's recovery snapshot so a
+        // crash does not lose them without interfering with other windows.
         if self.backup_at.elapsed() > std::time::Duration::from_secs(5) {
             self.backup_at = std::time::Instant::now();
             let dir = recovery_root();
             if self.recovered.is_empty()
                 && !self.recovery_unreadable
-                && (self.tabs.iter().any(Tab::is_dirty) || dir.exists())
+                && (self.tabs.iter().any(Tab::is_dirty) || dir.join(&self.recovery_name).exists())
             {
-                let _ = tabs::backup(&dir, &self.tabs);
+                let _ = tabs::backup_instance(&dir, &self.recovery_name, &self.tabs);
             }
         }
         self.sync_theme(ctx);
@@ -4789,9 +4806,11 @@ impl eframe::App for Shell {
             self.prefs.session = session;
             self.persist();
         }
-        // Answered or nothing to recover: the folder is stale now.
+        // Remove only this window's snapshot so other live windows keep theirs.
         if self.recovered.is_empty() && !self.recovery_unreadable {
-            let _ = std::fs::remove_dir_all(recovery_root());
+            let dir = recovery_root();
+            let _ = std::fs::remove_file(dir.join(&self.recovery_name));
+            let _ = std::fs::remove_dir(dir);
         }
     }
 }

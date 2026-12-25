@@ -682,10 +682,22 @@ pub fn recovery(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens) {
         for entry in std::mem::take(&mut shell.recovered) {
             shell.restore(entry);
         }
-        let _ = std::fs::remove_dir_all(super::recovery_root());
+        super::tabs::clear_recovered(
+            &super::recovery_root(),
+            &shell.recovered_files,
+            shell.recovered_legacy,
+        );
+        shell.recovered_files.clear();
+        shell.recovered_legacy = false;
     } else if discard {
         shell.recovered.clear();
-        let _ = std::fs::remove_dir_all(super::recovery_root());
+        super::tabs::clear_recovered(
+            &super::recovery_root(),
+            &shell.recovered_files,
+            shell.recovered_legacy,
+        );
+        shell.recovered_files.clear();
+        shell.recovered_legacy = false;
     }
 }
 

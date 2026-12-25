@@ -28,8 +28,18 @@ pub fn print_pdf(_path: &std::path::Path) -> Result<(), std::io::Error> {
     ))
 }
 
+#[cfg(target_os = "linux")]
+pub fn pid_alive(pid: u32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(all(not(windows), not(target_os = "linux")))]
+pub fn pid_alive(pid: u32) -> bool {
+    pid == std::process::id()
+}
+
 #[cfg(windows)]
-pub use win::{apply, print_pdf};
+pub use win::{apply, pid_alive, print_pdf};
 
 #[cfg(windows)]
 mod win {
@@ -48,8 +58,16 @@ mod win {
     /// `WS_EX_TOOLWINDOW`: winit's invisible event-target window carries it.
     const TOOLWINDOW: i32 = 0x80;
 
+    /// `PROCESS_QUERY_LIMITED_INFORMATION`.
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    /// `STILL_ACTIVE`.
+    const STILL_ACTIVE: u32 = 259;
+
     unsafe extern "system" {
         fn GetWindowLongW(hwnd: Hwnd, index: i32) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn GetExitCodeProcess(handle: isize, code: *mut u32) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
         fn EnumWindows(callback: extern "system" fn(Hwnd, isize) -> i32, data: isize) -> i32;
         fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
         fn IsWindowVisible(hwnd: Hwnd) -> i32;
@@ -134,6 +152,25 @@ mod win {
             return std::borrow::Cow::Owned(OsStr::new(rest).to_os_string());
         }
         std::borrow::Cow::Borrowed(s)
+    }
+
+    /// Returns whether the process with `pid` appears to still be running.
+    pub fn pid_alive(pid: u32) -> bool {
+        if pid == 0 {
+            return false;
+        }
+        // SAFETY: OpenProcess returns 0 on failure or a live handle owned by us,
+        // which we close before returning.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle == 0 {
+            return false;
+        }
+        let mut code = 0u32;
+        // SAFETY: `handle` is live and `code` outlives the call.
+        let ok = unsafe { GetExitCodeProcess(handle, &mut code) };
+        // SAFETY: `handle` is owned by this function and closed once.
+        unsafe { CloseHandle(handle) };
+        ok != 0 && code == STILL_ACTIVE
     }
 
     /// ShellExecute returns a value <= 32 when no print handler accepted.

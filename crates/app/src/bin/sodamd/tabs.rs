@@ -413,6 +413,103 @@ pub fn backup(dir: &Path, tabs: &[Tab]) -> io::Result<()> {
     Ok(())
 }
 
+/// Stale unsaved buffers discovered in the recovery directory at startup.
+#[derive(Default)]
+pub struct StaleRecovery {
+    pub entries: Vec<Recovered>,
+    pub files: Vec<PathBuf>,
+    pub legacy: bool,
+}
+
+/// File name for this window instance's crash-recovery snapshot.
+pub fn instance_snapshot_name(pid: u32, nonce: u64) -> String {
+    format!("instance-{pid}-{nonce}.snapshot")
+}
+
+fn parse_instance_pid(file_name: &str) -> Option<u32> {
+    let stem = file_name.strip_suffix(".snapshot")?;
+    let rest = stem.strip_prefix("instance-")?;
+    let (pid, _nonce) = rest.split_once('-')?;
+    pid.parse().ok()
+}
+
+/// Atomically writes only this window's recovery snapshot, removing it (and the
+/// directory only if empty) when there are no dirty tabs.
+pub fn backup_instance(dir: &Path, snapshot_name: &str, tabs: &[Tab]) -> io::Result<()> {
+    let unsaved: Vec<&Tab> = tabs.iter().filter(|tab| tab.dirty).collect();
+    let target = dir.join(snapshot_name);
+    if unsaved.is_empty() {
+        match fs::remove_file(&target) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let _ = fs::remove_dir(dir);
+        return Ok(());
+    }
+    fs::create_dir_all(dir)?;
+    sodamd_fs::atomic_write(&target, &encode_snapshot(&unsaved))
+}
+
+/// Recovers legacy snapshots and `instance-<pid>-<nonce>.snapshot` files whose
+/// owning process is no longer running, leaving live windows untouched.
+pub fn recover_stale(
+    dir: &Path,
+    current_snapshot: &str,
+    is_pid_alive: impl Fn(u32) -> bool,
+) -> io::Result<StaleRecovery> {
+    let mut found = StaleRecovery::default();
+    let legacy_entries = recover(dir)?;
+    if !legacy_entries.is_empty() {
+        found.legacy = true;
+        found.entries.extend(legacy_entries);
+    }
+    let dir_entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(found),
+        Err(error) => return Err(error),
+    };
+    let mut candidates = Vec::new();
+    for entry in dir_entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == current_snapshot {
+            continue;
+        }
+        let Some(pid) = parse_instance_pid(&name) else {
+            continue;
+        };
+        if is_pid_alive(pid) {
+            continue;
+        }
+        candidates.push(entry.path());
+    }
+    candidates.sort();
+    for path in candidates {
+        let bytes = fs::read(&path)?;
+        let entries = decode_snapshot(&bytes).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "recovery snapshot is unreadable",
+            )
+        })?;
+        found.entries.extend(entries);
+        found.files.push(path);
+    }
+    Ok(found)
+}
+
+/// Removes only the recovered snapshot files (never other live windows').
+pub fn clear_recovered(dir: &Path, files: &[PathBuf], legacy: bool) {
+    for path in files {
+        let _ = fs::remove_file(path);
+    }
+    if legacy {
+        let _ = fs::remove_file(dir.join(RECOVERY_SNAPSHOT));
+        let _ = remove_legacy_files(dir);
+    }
+    let _ = fs::remove_dir(dir);
+}
+
 /// The buffers [`backup`] left behind, if any.
 ///
 /// A snapshot that cannot be read or decoded is an error, not "nothing to
@@ -732,5 +829,39 @@ mod tests {
         tab.toggle_line_ending();
         assert_eq!(tab.line_ending_name(), "CRLF");
         assert!(tab.is_dirty());
+    }
+
+    #[test]
+    fn instance_backup_does_not_clobber_other_live_window() {
+        let dir = scratch("instance-live");
+        let a = instance_snapshot_name(1001, 1);
+        let b = instance_snapshot_name(1002, 2);
+        backup_instance(&dir, &a, &[dirty_tab(1, None, Some("A"), "alpha")]).unwrap();
+        backup_instance(&dir, &b, &[dirty_tab(2, None, Some("B"), "beta")]).unwrap();
+        // Window B becoming clean must leave Window A's snapshot intact.
+        backup_instance(&dir, &b, &[Tab::new(2)]).unwrap();
+        assert!(dir.join(&a).exists());
+        assert!(!dir.join(&b).exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn recover_stale_skips_live_pids_and_recovers_dead_pids() {
+        let dir = scratch("instance-stale");
+        let live = instance_snapshot_name(2001, 1);
+        let dead = instance_snapshot_name(2002, 2);
+        let current = instance_snapshot_name(2003, 3);
+        backup_instance(&dir, &live, &[dirty_tab(1, None, Some("Live"), "keep")]).unwrap();
+        backup_instance(&dir, &dead, &[dirty_tab(2, None, Some("Dead"), "recover")]).unwrap();
+
+        let stale = recover_stale(&dir, &current, |pid| pid == 2001).unwrap();
+        assert_eq!(stale.entries.len(), 1);
+        assert_eq!(stale.entries[0].text, "recover");
+        assert_eq!(stale.files, vec![dir.join(&dead)]);
+
+        clear_recovered(&dir, &stale.files, stale.legacy);
+        assert!(!dir.join(&dead).exists());
+        assert!(dir.join(&live).exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
