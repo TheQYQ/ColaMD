@@ -168,12 +168,12 @@ enum SidebarTab {
 /// What waits behind the unsaved-changes prompt.
 #[derive(Clone, PartialEq, Eq)]
 enum Pending {
-    Close(usize),
+    Close(u64),
     Quit,
     /// Delete this path once its unsaved tabs are settled.
     Delete(PathBuf),
     /// Read this tab's file again once its unsaved changes are settled.
-    Reload(usize),
+    Reload(u64),
 }
 
 /// A tree change waiting for a name to be typed.
@@ -1201,7 +1201,7 @@ impl Shell {
             return;
         };
         if self.tabs[index].is_dirty() {
-            self.prompt = Some(Pending::Reload(index));
+            self.prompt = Some(Pending::Reload(self.tabs[index].id));
         } else {
             self.reload(index, ctx);
         }
@@ -1266,11 +1266,18 @@ impl Shell {
 
     /// Closes a tab; one with unsaved changes asks first.
     fn close_tab(&mut self, index: usize) {
-        if self.tabs.get(index).is_some_and(Tab::is_dirty) {
-            self.prompt = Some(Pending::Close(index));
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        if tab.is_dirty() {
+            self.prompt = Some(Pending::Close(tab.id));
             return;
         }
         self.remove_tab(index);
+    }
+
+    fn tab_index(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
     }
 
     fn remove_tab(&mut self, index: usize) {
@@ -1421,30 +1428,34 @@ impl Shell {
     /// The dirty tab the prompt asks about, if any is left.
     fn prompted(&self) -> Option<usize> {
         match self.prompt.as_ref()? {
-            Pending::Close(index) => self
-                .tabs
-                .get(*index)
-                .filter(|tab| tab.is_dirty())
-                .map(|_| *index),
+            Pending::Close(id) => self
+                .tab_index(*id)
+                .filter(|&index| self.tabs[index].is_dirty()),
             Pending::Quit => self.tabs.iter().position(Tab::is_dirty),
             Pending::Delete(path) => self.tabs.iter().position(|tab| {
                 tab.is_dirty() && tab.path.as_ref().is_some_and(|open| open.starts_with(path))
             }),
-            Pending::Reload(index) => self
-                .tabs
-                .get(*index)
-                .filter(|tab| tab.is_dirty())
-                .map(|_| *index),
+            Pending::Reload(id) => self
+                .tab_index(*id)
+                .filter(|&index| self.tabs[index].is_dirty()),
         }
     }
 
     /// Carries out what the prompt was waiting for.
     fn resolve_prompt(&mut self, ctx: &egui::Context) {
         match self.prompt.take() {
-            Some(Pending::Close(index)) => self.remove_tab(index),
+            Some(Pending::Close(id)) => {
+                if let Some(index) = self.tab_index(id) {
+                    self.remove_tab(index);
+                }
+            }
             Some(Pending::Quit) => ctx.send_viewport_cmd(ViewportCommand::Close),
             Some(Pending::Delete(path)) => self.delete_tree_path(path),
-            Some(Pending::Reload(index)) => self.reload(index, ctx),
+            Some(Pending::Reload(id)) => {
+                if let Some(index) = self.tab_index(id) {
+                    self.reload(index, ctx);
+                }
+            }
             None => {}
         }
     }
@@ -1757,6 +1768,9 @@ impl Shell {
         });
     }
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.modal_open() || self.palette.open {
+            return;
+        }
         let cmd = Modifiers::COMMAND;
         // Most specific first: `consume_key` ignores extra Shift and Alt.
         let (
@@ -5844,5 +5858,68 @@ mod tests {
             }
         ));
         assert!(matches!(events[1], egui::Event::Ime(_)));
+    }
+
+    #[test]
+    fn pending_close_survives_earlier_tab_removal_without_panic() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let first = Tab::new(1);
+        let mut second = Tab::new(2);
+        second.text = "dirty".to_owned();
+        second.edited();
+        shell.tabs = vec![first, second];
+        shell.active = Some(0);
+        shell.next_id = 3;
+
+        let ctx = egui::Context::default();
+        shell.close_tab(1);
+        // Closing tab 0 while the prompt for tab 1 is open shifts tab 1 down.
+        shell.remove_tab(0);
+        assert_eq!(shell.prompted(), Some(0));
+        shell.tabs[0].discard();
+        shell.resolve_prompt(&ctx);
+        assert!(shell.tabs.is_empty());
+
+        // Removing the prompted tab itself turns resolve_prompt into a no-op.
+        let mut tab = Tab::new(3);
+        tab.text = "dirty again".to_owned();
+        tab.edited();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        shell.close_tab(0);
+        shell.remove_tab(0);
+        assert_eq!(shell.prompted(), None);
+        shell.resolve_prompt(&ctx);
+        assert!(shell.tabs.is_empty());
+    }
+
+    #[test]
+    fn shortcuts_are_blocked_while_modal_is_open() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let first = Tab::new(1);
+        let mut second = Tab::new(2);
+        second.text = "dirty".to_owned();
+        second.edited();
+        shell.tabs = vec![first, second];
+        shell.active = Some(0);
+        shell.next_id = 3;
+        shell.close_tab(1);
+        assert!(shell.modal_open());
+
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::W,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| {
+            shell.shortcuts(ctx);
+        });
+        assert_eq!(shell.tabs.len(), 2);
     }
 }
