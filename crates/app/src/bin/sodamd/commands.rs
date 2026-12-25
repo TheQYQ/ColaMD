@@ -18,7 +18,7 @@
 use std::ops::Range;
 
 // The grid editor consumes this source model; keep its complete API for that
-// integration even while the older keyboard commands do not use it yet.
+// integration even where the keyboard commands do not use it.
 #[allow(dead_code)]
 pub mod table_model;
 
@@ -458,26 +458,18 @@ pub fn table_edit(text: &str, selection: Range<usize>, edit: TableEdit) -> Optio
 
 /// The rows of the table around `caret`: the first and last line indexes and
 /// the caret's line. `None` where there is no table.
+///
+/// The table is the one the source model finds, so the keyboard commands and
+/// the rendered grid agree on what a table is.
 fn table_rows(text: &str, caret: usize) -> Option<(usize, usize, usize)> {
     let lines = lines(text);
+    let block = table_model::tables(text)
+        .into_iter()
+        .find(|block| block.range.contains(&caret))?;
     let current = line_at(&lines, caret);
-    // The rows around the caret: the lines that hold a pipe.
-    let row_at = |index: usize| {
-        let (start, end) = lines[index];
-        text[start..end].contains('|')
-    };
-    let mut first = current;
-    while first > 0 && row_at(first - 1) {
-        first -= 1;
-    }
-    let mut last = current;
-    while last + 1 < lines.len() && row_at(last + 1) {
-        last += 1;
-    }
-    // A table is a header row and its delimiter row, then the body.
-    if last == first || !is_delimiter(&text[lines[first + 1].0..lines[first + 1].1]) {
-        return None;
-    }
+    // The table's rows: the header, its delimiter row and the body.
+    let first = line_at(&lines, block.row(0)?.range.start);
+    let last = line_at(&lines, block.row(1 + block.body.len())?.range.start);
     Some((first, last, current))
 }
 
@@ -2259,6 +2251,43 @@ mod tests {
         assert!(table_edit("hello", 0..0, TableEdit::RowBelow).is_none());
         // Rows without a delimiter row are not a table.
         assert!(table_edit("| a | b |\n| c | d |\n", 2..2, TableEdit::RowBelow).is_none());
+    }
+
+    #[test]
+    fn table_commands_need_a_structurally_valid_table() {
+        // The header and its delimiter row declare different column counts.
+        let ragged = "| a | b | c |\n| --- | --- |\n| d | e | f |\n";
+        // A table inside a fenced code block is code, not a table.
+        let fenced = "```\n| a | b |\n| --- | --- |\n| c | d |\n```\n";
+        // A delimiter row cell must be made of dashes.
+        let bad_delimiter = "| a | b |\n| --- | --x |\n| c | d |\n";
+        for (text, caret) in [
+            (ragged, 2),
+            (fenced, fenced.find("| c").unwrap()),
+            (bad_delimiter, bad_delimiter.find("| c").unwrap()),
+        ] {
+            assert!(!in_table(text, caret..caret), "{text:?}");
+            assert!(
+                table_edit(text, caret..caret, TableEdit::RowBelow).is_none(),
+                "{text:?}"
+            );
+            assert!(
+                align_column(text, caret..caret, ColumnAlign::Left).is_none(),
+                "{text:?}"
+            );
+            assert!(
+                table_next_cell(text, caret..caret, false).is_none(),
+                "{text:?}"
+            );
+        }
+
+        // A well-formed table is still a table.
+        let text = "| a | b |\n| --- | --- |\n| c | d |\n";
+        let caret = text.find("| c").unwrap();
+        assert!(in_table(text, caret..caret));
+        assert!(table_edit(text, caret..caret, TableEdit::RowBelow).is_some());
+        assert!(align_column(text, caret..caret, ColumnAlign::Left).is_some());
+        assert!(table_next_cell(text, caret..caret, false).is_some());
     }
 
     #[test]
