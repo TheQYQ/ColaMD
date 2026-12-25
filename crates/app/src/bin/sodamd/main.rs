@@ -492,6 +492,23 @@ struct Find {
     current: usize,
     /// Asks for the keyboard focus after opening.
     focus: bool,
+    /// Cached match list keyed by `(tab_id, revision, query)`.
+    cached_key: Option<(u64, u64, String)>,
+    cached_matches: Vec<Range<usize>>,
+}
+
+impl Find {
+    fn matches_for(&mut self, tab: &Tab) -> &[Range<usize>] {
+        let hit = self
+            .cached_key
+            .as_ref()
+            .is_some_and(|(id, rev, q)| *id == tab.id && *rev == tab.revision && q == &self.query);
+        if !hit {
+            self.cached_matches = editor::find::all(&tab.text, &self.query);
+            self.cached_key = Some((tab.id, tab.revision, self.query.clone()));
+        }
+        &self.cached_matches
+    }
 }
 
 /// The command palette: every command, filtered by what was typed.
@@ -2652,8 +2669,8 @@ impl Shell {
 
         let (jump, font_size) = (self.jump.take(), self.font_size);
         let found = if self.find.open {
-            self.active_tab().map(|tab| {
-                let matches = editor::find::all(&tab.text, &self.find.query);
+            self.active.and_then(|index| self.tabs.get(index)).map(|tab| {
+                let matches = self.find.matches_for(tab).to_vec();
                 let current =
                     (!matches.is_empty()).then(|| self.find.current.min(matches.len() - 1));
                 editor::Found { matches, current }
@@ -2726,11 +2743,11 @@ impl Shell {
             return;
         }
         let s = strings(self.lang);
-        let matches = self
-            .active_tab()
-            .map(|tab| editor::find::all(&tab.text, &self.find.query))
-            .unwrap_or_default();
-        let (count, current, replacing) = (matches.len(), self.find.current, self.find.replacing);
+        let count = self
+            .active
+            .and_then(|index| self.tabs.get(index))
+            .map_or(0, |tab| self.find.matches_for(tab).len());
+        let (current, replacing) = (self.find.current, self.find.replacing);
         let focus = std::mem::take(&mut self.find.focus);
         let query = &mut self.find.query;
         let replacement = &mut self.find.replace;
@@ -2906,21 +2923,25 @@ impl Shell {
         self.jump_to_match();
     }
 
-    /// The find bar's matches in the active tab.
-    fn matches(&self) -> Vec<Range<usize>> {
-        self.active_tab()
-            .map(|tab| editor::find::all(&tab.text, &self.find.query))
-            .unwrap_or_default()
+    /// The find bar's matches in the active tab, cached by revision and query.
+    fn matches(&mut self) -> &[Range<usize>] {
+        let Some(tab) = self.active.and_then(|index| self.tabs.get(index)) else {
+            return &[];
+        };
+        self.find.matches_for(tab)
     }
 
     /// Selects the current match and scrolls it into view.
     fn jump_to_match(&mut self) {
+        let current = self.find.current;
         let matches = self.matches();
         if matches.is_empty() {
             return;
         }
-        self.find.current = self.find.current.min(matches.len() - 1);
-        self.jump = Some(editor::Jump::Range(matches[self.find.current].clone()));
+        let clamped = current.min(matches.len() - 1);
+        let range = matches[clamped].clone();
+        self.find.current = clamped;
+        self.jump = Some(editor::Jump::Range(range));
     }
 
     /// Replaces the current match, or every match when `every` is set, and
@@ -3056,13 +3077,11 @@ impl Shell {
                 counts.add(count(status));
             }
             // Hovering the counts gives the rest of the numbers.
-            let chars = tab.text.chars().count();
-            let tight = tab.text.chars().filter(|c| !c.is_whitespace()).count();
             let details = [
                 s.lines(tab.lines),
                 s.words(tab.words),
-                s.characters(chars),
-                s.characters_no_spaces(tight),
+                s.characters(tab.chars),
+                s.characters_no_spaces(tab.non_ws_chars),
             ]
             .join("\n");
             let response = counts.interact(
@@ -6118,6 +6137,26 @@ mod tests {
         assert_eq!(editor::selection(&ctx, id), len..len);
         shell.run_command(Command::JumpTop, &ctx);
         assert_eq!(editor::selection(&ctx, id), 0..0);
+    }
+
+    #[test]
+    fn find_cache_invalidates_on_revision_and_query_change() {
+        let mut find = Find {
+            open: true,
+            query: "foo".to_owned(),
+            ..Default::default()
+        };
+        let mut tab = Tab::new(92);
+        tab.text = "foo bar foo".to_owned();
+        tab.edited();
+        assert_eq!(find.matches_for(&tab).len(), 2);
+
+        tab.text = "foo bar foo foo".to_owned();
+        tab.edited();
+        assert_eq!(find.matches_for(&tab).len(), 3);
+
+        find.query = "bar".to_owned();
+        assert_eq!(find.matches_for(&tab).len(), 1);
     }
 
     #[test]

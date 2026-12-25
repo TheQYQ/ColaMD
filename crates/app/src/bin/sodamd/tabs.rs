@@ -34,6 +34,8 @@ pub struct Tab {
     pub outline: Vec<Heading>,
     pub lines: usize,
     pub words: usize,
+    pub chars: usize,
+    pub non_ws_chars: usize,
 }
 
 impl Tab {
@@ -53,6 +55,8 @@ impl Tab {
             outline: Vec::new(),
             lines: 0,
             words: 0,
+            chars: 0,
+            non_ws_chars: 0,
         }
     }
 
@@ -153,6 +157,16 @@ impl Tab {
         self.outline = outline(&self.text);
         self.lines = self.text.lines().count();
         self.words = count_words(&self.text);
+        let mut chars = 0usize;
+        let mut non_ws = 0usize;
+        for ch in self.text.chars() {
+            chars += 1;
+            if !ch.is_whitespace() {
+                non_ws += 1;
+            }
+        }
+        self.chars = chars;
+        self.non_ws_chars = non_ws;
     }
 
     /// Writes to `path` and marks the text saved.
@@ -847,6 +861,8 @@ mod tests {
         tab.text.push_str("changed\n");
         tab.edited();
         assert!(tab.revision > initial);
+        assert_eq!(tab.chars, 8);
+        assert_eq!(tab.non_ws_chars, 7);
         let changed = tab.revision;
         tab.edited();
         assert!(tab.revision > changed);
