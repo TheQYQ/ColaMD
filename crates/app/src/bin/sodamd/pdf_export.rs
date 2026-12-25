@@ -1515,6 +1515,23 @@ mod tests {
         assert_eq!(reconstructed, line);
     }
 
+    #[test]
+    fn embedded_cjk_subsets_cover_non_gb2312_gbk_hanzi() {
+        let samples = "喆镕堃垚玥珺旻犇骉繁體臺灣電腦軟體網閱讀編輯・";
+        for (name, bytes) in [
+            ("NotoSansSC-Regular", super::NOTO_REGULAR),
+            ("NotoSansSC-Bold", super::NOTO_BOLD),
+        ] {
+            let parsed = super::ParsedFont::from_bytes(bytes, 0, &mut Vec::new())
+                .unwrap_or_else(|| panic!("{name} failed to parse"));
+            let missing: String = samples
+                .chars()
+                .filter(|ch| parsed.lookup_glyph_index(u32::from(*ch)).is_none())
+                .collect();
+            assert!(missing.is_empty(), "{name} missing glyphs: {missing}");
+        }
+    }
+
     struct FontsForTest(super::Fonts);
 
     impl FontsForTest {

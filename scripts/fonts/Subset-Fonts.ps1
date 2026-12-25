@@ -5,8 +5,8 @@
 .DESCRIPTION
     Runs the whole font pipeline:
 
-      1. (optional) regenerate assets/fonts/gb2312-subset.txt from the
-         platform's `gb2312` codec;
+      1. (optional) regenerate assets/fonts/gbk-subset.txt from the
+         platform's `gbk` codec;
       2. subset both upstream Noto Sans SC weights down to that character set
          and rewrite their name table;
       3. audit every character the repository draws against the character set.
@@ -61,8 +61,8 @@ if ($LASTEXITCODE -ne 0) {
 
 if ($RegenerateCharset) {
     Write-Host '== regenerating the character set =='
-    & $pythonExe (Join-Path $scriptRoot 'gb2312-charset.py')
-    if ($LASTEXITCODE -ne 0) { throw 'gb2312-charset.py failed' }
+    & $pythonExe (Join-Path $scriptRoot 'gbk-charset.py')
+    if ($LASTEXITCODE -ne 0) { throw 'gbk-charset.py failed' }
 }
 
 Write-Host '== building the subsets =='

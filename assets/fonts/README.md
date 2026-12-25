@@ -18,15 +18,16 @@ packages `@expo-google-fonts/{inter,noto-sans-sc,jetbrains-mono,noto-emoji}`
 
 ## The Chinese subsets
 
-The full Noto Sans SC faces weigh about 10 MB each. The editor only needs
-common Chinese, so the shipped files carry 8549 code points instead of the
-full face: the 6763 GB2312 hanzi, the Latin and punctuation ranges the UI
-draws, and every symbol the math renderer and the status bar emit. That is
-2.4 MB per weight, and it is what the binary embeds.
+The full Noto Sans SC faces weigh about 10 MB each. The shipped subsets carry
+22874 code points instead of the full face: all 20902 GBK hanzi
+(`U+4E00–U+9FA5`, covering Simplified names, Traditional Chinese and BMP kanji),
+Hiragana/Katakana (`U+3040–U+30FF`, including `・`), the Latin and punctuation
+ranges the UI draws, and every symbol the math renderer and the status bar emit.
+That is ~7.4 MB per weight, and it is what the binary embeds.
 
 | Path | Role |
 |---|---|
-| `gb2312-subset.txt` | the covered character set, one `U+xxxx` range per line |
+| `gbk-subset.txt` | the covered character set, one `U+xxxx` range per line |
 | `NotoSansSC-*.subset.ttf` | the shipped subsets, renamed to "Noto Sans SC Subset" |
 | `upstream/NotoSansSC-*.ttf` | the unmodified upstream faces, kept for regeneration; **not embedded** |
 
@@ -59,8 +60,8 @@ fbe825cbfc749317f57a1433d3905aa9d3f388732fd29b8e8a36f34845e3bc3e  Inter-Bold.ttf
 a414b48aa577ef2c62ebb135341ddeef33ee26a4f5dc9f787f93c1aab08ebb50  Inter-Regular.ttf
 b6b1ff4ddefe36d7f2a6174e1d001cab374e594519ee9049af028d577b64c5f5  JetBrainsMono-Regular.ttf
 24aaa2a20c9c06ffe9bf04284bfd1f14376a329d10122f902abe2770817eb504  NotoEmoji-Regular.ttf
-dbf5da90343a6137754f7114795c58a9a604b7fc974f88dbe3f7cba98cf3d132  NotoSansSC-Bold.subset.ttf
-ffd600a787de0572e9e03685f8177a4400c6fe28e4f041b9770009207963700d  NotoSansSC-Regular.subset.ttf
+7d982a7285d9553440be2a10b18249b744800104c740f0e2ad88bba0208fe215  NotoSansSC-Bold.subset.ttf
+232acb4ef2c65957dcbe63ed3367ecae281871a22240a22a59dc93e6d0342566  NotoSansSC-Regular.subset.ttf
 9a38ae0ab28cd5a256f9ea8e00dedc688aac17f7915fcb000572990afa956b96  upstream/NotoSansSC-Bold.ttf
 d45f67f0a7c0ca3f256950777ce6a61cc7ce5f9696d02900cbbaac25f8aa7d16  upstream/NotoSansSC-Regular.ttf
 ```
