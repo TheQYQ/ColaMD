@@ -1064,7 +1064,7 @@ impl Shell {
         let selection = editor::selection(ctx, id);
         let outcome = match command {
             TextCommand::Wrap("```\n", "\n```") if selection.is_empty() => Some(
-                commands::insert_block(&tab.text, selection, "```\n\n```", 4),
+                commands::insert_isolated_block(&tab.text, selection, "```\n\n```", 4),
             ),
             TextCommand::Wrap(prefix, suffix) => {
                 Some(commands::toggle_wrap(&tab.text, selection, prefix, suffix))
@@ -4911,10 +4911,29 @@ mod tests {
             editor::select_chars(ctx, id, 5..5, true)
         });
         shell.apply_command(&ctx, Command::CodeBlock.text_command().unwrap());
-        assert_eq!(shell.tabs[0].text, "hello\n```\n\n```\n world");
+        assert_eq!(shell.tabs[0].text, "hello\n\n```\n\n```\n\n world");
         let sel = editor::selection(&ctx, id);
         let caret_byte = byte_range(&shell.tabs[0].text, sel).start;
         assert_eq!(&shell.tabs[0].text[caret_byte..caret_byte + 1], "\n");
+
+        let (mut shell_between, id_between) =
+            shell_with_tab(42, "## 1. 线上服务地址\n\n- 项目目录");
+        let caret_pos = "## 1. 线上服务地址\n".chars().count();
+        editor_frame(&ctx, &mut shell_between, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id_between, caret_pos..caret_pos, true)
+        });
+        shell_between.apply_command(&ctx, Command::CodeBlock.text_command().unwrap());
+        assert_eq!(
+            shell_between.tabs[0].text,
+            "## 1. 线上服务地址\n\n```\n\n```\n\n- 项目目录"
+        );
+
+        let (mut shell_empty, id_empty) = shell_with_tab(43, "");
+        editor_frame(&ctx, &mut shell_empty, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id_empty, 0..0, true)
+        });
+        shell_empty.apply_command(&ctx, Command::CodeBlock.text_command().unwrap());
+        assert_eq!(shell_empty.tabs[0].text, "```\n\n```");
 
         let (mut shell2, id2) = shell_with_tab(41, "let x = 1;");
         editor_frame(&ctx, &mut shell2, &mut images, vec![], |ctx| {
