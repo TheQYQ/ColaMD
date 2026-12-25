@@ -203,11 +203,116 @@ fn strip_task_box(rest: &str) -> Option<&str> {
 pub fn set_heading(text: &str, selection: Range<usize>, level: Option<u8>) -> Outcome {
     let selection = clamped(text, selection);
     let (first, last) = touched(text, &selection);
+    let lines = lines(text);
+    if first == last
+        && let Some((title, _)) = setext_pair(text, &lines, first)
+    {
+        return rewrite_setext(text, &lines, title, level);
+    }
 
     edit_lines(text, first, last, |line| match level {
         Some(level) => format!("{} {}", "#".repeat(level as usize), heading_content(line)),
         None => heading_content(line).to_string(),
     })
+}
+
+/// The single-line setext heading line `index` belongs to: the title line and
+/// its level (`=` underlines level 1, `-` level 2). `index` may be the title
+/// line or the underline directly below it.
+fn setext_pair(text: &str, lines: &[(usize, usize)], index: usize) -> Option<(usize, u8)> {
+    let line = |at: usize| &text[lines[at].0..lines[at].1];
+    if index > 0
+        && let Some(level) = setext_underline(line(index))
+        && is_setext_title(line(index - 1))
+    {
+        return Some((index - 1, level));
+    }
+    if index + 1 < lines.len()
+        && let Some(level) = setext_underline(line(index + 1))
+        && is_setext_title(line(index))
+    {
+        return Some((index, level));
+    }
+    None
+}
+
+/// The level an underline line (`===` or `---`) sets, if it is one.
+fn setext_underline(line: &str) -> Option<u8> {
+    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    if line.starts_with('\t') || indent > 3 {
+        return None;
+    }
+    let rest = line[indent..].trim_end();
+    if rest.is_empty() {
+        return None;
+    }
+    if rest.bytes().all(|byte| byte == b'=') {
+        Some(1)
+    } else if rest.bytes().all(|byte| byte == b'-') {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// Whether `line` can be the title of a setext heading: plain paragraph text,
+/// not a heading, quote, list item, fence or thematic break.
+fn is_setext_title(line: &str) -> bool {
+    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    if line.starts_with('\t') || indent > 3 {
+        return false;
+    }
+    let rest = line[indent..].trim_end();
+    if rest.is_empty() {
+        return false;
+    }
+    let first = rest.as_bytes()[0];
+    if matches!(first, b'>' | b'#') {
+        return false;
+    }
+    if matches!(first, b'-' | b'*' | b'+')
+        && (rest.len() == 1 || rest[1..].starts_with([' ', '\t']))
+    {
+        return false;
+    }
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0
+        && matches!(rest.as_bytes().get(digits), Some(b'.' | b')'))
+        && rest[digits + 1..].starts_with([' ', '\t'])
+    {
+        return false;
+    }
+    !rest
+        .bytes()
+        .all(|byte| matches!(byte, b'-' | b'*' | b'_' | b' ' | b'\t'))
+}
+
+/// Replaces a setext heading (title line plus underline) with one ATX line,
+/// or plain text when `level` is `None`.
+fn rewrite_setext(
+    text: &str,
+    lines: &[(usize, usize)],
+    title: usize,
+    level: Option<u8>,
+) -> Outcome {
+    let (title_start, title_end) = lines[title];
+    let content = text[title_start..title_end].trim();
+    let replacement = match level {
+        Some(level) => format!("{} {}", "#".repeat(level as usize), content),
+        None => content.to_owned(),
+    };
+    // The underline goes, its line break stays to end the new line.
+    let end = lines[title + 1].1;
+    let mut out = String::with_capacity(text.len() - (end - title_start) + replacement.len());
+    out.push_str(&text[..title_start]);
+    out.push_str(&replacement);
+    out.push_str(&text[end..]);
+    let start = char_of(&out, title_start);
+    let stop = start + replacement.chars().count();
+    Outcome {
+        text: out,
+        selection: start..stop,
+    }
 }
 
 /// Turns the selection into a link and selects the placeholder URL.
@@ -328,8 +433,14 @@ pub fn insert_isolated_block(
 /// back to a paragraph below level 1.
 pub fn shift_heading(text: &str, selection: Range<usize>, delta: i8) -> Outcome {
     let selection = clamped(text, selection);
-    let (first, _) = touched(text, &selection);
+    let (first, last) = touched(text, &selection);
     let lines = lines(text);
+    if first == last
+        && let Some((_, level)) = setext_pair(text, &lines, first)
+    {
+        let next = (level as i8 + delta).clamp(0, 6);
+        return set_heading(text, selection, (next > 0).then_some(next as u8));
+    }
     let (start, end) = lines[first];
     let hashes = text[start..end]
         .bytes()
@@ -2556,6 +2667,26 @@ mod tests {
         assert_eq!(shift_heading("###### x", 0..0, 1).text, "###### x");
         assert_eq!(shift_heading("# x", 0..0, -1).text, "x");
         assert_eq!(shift_heading("x", 0..0, -1).text, "x");
+    }
+
+    #[test]
+    fn heading_commands_rewrite_a_setext_heading() {
+        let text = "Title\n=====";
+        // The caret on the title or on the underline finds the same heading.
+        for caret in [0..0, 7..7] {
+            assert_eq!(set_heading(text, caret.clone(), Some(2)).text, "## Title");
+            assert_eq!(set_heading(text, caret.clone(), Some(1)).text, "# Title");
+            assert_eq!(set_heading(text, caret.clone(), None).text, "Title");
+            assert_eq!(shift_heading(text, caret.clone(), 1).text, "## Title");
+            assert_eq!(shift_heading(text, caret.clone(), -1).text, "Title");
+        }
+        // A `-` underline is level 2, and the lines around stay.
+        let text = "a\nTitle\n-----\nb";
+        let out = shift_heading(text, 2..2, 1);
+        assert_eq!(out.text, "a\n### Title\nb");
+        assert_eq!(out.selection, 2..11);
+        // A list item above `---` is not a setext title.
+        assert_eq!(shift_heading("- item\n---", 0..0, 1).text, "# - item\n---");
     }
 
     #[test]
