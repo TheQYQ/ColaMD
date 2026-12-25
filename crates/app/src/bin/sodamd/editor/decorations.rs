@@ -148,18 +148,68 @@ fn inline_code_bands(galley: &Galley, spans: &[Span]) -> Vec<Band> {
             let ov_start = start.max(cur_start);
             let ov_end = end.min(row_glyph_end);
             if ov_start < ov_end {
-                let first = &row.glyphs[ov_start - cur_start];
-                let last = &row.glyphs[ov_end - cur_start - 1];
+                let g_start = ov_start - cur_start;
+                let g_end = ov_end - cur_start;
+                let first = &row.glyphs[g_start];
+                let last = &row.glyphs[g_end - 1];
                 let x_min = first.pos.x;
                 let x_max = last.pos.x + last.advance_width;
                 if x_max > x_min {
-                    bands.push(Band {
-                        kind: Kind::InlineCode,
-                        rect: Rect::from_min_max(
-                            Pos2::new(x_min - 3.0, row.rect.top() + 2.0),
-                            Pos2::new(x_max + 3.0, row.rect.bottom() - 2.0),
-                        ),
-                    });
+                    let pad_x = 3.0_f32;
+                    let min_gap = 1.5_f32;
+                    let is_visible_neighbor = |g: &&eframe::egui::epaint::text::Glyph| {
+                        !g.chr.is_whitespace() && !(g.chr == '`' && g.advance_width <= 2.0)
+                    };
+                    let left = row.glyphs[..g_start]
+                        .iter()
+                        .rev()
+                        .find(is_visible_neighbor)
+                        .map_or_else(
+                            || (x_min - pad_x).max(row.rect.left()),
+                            |prev| {
+                                let prev_right = prev.pos.x + prev.advance_width;
+                                (x_min - pad_x)
+                                    .max(prev_right + min_gap)
+                                    .min(x_min.max(prev_right))
+                            },
+                        );
+                    let right = row.glyphs[g_end..].iter().find(is_visible_neighbor).map_or(
+                        x_max + pad_x,
+                        |next| {
+                            (x_max + pad_x)
+                                .min(next.pos.x - min_gap)
+                                .max(x_max.min(next.pos.x))
+                        },
+                    );
+                    let mut y_top = f32::INFINITY;
+                    let mut y_bot = f32::NEG_INFINITY;
+                    for glyph in &row.glyphs[g_start..g_end] {
+                        if glyph.font_height > 0.0 {
+                            let top = glyph.pos.y - glyph.font_ascent;
+                            y_top = y_top.min(top);
+                            y_bot = y_bot.max(top + glyph.font_height);
+                        }
+                    }
+                    let (top, bottom) = if y_top.is_finite() && y_bot.is_finite() {
+                        let top = (y_top - 1.5).max(row.rect.top() + 2.5);
+                        let bottom = (y_bot + 1.5).min(row.rect.bottom() - 2.5);
+                        if top < bottom {
+                            (top, bottom)
+                        } else {
+                            (row.rect.top() + 2.0, row.rect.bottom() - 2.0)
+                        }
+                    } else {
+                        (row.rect.top() + 2.0, row.rect.bottom() - 2.0)
+                    };
+                    if right > left {
+                        bands.push(Band {
+                            kind: Kind::InlineCode,
+                            rect: Rect::from_min_max(
+                                Pos2::new(left, top),
+                                Pos2::new(right, bottom),
+                            ),
+                        });
+                    }
                 }
             }
             cur_start = row_glyph_end + usize::from(row.ends_with_newline);
@@ -1254,6 +1304,61 @@ mod tests {
             .into_iter()
             .any(|band| band.kind == Kind::InlineCode);
         assert!(!in_table, "table cells omit inline-code pill bands");
+    }
+
+    #[test]
+    fn inline_code_pills_do_not_overlap_neighbors_or_adjacent_lines() {
+        let context = Context::default();
+        crate::fonts::install(&context);
+        let _ = context.run(Default::default(), |_| {});
+        let text = "1. `/root/a.sh`\n2. `**llmsft**`（备注）\n";
+        let spans = super::super::markdown::spans(text);
+        let theme = tokens();
+        let job = super::super::layout::job_revealing(
+            text,
+            &spans,
+            &theme,
+            16.0,
+            WIDTH,
+            &(text.len()..text.len()),
+        );
+        let laid_out = context.fonts(|fonts| fonts.layout_job(job));
+        let pills: Vec<Band> = bands(&laid_out, &spans, WIDTH, &theme, &[])
+            .into_iter()
+            .filter(|band| band.kind == Kind::InlineCode)
+            .collect();
+        assert_eq!(pills.len(), 2);
+
+        let dot1 = laid_out.rows[0]
+            .glyphs
+            .iter()
+            .find(|g| g.chr == '.')
+            .expect("list marker dot on line 1");
+        assert!(
+            pills[0].rect.left() >= dot1.pos.x + dot1.advance_width,
+            "pill 1 ({:?}) should stay right of '.' ({})",
+            pills[0].rect,
+            dot1.pos.x + dot1.advance_width
+        );
+
+        let paren2 = laid_out.rows[1]
+            .glyphs
+            .iter()
+            .find(|g| g.chr == '（')
+            .expect("opening paren on line 2");
+        assert!(
+            pills[1].rect.right() <= paren2.pos.x,
+            "pill 2 ({:?}) should stay left of '（' ({})",
+            pills[1].rect,
+            paren2.pos.x
+        );
+
+        assert!(
+            pills[1].rect.top() - pills[0].rect.bottom() >= 5.0,
+            "expected clear vertical gap between pills: {:?} vs {:?}",
+            pills[0].rect,
+            pills[1].rect
+        );
     }
 
     #[test]

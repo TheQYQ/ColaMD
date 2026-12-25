@@ -85,6 +85,51 @@ fn clamp_zoom_factor(factor: f32) -> f32 {
     (clamped * 1000.0).round() / 1000.0
 }
 
+/// Converts raw ctrl+wheel and pinch events into discrete `ZOOM_STEP` counts.
+///
+/// Reading raw events bypasses egui's multi-frame wheel smoothing, which would
+/// otherwise trigger dozens of fractional `set_zoom_factor` calls per notch.
+fn wheel_zoom_steps(events: &[egui::Event], modifiers: egui::Modifiers, accum: &mut f32) -> i32 {
+    let mut steps = 0i32;
+    let mut saw_zoom = false;
+    for event in events {
+        match event {
+            egui::Event::MouseWheel {
+                unit,
+                delta,
+                modifiers: ev_mod,
+            } if ev_mod.ctrl || ev_mod.mac_cmd || ev_mod.command => match unit {
+                egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => {
+                    if delta.y > 0.0 {
+                        steps += 1;
+                    } else if delta.y < 0.0 {
+                        steps -= 1;
+                    }
+                    saw_zoom = true;
+                }
+                egui::MouseWheelUnit::Point => {
+                    *accum += delta.y / 40.0;
+                    saw_zoom = true;
+                }
+            },
+            egui::Event::Zoom(factor) if factor.is_finite() && *factor > 0.0 => {
+                *accum += factor.ln() / ZOOM_STEP;
+                saw_zoom = true;
+            }
+            _ => {}
+        }
+    }
+    let extra = accum.trunc() as i32;
+    if extra != 0 {
+        *accum -= extra as f32;
+        steps += extra;
+    }
+    if !saw_zoom && !(modifiers.ctrl || modifiers.mac_cmd || modifiers.command) {
+        *accum = 0.0;
+    }
+    steps
+}
+
 fn clamp_pref_line_height(value: f32) -> f32 {
     if !value.is_finite() {
         return sodamd_config::Preferences::default().line_height;
@@ -671,6 +716,8 @@ struct Shell {
     line_height: f32,
     /// Width of the document column.
     content_width: f32,
+    /// Accumulated fractional wheel/pinch zoom steps not yet applied.
+    zoom_accum: f32,
     /// Asks for the keyboard focus to move to the editor.
     focus: bool,
     /// Whether an IME composition (preedit) is live.
@@ -822,6 +869,7 @@ impl Shell {
             font_size,
             line_height,
             content_width,
+            zoom_accum: 0.0,
             focus: false,
             ime_composing: false,
             jump: None,
@@ -2087,9 +2135,10 @@ impl Shell {
         self.persist();
     }
 
-    /// Applies one keyboard zoom step.
+    /// Applies one keyboard zoom step, snapped to the `ZOOM_STEP` grid.
     fn zoom(&mut self, ctx: &egui::Context, step: f32) {
-        self.set_zoom(ctx, self.prefs.zoom_factor + step);
+        let snapped = ((self.prefs.zoom_factor + step) / ZOOM_STEP).round() * ZOOM_STEP;
+        self.set_zoom(ctx, snapped);
     }
 
     /// Back to 100%.
@@ -2097,11 +2146,15 @@ impl Shell {
         self.set_zoom(ctx, 1.0);
     }
 
-    /// Applies ctrl+wheel and pinch factors accumulated by egui this frame.
+    /// Applies discrete ctrl+wheel and pinch zoom steps from this frame's raw
+    /// events so each wheel notch triggers one zoom change instead of dozens
+    /// of fractional font-atlas rebuilds.
     fn wheel_zoom(&mut self, ctx: &egui::Context) {
-        let delta = ctx.input(|input| input.zoom_delta());
-        if delta != 1.0 {
-            self.set_zoom(ctx, self.prefs.zoom_factor * delta);
+        let steps = ctx.input(|input| {
+            wheel_zoom_steps(&input.raw.events, input.modifiers, &mut self.zoom_accum)
+        });
+        if steps != 0 {
+            self.zoom(ctx, steps as f32 * ZOOM_STEP);
         }
     }
 
@@ -5147,6 +5200,75 @@ mod tests {
         assert!(zoom_delta(ctrl, 1.0) > 1.0);
         assert!(zoom_delta(ctrl, -1.0) < 1.0);
         assert_eq!(zoom_delta(egui::Modifiers::NONE, 1.0), 1.0);
+    }
+
+    #[test]
+    fn wheel_zoom_steps_are_discrete_and_do_not_repeat() {
+        let ctrl = egui::Modifiers::CTRL;
+        let wheel = |unit, y, modifiers| egui::Event::MouseWheel {
+            unit,
+            delta: egui::vec2(0.0, y),
+            modifiers,
+        };
+        let mut accum = 0.0;
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(egui::MouseWheelUnit::Line, 1.0, ctrl)],
+                ctrl,
+                &mut accum
+            ),
+            1
+        );
+        // Empty follow-up frame must not emit smoothed steps.
+        assert_eq!(wheel_zoom_steps(&[], ctrl, &mut accum), 0);
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(egui::MouseWheelUnit::Line, -1.0, ctrl)],
+                ctrl,
+                &mut accum
+            ),
+            -1
+        );
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(
+                    egui::MouseWheelUnit::Line,
+                    1.0,
+                    egui::Modifiers::NONE
+                )],
+                egui::Modifiers::NONE,
+                &mut accum,
+            ),
+            0
+        );
+        // Smooth point deltas accumulate until reaching one step threshold.
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(egui::MouseWheelUnit::Point, 25.0, ctrl)],
+                ctrl,
+                &mut accum
+            ),
+            0
+        );
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(egui::MouseWheelUnit::Point, 20.0, ctrl)],
+                ctrl,
+                &mut accum
+            ),
+            1
+        );
+        // Releasing Ctrl clears any leftover fractional delta.
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(egui::MouseWheelUnit::Point, 20.0, ctrl)],
+                ctrl,
+                &mut accum
+            ),
+            0
+        );
+        assert_eq!(wheel_zoom_steps(&[], egui::Modifiers::NONE, &mut accum), 0);
+        assert_eq!(accum, 0.0);
     }
 
     #[test]
