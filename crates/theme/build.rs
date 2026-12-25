@@ -272,12 +272,14 @@ fn token_accent(css: &str) -> Option<String> {
 fn color_expr(value: &str) -> Option<String> {
     let value = value.trim();
     if let Some(hex) = value.strip_prefix('#') {
-        if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        if matches!(hex.len(), 3 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit()) {
             return Some(parse_hex_expr(value));
         }
         None
     } else if value.starts_with("rgba(") && value.ends_with(')') {
         Some(parse_rgba_expr(value))
+    } else if value.starts_with("rgb(") && value.ends_with(')') {
+        Some(parse_rgb_expr(value))
     } else {
         None
     }
@@ -298,6 +300,8 @@ fn extract_color(css: &str, var: &str) -> String {
         parse_hex_expr(val)
     } else if val.starts_with("rgba(") {
         parse_rgba_expr(val)
+    } else if val.starts_with("rgb(") {
+        parse_rgb_expr(val)
     } else {
         "Color::from_rgb(0.5, 0.5, 0.5)".to_string()
     }
@@ -305,10 +309,43 @@ fn extract_color(css: &str, var: &str) -> String {
 
 fn parse_hex_expr(hex: &str) -> String {
     let s = hex.trim_start_matches('#');
-    if s.len() == 6 {
-        let r = u8::from_str_radix(&s[0..2], 16).unwrap_or(128);
-        let g = u8::from_str_radix(&s[2..4], 16).unwrap_or(128);
-        let b = u8::from_str_radix(&s[4..6], 16).unwrap_or(128);
+    match s.len() {
+        3 => {
+            let expand = |i: usize| {
+                u8::from_str_radix(&s[i..i + 1], 16)
+                    .map(|v| v * 17)
+                    .unwrap_or(128)
+            };
+            format!("Color::from_rgb8({}, {}, {})", expand(0), expand(1), expand(2))
+        }
+        6 => {
+            let r = u8::from_str_radix(&s[0..2], 16).unwrap_or(128);
+            let g = u8::from_str_radix(&s[2..4], 16).unwrap_or(128);
+            let b = u8::from_str_radix(&s[4..6], 16).unwrap_or(128);
+            format!("Color::from_rgb8({r}, {g}, {b})")
+        }
+        8 => {
+            let r = u8::from_str_radix(&s[0..2], 16).unwrap_or(128) as f32 / 255.0;
+            let g = u8::from_str_radix(&s[2..4], 16).unwrap_or(128) as f32 / 255.0;
+            let b = u8::from_str_radix(&s[4..6], 16).unwrap_or(128) as f32 / 255.0;
+            let a = u8::from_str_radix(&s[6..8], 16).unwrap_or(255) as f32 / 255.0;
+            format!("Color::from_rgba({r:.4}, {g:.4}, {b:.4}, {a:.4})")
+        }
+        _ => "Color::from_rgb(0.5, 0.5, 0.5)".to_string(),
+    }
+}
+
+fn parse_rgb_expr(rgb: &str) -> String {
+    let inner = rgb.trim_start_matches("rgb(").trim_end_matches(')');
+    let parts: Vec<&str> = inner
+        .split([',', ' '])
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .collect();
+    if parts.len() == 3 {
+        let r = parts[0].parse::<f32>().unwrap_or(128.0).clamp(0.0, 255.0) as u8;
+        let g = parts[1].parse::<f32>().unwrap_or(128.0).clamp(0.0, 255.0) as u8;
+        let b = parts[2].parse::<f32>().unwrap_or(128.0).clamp(0.0, 255.0) as u8;
         format!("Color::from_rgb8({r}, {g}, {b})")
     } else {
         "Color::from_rgb(0.5, 0.5, 0.5)".to_string()
@@ -329,6 +366,57 @@ fn parse_rgba_expr(rgba: &str) -> String {
     }
 }
 
-fn adjust_brightness(color_expr: &str, _delta: f32) -> String {
-    color_expr.to_string()
+fn parse_color_expr(expr: &str) -> Option<(f32, f32, f32, f32)> {
+    let parse_vals = |prefix: &str| -> Option<Vec<f32>> {
+        let inner = expr.strip_prefix(prefix)?.strip_suffix(')')?;
+        inner
+            .split(',')
+            .map(|part| part.trim().parse::<f32>().ok())
+            .collect()
+    };
+    if let Some(v) = parse_vals("Color::from_rgb8(")
+        && v.len() == 3
+    {
+        return Some((v[0] / 255.0, v[1] / 255.0, v[2] / 255.0, 1.0));
+    }
+    if let Some(v) = parse_vals("Color::from_rgb(")
+        && v.len() == 3
+    {
+        return Some((v[0], v[1], v[2], 1.0));
+    }
+    if let Some(v) = parse_vals("Color::from_rgba(")
+        && v.len() == 4
+    {
+        return Some((v[0], v[1], v[2], v[3]));
+    }
+    None
+}
+
+/// Derives panel surfaces, borders, and muted chrome text from a base color.
+/// Positive deltas push dark colors lighter and light colors darker so panel
+/// seams remain visible in both appearances; negative deltas shift gently
+/// toward midtone.
+fn adjust_brightness(color_expr: &str, delta: f32) -> String {
+    let Some((r, g, b, a)) = parse_color_expr(color_expr) else {
+        return color_expr.to_string();
+    };
+    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let shift = if delta >= 0.0 {
+        if lum < 0.5 { delta } else { -delta }
+    } else if lum < 0.5 {
+        -delta
+    } else {
+        delta
+    };
+    let nr = (r + shift).clamp(0.0, 1.0);
+    let ng = (g + shift).clamp(0.0, 1.0);
+    let nb = (b + shift).clamp(0.0, 1.0);
+    if (a - 1.0).abs() < f32::EPSILON {
+        let r8 = (nr * 255.0).round() as u8;
+        let g8 = (ng * 255.0).round() as u8;
+        let b8 = (nb * 255.0).round() as u8;
+        format!("Color::from_rgb8({r8}, {g8}, {b8})")
+    } else {
+        format!("Color::from_rgba({nr:.4}, {ng:.4}, {nb:.4}, {a:.4})")
+    }
 }
