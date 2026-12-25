@@ -1299,12 +1299,11 @@ impl Shell {
                 continue;
             }
             if self.tabs[index].is_dirty() {
-                if let Some(path) = self.tabs[index].path.clone() {
-                    if self.conflict.as_deref() != Some(path.as_path())
-                        && !self.pending_conflicts.iter().any(|queued| queued == &path)
-                    {
-                        self.pending_conflicts.push_back(path);
-                    }
+                if let Some(path) = self.tabs[index].path.clone()
+                    && self.conflict.as_deref() != Some(path.as_path())
+                    && !self.pending_conflicts.iter().any(|queued| queued == &path)
+                {
+                    self.pending_conflicts.push_back(path);
                 }
             } else {
                 self.reload(index, ctx);

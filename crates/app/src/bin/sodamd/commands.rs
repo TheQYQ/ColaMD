@@ -653,7 +653,7 @@ fn cells(line: &str) -> Vec<Range<usize>> {
         return if line.is_empty() {
             Vec::new()
         } else {
-            vec![0..line.len()]
+            std::iter::once(0..line.len()).collect()
         };
     }
     let mut cells = Vec::new();

@@ -62,11 +62,12 @@ impl Tab {
 
     /// Reads `path`, keeping its encoding and BOM so that a save writes the
     /// file back the way it was found.
+    #[cfg(test)]
     pub fn open(id: u64, path: PathBuf) -> io::Result<Self> {
         Self::open_with_wake(id, path, None)
     }
 
-    /// Like [`Tab::open`], attaching `wake` to the file watcher so background
+    /// Reads `path`, attaching `wake` to the file watcher so background
     /// file edits can request a UI repaint while idle.
     pub fn open_with_wake(
         id: u64,
@@ -440,6 +441,7 @@ fn remove_legacy_files(dir: &Path) -> bool {
 
 /// Atomically replaces the recovery snapshot with the dirty tabs, or removes
 /// it when nothing is dirty, so a crash does not lose the text.
+#[cfg(test)]
 pub fn backup(dir: &Path, tabs: &[Tab]) -> io::Result<()> {
     let unsaved: Vec<&Tab> = tabs.iter().filter(|tab| tab.dirty).collect();
     if unsaved.is_empty() {
@@ -560,7 +562,7 @@ pub fn clear_recovered(dir: &Path, files: &[PathBuf], legacy: bool) {
     let _ = fs::remove_dir(dir);
 }
 
-/// The buffers [`backup`] left behind, if any.
+/// The buffers [`backup_instance`] left behind, if any.
 ///
 /// A snapshot that cannot be read or decoded is an error, not "nothing to
 /// recover": the caller must keep the folder untouched so the only copy of
