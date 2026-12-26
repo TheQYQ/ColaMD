@@ -1489,18 +1489,12 @@ impl Shell {
     }
 
     fn select_all(&mut self, ctx: &egui::Context) {
-        let Some(tab) = self.active_tab_mut() else {
+        let Some(tab) = self.active_tab() else {
             return;
         };
-        let id = editor::edit_id(tab.id);
         // In segmented mode the whole document is split across editors, so
         // "all" means the focused cell or text segment.
-        if let Some(range) = editor::active_range(ctx, id) {
-            editor::select_chars(ctx, id, range, true);
-            return;
-        }
-        let chars = tab.text.chars().count();
-        editor::select_chars(ctx, id, 0..chars, true);
+        editor::select_all(ctx, tab);
     }
 
     /// Switches the active tab between LF and CRLF; read-only mode leaves the
@@ -2875,7 +2869,7 @@ impl Shell {
         self.find.open = false;
         self.find.focus = false;
         if let Some(tab) = self.active_tab() {
-            editor::focus(ctx, editor::edit_id(tab.id));
+            editor::focus(ctx, tab);
         }
     }
 
@@ -3417,7 +3411,7 @@ impl Shell {
         if let Some(tab) = tab {
             // Find matches jump while the query field keeps the keyboard.
             if jump.is_some() && !self.find.open {
-                editor::focus(ui.ctx(), editor::edit_id(tab.id));
+                editor::focus(ui.ctx(), tab);
             }
             let page = editor::Page {
                 jump,
@@ -4196,7 +4190,7 @@ impl Shell {
         self.palette.open = false;
         self.palette.focus = false;
         if let Some(tab) = self.active_tab() {
-            editor::focus(ctx, editor::edit_id(tab.id));
+            editor::focus(ctx, tab);
         }
     }
 
@@ -4660,8 +4654,7 @@ impl eframe::App for Shell {
         self.paste_image(ctx);
         if self.focus && ctx.input(|input| input.focused) {
             if let Some(tab) = self.active_tab() {
-                let id = editor::edit_id(tab.id);
-                editor::focus(ctx, id);
+                editor::focus(ctx, tab);
             }
             self.focus = false;
         }

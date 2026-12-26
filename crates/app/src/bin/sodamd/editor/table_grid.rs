@@ -21,7 +21,7 @@ use crate::commands::table_model::{
 };
 use crate::style;
 
-use super::view::char_index;
+use super::view::{Found, char_index, edit_cursor_rects, paint_matches};
 use super::{layout, markdown, math};
 
 const CELL_PAD_X: f32 = 10.0;
@@ -87,6 +87,11 @@ pub struct TableOutput {
     pub handled: bool,
     pub scroll: Option<Rect>,
     pub action: Option<TableToolbarAction>,
+    /// Screen-space selection and caret rectangles of the focused cell.
+    pub selection_rect: Option<Rect>,
+    pub caret_rect: Option<Rect>,
+    /// Whole-document character offset of the focused cell's caret.
+    pub caret_char: Option<usize>,
 }
 
 fn state_id(id: Id) -> Id {
@@ -193,19 +198,6 @@ pub fn cell_id(id: Id, epoch: u64, location: CellLocation) -> Id {
 
 pub fn segment_id(id: Id, epoch: u64, index: usize) -> Id {
     id.with(("document-segment", epoch, index))
-}
-
-pub fn focus_editor(ctx: &egui::Context, id: Id) {
-    let state = load_state(ctx, id);
-    if !state.segmented {
-        ctx.memory_mut(|memory| memory.request_focus(id));
-        return;
-    }
-    // Only a widget drawn in this frame can take focus. The whole-text widget
-    // is hidden in segmented mode, so a direct request would leave the
-    // accessibility tree with a focused id it cannot resolve.
-    let range = state.selection.unwrap_or(0..0);
-    request_selection(ctx, id, range, true);
 }
 
 /// Moves to the next/previous editable cell. The last cell appends a row and
@@ -351,6 +343,8 @@ pub fn show_table(
     pending: Option<&PendingSelection>,
     readonly: bool,
     lang: crate::Lang,
+    found: Option<&Found>,
+    focus_mode: bool,
 ) -> TableOutput {
     let mut output = TableOutput::default();
     let columns = block.column_count().max(1);
@@ -458,8 +452,10 @@ pub fn show_table(
                     column_width,
                     state,
                     pending,
-                    &mut output.edits,
                     readonly,
+                    found,
+                    focus_mode,
+                    &mut output,
                 );
                 output.handled |= handled;
                 if let Some(rect) = scroll {
@@ -512,8 +508,10 @@ fn show_cell(
     column_width: f32,
     state: &mut GridState,
     pending: Option<&PendingSelection>,
-    edits: &mut Vec<CellEdit>,
     readonly: bool,
+    found: Option<&Found>,
+    focus_mode: bool,
+    output: &mut TableOutput,
 ) -> (Rect, bool, Option<Rect>) {
     let widget_id = cell_id(id, state.epoch, location);
     let encoded = &source[cell.content.clone()];
@@ -587,7 +585,16 @@ fn show_cell(
                 fallback = CellText::default();
                 &fallback
             };
-            let job = cell_job(ui, text, presentation, tokens, font_size, width, header);
+            let job = cell_job(
+                ui,
+                text,
+                presentation,
+                tokens,
+                font_size,
+                width,
+                header,
+                focus_mode && !focused,
+            );
             ui.fonts(|fonts| fonts.layout_job(job))
         };
         // Read-only cells keep their selection and copying but drop edits.
@@ -661,10 +668,32 @@ fn show_cell(
                 tokens,
                 font_size,
             );
+            if let Some(found) = found
+                && let Some(local) =
+                    cell_local_found(found, source, &cell.content, &map, &raw, base_char)
+            {
+                paint_matches(ui, response.galley_pos, &response.galley, &local, tokens);
+            }
+        }
+        let (caret, selection, cursor_index) = edit_cursor_rects(
+            response.response.has_focus(),
+            response.cursor_range,
+            &response.galley,
+            response.galley_pos,
+            ui.clip_rect(),
+        );
+        if let Some(caret) = caret {
+            output.caret_rect = Some(caret);
+        }
+        if let Some(selection) = selection {
+            output.selection_rect = Some(selection);
+        }
+        if let Some(local) = cursor_index {
+            output.caret_char = Some(base_char + map.source_for_local(local));
         }
         let edited_text = (!readonly && changed).then(|| escape_cell_input(&raw));
         if let Some(edited) = &edited_text {
-            edits.push(CellEdit {
+            output.edits.push(CellEdit {
                 range: cell.content.clone(),
                 encoded: edited.clone(),
             });
@@ -913,6 +942,7 @@ fn cell_span(span: &markdown::Span) -> markdown::Span {
 /// Lays out a cell's text with the inline styling and formula rows of
 /// `presentation`. Passing an empty presentation (as the edited fallback
 /// does) yields plain source.
+#[allow(clippy::too_many_arguments)]
 fn cell_job(
     ui: &Ui,
     text: &str,
@@ -921,6 +951,7 @@ fn cell_job(
     font_size: f32,
     width: f32,
     header: bool,
+    dim: bool,
 ) -> LayoutJob {
     let mut job = layout::job_revealing(text, &cell.spans, tokens, font_size, width, &cell.reveal);
     if header {
@@ -931,6 +962,9 @@ fn cell_job(
                 section.format.font_id.family = FontFamily::Name(crate::fonts::BOLD.into());
             }
         }
+    }
+    if dim {
+        layout::dim_outside(&mut job, &(0..0), tokens);
     }
     if cell.rows.is_empty() {
         return job;
@@ -1060,6 +1094,36 @@ fn draw_cell_formulas(
         let origin = egui::pos2(at.left() + galley_pos.x, y + galley_pos.y);
         math::paint(painter, origin, &formula.layout, color);
     }
+}
+
+/// Maps document-byte find matches to byte ranges of a cell's decoded text.
+fn cell_local_found(
+    found: &Found,
+    source: &str,
+    content: &Range<usize>,
+    map: &CellMap,
+    raw: &str,
+    base_char: usize,
+) -> Option<Found> {
+    let mut matches = Vec::new();
+    let mut current = None;
+    for (index, range) in found.matches.iter().enumerate() {
+        if range.start < content.start || range.end > content.end {
+            continue;
+        }
+        let start_char = char_index(source, range.start).saturating_sub(base_char);
+        let end_char = char_index(source, range.end).saturating_sub(base_char);
+        let start = byte_at(raw, map.local_for_source(start_char));
+        let end = byte_at(raw, map.local_for_source(end_char));
+        if start >= end {
+            continue;
+        }
+        if found.current == Some(index) {
+            current = Some(matches.len());
+        }
+        matches.push(start..end);
+    }
+    (!matches.is_empty()).then_some(Found { matches, current })
 }
 
 /// The text baseline of the galley row at `at`, in galley space. The 1pt
@@ -1264,7 +1328,7 @@ impl CellMap {
 
 #[cfg(test)]
 mod tests {
-    use super::{CellText, cell_job, cell_link, cell_text, decode};
+    use super::{CellText, Found, cell_job, cell_link, cell_local_found, cell_text, decode};
     use crate::commands::table_model::tables;
     use crate::editor::view::char_index;
     use eframe::egui::{self, FontFamily};
@@ -1298,7 +1362,16 @@ mod tests {
     ) -> (Arc<egui::Galley>, CellText) {
         let tokens = Tokens::light();
         let cell = cell_text(ui, raw, &tokens, CELL_FONT_SIZE, selection, focused);
-        let job = cell_job(ui, raw, &cell, &tokens, CELL_FONT_SIZE, CELL_WIDTH, header);
+        let job = cell_job(
+            ui,
+            raw,
+            &cell,
+            &tokens,
+            CELL_FONT_SIZE,
+            CELL_WIDTH,
+            header,
+            false,
+        );
         let galley = ui.fonts(|fonts| fonts.layout_job(job));
         (galley, cell)
     }
@@ -1622,6 +1695,31 @@ mod tests {
     }
 
     #[test]
+    fn cell_local_found_maps_escaped_pipes_through_the_cell_map() {
+        let text = "| a \\| b | c |\n| --- | --- |\n| x | y |\n";
+        let tables = tables(text);
+        let cell = &tables[0].header.cells[0];
+        let encoded = &text[cell.content.clone()];
+        let (raw, map) = decode(encoded);
+        let base_char = char_index(text, cell.content.start);
+        let at = text.find("\\|").expect("escaped pipe");
+        let found = Found {
+            matches: std::iter::once(at..at + 2).collect(),
+            current: Some(0),
+        };
+        let local = cell_local_found(&found, text, &cell.content, &map, &raw, base_char)
+            .expect("match inside the cell");
+        assert_eq!(&raw[local.matches[0].clone()], "|");
+        assert_eq!(local.current, Some(0));
+
+        let outside = Found {
+            matches: std::iter::once(0..1).collect(),
+            current: Some(0),
+        };
+        assert!(cell_local_found(&outside, text, &cell.content, &map, &raw, base_char).is_none());
+    }
+
+    #[test]
     fn decoded_pipes_breaks_and_cjk_selections_map_formulas_in_place() {
         with_cell_ui(|ui| {
             let (raw, _) = decode("$\\|x\\|$");
@@ -1734,7 +1832,16 @@ mod tests {
             let raw = "**粗体** plain $x^2$";
             let (_, cell) = present_cell(ui, raw, 0..0, false, true);
             assert_eq!(cell.formulas.len(), 1);
-            let job = cell_job(ui, raw, &cell, &tokens, CELL_FONT_SIZE, CELL_WIDTH, true);
+            let job = cell_job(
+                ui,
+                raw,
+                &cell,
+                &tokens,
+                CELL_FONT_SIZE,
+                CELL_WIDTH,
+                true,
+                false,
+            );
             let bold = FontFamily::Name(crate::fonts::BOLD.into());
             assert!(
                 job.sections
@@ -1750,7 +1857,16 @@ mod tests {
             assert_eq!(job.halign, egui::Align::LEFT);
 
             let (_, cell) = present_cell(ui, raw, 0..0, false, false);
-            let job = cell_job(ui, raw, &cell, &tokens, CELL_FONT_SIZE, CELL_WIDTH, false);
+            let job = cell_job(
+                ui,
+                raw,
+                &cell,
+                &tokens,
+                CELL_FONT_SIZE,
+                CELL_WIDTH,
+                false,
+                false,
+            );
             assert!(job.sections.iter().any(|section| {
                 section.format.font_id.family == FontFamily::Proportional
                     && section.format.font_id.size > CELL_FONT_SIZE * 0.5
@@ -1764,7 +1880,16 @@ mod tests {
 
             let raw = "`c` $x$";
             let (_, cell) = present_cell(ui, raw, 0..0, false, true);
-            let job = cell_job(ui, raw, &cell, &tokens, CELL_FONT_SIZE, CELL_WIDTH, true);
+            let job = cell_job(
+                ui,
+                raw,
+                &cell,
+                &tokens,
+                CELL_FONT_SIZE,
+                CELL_WIDTH,
+                true,
+                false,
+            );
             assert!(job.sections.iter().any(|section| {
                 section.format.font_id.family == FontFamily::Monospace
                     && section.format.font_id.size > CELL_FONT_SIZE * 0.5

@@ -56,7 +56,7 @@
 
 | 单位 | 使用者 |
 |---|---|
-| 文档**字符**偏移 | `Tab` 选区 API（`editor::selection`、`select_chars`、`active_range`）、`GridState` 的 `selection`/`pending`/`active_range`、`commands::*` 的输入输出、`TextEditState` 光标 |
+| 文档**字符**偏移 | `Tab` 选区 API（`editor::selection`、`select_chars`、`select_all`）、`GridState` 的 `selection`/`pending`/`active_range`、`commands::*` 的输入输出、`TextEditState` 光标 |
 | 文档**字节**偏移 | `markdown::Span`/`Link`/`Image`、`TableBlock` 及其单元格、`Page.found.matches`、`Jump::Range`、`Page.jump` 的字节侧、`decorations` 的区间 |
 | 控件**本地字符**偏移 | 分段/单元格 `TextEditState` 光标、`CellMap` 的转义/解码映射；分段内 `local_spans` 使用**片段本地字节** |
 
