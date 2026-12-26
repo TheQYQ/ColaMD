@@ -382,10 +382,27 @@ fn text_view(
     if grid.segmented
         && !page.readonly
         && !page.source
-        && let Some((changed, _)) = table_grid::consume_tab(ui.ctx(), id, &mut tab.text)
-        && changed
+        && ui.input(|input| input.key_pressed(eframe::egui::Key::Tab))
     {
-        tab.edited();
+        let before_text = tab.text.clone();
+        let before_selection = grid.selection.clone().unwrap_or(0..0);
+        if let Some((changed, _)) = table_grid::consume_tab(ui.ctx(), id, &mut tab.text)
+            && changed
+        {
+            let after_selection = table_grid::load_state(ui.ctx(), id)
+                .selection
+                .unwrap_or_else(|| before_selection.clone());
+            tab.edited();
+            feed_undo(
+                ui.ctx(),
+                id,
+                &before_text,
+                before_selection,
+                &tab.text,
+                after_selection,
+            );
+            grid = table_grid::load_state(ui.ctx(), id);
+        }
     }
     let tables = table_model::tables(&tab.text);
     if !page.source && !tables.is_empty() {
@@ -621,15 +638,16 @@ fn text_view(
                     ..char_index(&tab.text, rewrite.line.end);
                 let selection = char_selection(ui.ctx(), id);
                 let adjusted = adjust_range_for_rewrite(
-                    selection,
+                    selection.clone(),
                     old_line,
                     rewrite.old_chars,
                     rewrite.new_chars,
                 );
+                let before_text = tab.text.clone();
                 tab.text = rewrite.text;
                 tab.edited();
-                store_page_cursor(ui.ctx(), id, adjusted);
-                feed_undo(ui.ctx(), id, &tab.text);
+                store_page_cursor(ui.ctx(), id, adjusted.clone());
+                feed_undo(ui.ctx(), id, &before_text, selection, &tab.text, adjusted);
             }
         }
     }
@@ -667,11 +685,20 @@ fn text_view(
         && let Some(range) =
             clicked_task_box(ui, &view.galley, view.galley_pos, &spans.spans, &tab.text)
     {
+        let before_text = tab.text.clone();
+        let before_selection = char_selection(ui.ctx(), id);
         let checked = &tab.text[range.clone()] != "[ ]";
         tab.text
             .replace_range(range, if checked { "[ ]" } else { "[x]" });
         tab.edited();
-        feed_undo(ui.ctx(), id, &tab.text);
+        feed_undo(
+            ui.ctx(),
+            id,
+            &before_text,
+            before_selection.clone(),
+            &tab.text,
+            before_selection,
+        );
     }
     if let Some((start, _)) = target {
         // pos_from_ccursor is in galley space; scroll_to_rect wants screen space.
@@ -1335,6 +1362,7 @@ fn segmented_view(
     let mut selection_rect: Option<Rect> = None;
     let mut caret_rect: Option<Rect> = None;
     let mut caret_char: Option<usize> = None;
+    let selection_before = grid.selection.clone().unwrap_or(0..0);
 
     for (index, item) in items.iter().enumerate() {
         let top = ui.cursor().top();
@@ -1440,6 +1468,19 @@ fn segmented_view(
     }
 
     let edited = !replacements.is_empty();
+    if edited {
+        let after_selection = grid
+            .selection
+            .clone()
+            .unwrap_or_else(|| selection_before.clone());
+        table_grid::record_replacements(
+            &mut grid,
+            &tab.text,
+            &replacements,
+            selection_before.clone(),
+            after_selection,
+        );
+    }
     replacements.sort_by(|a, b| b.0.start.cmp(&a.0.start).then(b.0.end.cmp(&a.0.end)));
     for (range, text) in replacements {
         if tab.text.get(range.clone()).is_some() {
@@ -1453,32 +1494,47 @@ fn segmented_view(
     // toolbar action may request a fresh one through `invalidate`.
     grid.pending = None;
     if let Some((table_start, action)) = table_action {
+        table_grid::store_state(ui.ctx(), id, grid.clone());
         let fallback = char_index(&tab.text, table_start);
         let sel = grid.selection.clone().unwrap_or(fallback..fallback);
         let outcome = match action {
-            table_grid::TableToolbarAction::AddRow => {
-                crate::commands::table_edit(&tab.text, sel, crate::commands::TableEdit::RowBelow)
-            }
-            table_grid::TableToolbarAction::DeleteRow => {
-                crate::commands::table_edit(&tab.text, sel, crate::commands::TableEdit::DeleteRow)
-            }
-            table_grid::TableToolbarAction::AddColumn => {
-                crate::commands::table_edit(&tab.text, sel, crate::commands::TableEdit::ColumnAfter)
-            }
+            table_grid::TableToolbarAction::AddRow => crate::commands::table_edit(
+                &tab.text,
+                sel.clone(),
+                crate::commands::TableEdit::RowBelow,
+            ),
+            table_grid::TableToolbarAction::DeleteRow => crate::commands::table_edit(
+                &tab.text,
+                sel.clone(),
+                crate::commands::TableEdit::DeleteRow,
+            ),
+            table_grid::TableToolbarAction::AddColumn => crate::commands::table_edit(
+                &tab.text,
+                sel.clone(),
+                crate::commands::TableEdit::ColumnAfter,
+            ),
             table_grid::TableToolbarAction::DeleteColumn => crate::commands::table_edit(
                 &tab.text,
-                sel,
+                sel.clone(),
                 crate::commands::TableEdit::DeleteColumn,
             ),
             table_grid::TableToolbarAction::Align(align) => {
-                crate::commands::align_column(&tab.text, sel, align)
+                crate::commands::align_column(&tab.text, sel.clone(), align)
             }
         };
         if let Some(outcome) = outcome {
+            let before_text = tab.text.clone();
             tab.text = outcome.text;
             tab.edited();
-            table_grid::invalidate(ui.ctx(), id, Some(outcome.selection));
-            feed_undo(ui.ctx(), id, &tab.text);
+            table_grid::invalidate(ui.ctx(), id, Some(outcome.selection.clone()));
+            feed_undo(
+                ui.ctx(),
+                id,
+                &before_text,
+                sel,
+                &tab.text,
+                outcome.selection,
+            );
             grid = table_grid::load_state(ui.ctx(), id);
         }
     }
@@ -2059,14 +2115,40 @@ fn store_page_cursor(ctx: &egui::Context, id: egui::Id, selection: Range<usize>)
 
 /// Records an edit made outside the TextEdit in its undo history, so undoing
 /// it steps back over the changed text instead of a stale state.
-pub fn feed_undo(ctx: &egui::Context, id: egui::Id, text: &str) {
+///
+/// Whole-page documents keep egui's undoer on the page widget; segmented
+/// documents record a document-level delta because their widget states are
+/// rebuilt whenever the epoch advances.
+pub fn feed_undo(
+    ctx: &egui::Context,
+    id: egui::Id,
+    before_text: &str,
+    before_selection: Range<usize>,
+    after_text: &str,
+    after_selection: Range<usize>,
+) {
+    let mut grid = table_grid::load_state(ctx, id);
+    if grid.segmented {
+        table_grid::record_text_change(
+            &mut grid,
+            before_text,
+            before_selection,
+            after_text,
+            after_selection,
+        );
+        table_grid::store_state(ctx, id, grid);
+        return;
+    }
     let mut state = TextEditState::load(ctx, id).unwrap_or_default();
     let range = state
         .cursor
         .char_range()
         .unwrap_or_else(|| CCursorRange::one(CCursor::new(0)));
     let mut undoer = state.undoer();
-    undoer.feed_state(ctx.input(|input| input.time), &(range, text.to_owned()));
+    undoer.feed_state(
+        ctx.input(|input| input.time),
+        &(range, after_text.to_owned()),
+    );
     state.set_undoer(undoer);
     state.store(ctx, id);
 }
@@ -2146,6 +2228,13 @@ pub fn history_key(ctx: &egui::Context, id: egui::Id) -> u64 {
 
 /// Whether the page's undo and redo histories are non-empty right now.
 pub fn history_available(ctx: &egui::Context, id: egui::Id, text: &str) -> (bool, bool) {
+    let grid = table_grid::load_state(ctx, id);
+    if grid.segmented {
+        let document = table_grid::document_history_available(ctx, id);
+        if document.0 || document.1 {
+            return document;
+        }
+    }
     let Some(edit) = history_edit(ctx, id, text) else {
         return (false, false);
     };
@@ -2155,9 +2244,25 @@ pub fn history_available(ctx: &egui::Context, id: egui::Id, text: &str) -> (bool
     (undoer.has_undo(&current), undoer.has_redo(&current))
 }
 
-/// Steps the page's focused widget through its own undo or redo history and
-/// writes the restored text back into `text`. Returns whether text changed.
+/// Steps the page's focused widget (or the segmented document) through its
+/// undo or redo history and writes the restored text back into `text`.
+/// Returns whether text changed.
 pub fn history_step(ctx: &egui::Context, id: egui::Id, text: &mut String, redo: bool) -> bool {
+    let grid = table_grid::load_state(ctx, id);
+    if grid.segmented {
+        let available = if redo {
+            !grid.redo.is_empty()
+        } else {
+            !grid.undo.is_empty()
+        };
+        if available {
+            let Some(selection) = table_grid::step_document_history(ctx, id, text, redo) else {
+                return false;
+            };
+            table_grid::invalidate(ctx, id, Some(selection));
+            return true;
+        }
+    }
     let Some(edit) = history_edit(ctx, id, text) else {
         return false;
     };
@@ -5071,6 +5176,53 @@ mod tests {
         let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
         assert!(tab.selection_rect.is_some(), "cell selection rect");
         assert!(tab.caret_rect.is_some(), "cell caret rect");
+    }
+
+    #[test]
+    fn segmented_typing_undoes_and_redoes_through_document_history() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let original = "intro\n\n| a | b |\n| --- | --- |\n| c | d |\n".to_owned();
+        let mut tab = crate::tabs::Tab::new(140);
+        tab.text = original.clone();
+        let id = edit_id(tab.id);
+        let start = Page {
+            jump: Some(Jump::Range(0..0)),
+            ..Page::default()
+        };
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &start, 0.0, vec![]);
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &Page::default(),
+            0.02,
+            vec![egui::Event::Text("x".to_owned())],
+        );
+        assert!(tab.text.starts_with("xintro"), "{}", tab.text);
+        assert_eq!(
+            table_grid::document_history_available(&ctx, id),
+            (true, false)
+        );
+
+        assert!(super::history_step(&ctx, id, &mut tab.text, false));
+        assert_eq!(tab.text, original);
+        assert_eq!(super::selection(&ctx, id), 0..0);
+        assert_eq!(
+            table_grid::document_history_available(&ctx, id),
+            (false, true)
+        );
+
+        assert!(super::history_step(&ctx, id, &mut tab.text, true));
+        assert!(tab.text.starts_with("xintro"), "{}", tab.text);
+        assert_eq!(super::selection(&ctx, id), 1..1);
+        assert_eq!(
+            table_grid::document_history_available(&ctx, id),
+            (true, false)
+        );
     }
 
     #[test]

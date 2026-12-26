@@ -1121,15 +1121,25 @@ impl Shell {
         let Some(outcome) = outcome else {
             return;
         };
+        let before_selection = editor::selection(ctx, id);
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
+        let before_text = tab.text.clone();
+        let selection = outcome.selection;
         tab.text = outcome.text;
         tab.edited();
-        editor::select_chars(ctx, id, outcome.selection, true);
+        editor::select_chars(ctx, id, selection.clone(), true);
         editor::text_replaced(ctx, id, None);
         // The edit came from outside the TextEdit; tell its undo history.
-        editor::feed_undo(ctx, id, &tab.text);
+        editor::feed_undo(
+            ctx,
+            id,
+            &before_text,
+            before_selection,
+            &tab.text,
+            selection,
+        );
     }
 
     /// Whether an image may be inserted into the active editor right now.
@@ -1344,11 +1354,13 @@ impl Shell {
         if let Some(outcome) = outcome
             && let Some(tab) = self.active_tab_mut()
         {
+            let before_text = tab.text.clone();
+            let after_selection = outcome.selection;
             tab.text = outcome.text;
             tab.edited();
-            editor::select_chars(ctx, id, outcome.selection, true);
+            editor::select_chars(ctx, id, after_selection.clone(), true);
             editor::text_replaced(ctx, id, None);
-            editor::feed_undo(ctx, id, &tab.text);
+            editor::feed_undo(ctx, id, &before_text, selection, &tab.text, after_selection);
         }
     }
 
@@ -1443,15 +1455,17 @@ impl Shell {
             let selection = editor::selection(ctx, id);
             let source_mode = self.source;
             if let Some(tab) = self.active_tab_mut() {
+                let before_text = tab.text.clone();
                 let outcome = (!source_mode)
                     .then(|| paste_url_as_link(&tab.text, selection.clone(), &normalized))
                     .flatten()
-                    .unwrap_or_else(|| insert_at(&tab.text, selection, &normalized));
+                    .unwrap_or_else(|| insert_at(&tab.text, selection.clone(), &normalized));
+                let after_selection = outcome.selection;
                 tab.text = outcome.text;
                 tab.edited();
-                editor::select_chars(ctx, id, outcome.selection, true);
+                editor::select_chars(ctx, id, after_selection.clone(), true);
                 editor::text_replaced(ctx, id, None);
-                editor::feed_undo(ctx, id, &tab.text);
+                editor::feed_undo(ctx, id, &before_text, selection, &tab.text, after_selection);
             }
             return;
         }
@@ -1479,12 +1493,22 @@ impl Shell {
         let bytes = byte_range(&tab.text, selection.clone());
         ctx.copy_text(tab.text[bytes.clone()].to_owned());
         if cut {
+            let before_text = tab.text.clone();
+            let before_selection = selection.clone();
             tab.text.replace_range(bytes, "");
             tab.edited();
-            editor::select_chars(ctx, id, selection.start..selection.start, true);
+            let after_selection = selection.start..selection.start;
+            editor::select_chars(ctx, id, after_selection.clone(), true);
             editor::text_replaced(ctx, id, None);
             // The cut came from outside the TextEdit; tell its undo history.
-            editor::feed_undo(ctx, id, &tab.text);
+            editor::feed_undo(
+                ctx,
+                id,
+                &before_text,
+                before_selection,
+                &tab.text,
+                after_selection,
+            );
         }
     }
 
@@ -2460,6 +2484,25 @@ impl Shell {
             return;
         }
         let cmd = Modifiers::COMMAND;
+        // Segmented widgets own document-level history; consuming the keys
+        // here routes Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z through that stack instead
+        // of letting egui undo only the focused cell.
+        if !self.readonly
+            && self.active_tab().is_some_and(|tab| {
+                let id = editor::edit_id(tab.id);
+                editor::is_segmented(ctx, id) && editor::has_editor_focus(ctx, id)
+            })
+        {
+            let redo = ctx.input_mut(|input| {
+                input.consume_key(cmd, Key::Y) || input.consume_key(cmd | Modifiers::SHIFT, Key::Z)
+            });
+            let undo = !redo && ctx.input_mut(|input| input.consume_key(cmd, Key::Z));
+            if redo {
+                self.history(ctx, true);
+            } else if undo {
+                self.history(ctx, false);
+            }
+        }
         // Most specific first: `consume_key` ignores extra Shift and Alt.
         let (
             save_as,
@@ -2639,15 +2682,24 @@ impl Shell {
         if !(backward || forward) {
             return;
         }
-        if segmented
-            && !self.readonly
-            && let Some(changed) = editor::navigate_table(ctx, id, &mut tab.text, backward)
-        {
-            if changed {
-                tab.edited();
-                editor::feed_undo(ctx, id, &tab.text);
+        if segmented && !self.readonly {
+            let before_text = tab.text.clone();
+            let before_selection = editor::selection(ctx, id);
+            if let Some(changed) = editor::navigate_table(ctx, id, &mut tab.text, backward) {
+                if changed {
+                    let after_selection = editor::selection(ctx, id);
+                    tab.edited();
+                    editor::feed_undo(
+                        ctx,
+                        id,
+                        &before_text,
+                        before_selection,
+                        &tab.text,
+                        after_selection,
+                    );
+                }
+                return;
             }
-            return;
         }
         let selection = editor::selection(ctx, id);
         let table = commands::in_table(&tab.text, selection);
@@ -2696,17 +2748,19 @@ impl Shell {
             return;
         }
         let selection = editor::selection(ctx, id);
-        let Some(outcome) = commands::continue_block(&tab.text, selection) else {
+        let Some(outcome) = commands::continue_block(&tab.text, selection.clone()) else {
             return;
         };
         if !ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter)) {
             return;
         }
+        let before_text = tab.text.clone();
+        let after_selection = outcome.selection;
         tab.text = outcome.text;
         tab.edited();
-        editor::select_chars(ctx, id, outcome.selection, true);
+        editor::select_chars(ctx, id, after_selection.clone(), true);
         // The edit came from outside the TextEdit; tell its undo history.
-        editor::feed_undo(ctx, id, &tab.text);
+        editor::feed_undo(ctx, id, &before_text, selection, &tab.text, after_selection);
     }
 
     fn open_palette(&mut self) {
@@ -3699,12 +3753,23 @@ impl Shell {
                     None => return,
                 }
             };
+            let id = editor::edit_id(tab.id);
+            let before_text = tab.text.clone();
+            let before_selection = editor::selection(ctx, id);
             if editor::find::replace(&mut tab.text, &ranges, &self.find.replace) == 0 {
                 return;
             }
             tab.edited();
-            editor::text_replaced(ctx, editor::edit_id(tab.id), None);
-            editor::feed_undo(ctx, editor::edit_id(tab.id), &tab.text);
+            editor::text_replaced(ctx, id, None);
+            let after_selection = editor::selection(ctx, id);
+            editor::feed_undo(
+                ctx,
+                id,
+                &before_text,
+                before_selection,
+                &tab.text,
+                after_selection,
+            );
         }
         if every {
             self.find.current = 0;
@@ -7215,6 +7280,55 @@ mod tests {
         assert!(shell.tabs[0].is_dirty());
         assert!(shell.error.is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn segmented_external_rewrite_is_undoable_from_the_keyboard() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let original = "| a | b |\n| --- | --- |\n| c | d |\n";
+        let (mut shell, id) = shell_with_tab(141, original);
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |_| {});
+        let c_char = original.chars().position(|ch| ch == 'c').unwrap();
+        editor::select_chars(&ctx, id, c_char..c_char + 1, true);
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |_| {});
+        assert_eq!(editor::selection(&ctx, id), c_char..c_char + 1);
+
+        shell.apply_command(&ctx, TextCommand::Wrap("**", "**"));
+        assert!(
+            shell.tabs[0].text.contains("**c**"),
+            "{}",
+            shell.tabs[0].text
+        );
+        let changed = shell.tabs[0].text.clone();
+        assert!(changed != original);
+        // The rewritten cell gets focus on the next drawn frame.
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |_| {});
+
+        let ctrl = |key: egui::Key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![ctrl(egui::Key::Z)],
+            |_| {},
+        );
+        assert_eq!(shell.tabs[0].text, original);
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![ctrl(egui::Key::Y)],
+            |_| {},
+        );
+        assert_eq!(shell.tabs[0].text, changed);
     }
 
     #[test]
