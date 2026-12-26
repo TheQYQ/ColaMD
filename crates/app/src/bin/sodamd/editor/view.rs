@@ -380,6 +380,8 @@ fn text_view(
     let width = ui.available_width();
     let mut grid = table_grid::load_state(ui.ctx(), id);
     if grid.segmented
+        && !page.readonly
+        && !page.source
         && let Some((changed, _)) = table_grid::consume_tab(ui.ctx(), id, &mut tab.text)
         && changed
     {
@@ -388,8 +390,22 @@ fn text_view(
     let tables = table_model::tables(&tab.text);
     if !page.source && !tables.is_empty() {
         if !grid.segmented {
-            table_grid::invalidate(ui.ctx(), id, None);
+            // A selection requested before the first segmented frame, or the
+            // whole-text caret, moves onto the segment or cell widget that
+            // takes over; a freshly opened table document has no other way to
+            // get a focused widget.
+            let (range, focus) = match grid.pending.take() {
+                Some(pending) => (pending.range, pending.focus),
+                None => (
+                    char_selection(ui.ctx(), id),
+                    ui.memory(|memory| memory.has_focus(id)),
+                ),
+            };
+            table_grid::invalidate(ui.ctx(), id, Some(range));
             grid = table_grid::load_state(ui.ctx(), id);
+            if let Some(pending) = grid.pending.as_mut() {
+                pending.focus = focus;
+            }
         }
         grid.segmented = true;
         table_grid::store_state(ui.ctx(), id, grid.clone());
@@ -399,7 +415,14 @@ fn text_view(
         return;
     }
     if grid.segmented {
+        // The page TextEdit is the only editor again: keep the segmented
+        // caret, then drop the segmented widget state.
+        if let Some(range) = grid.selection.clone() {
+            let chars = tab.text.chars().count();
+            store_page_cursor(ui.ctx(), id, range.start.min(chars)..range.end.min(chars));
+        }
         table_grid::invalidate(ui.ctx(), id, None);
+        grid = table_grid::load_state(ui.ctx(), id);
     }
     grid.segmented = false;
     table_grid::store_state(ui.ctx(), id, grid);
@@ -1081,7 +1104,10 @@ fn segmented_view(
                 char_index(&tab.text, range.start)..char_index(&tab.text, range.end)
             }
         };
-        table_grid::PendingSelection { range, focus: true }
+        table_grid::PendingSelection {
+            range,
+            focus: page.found.is_none(),
+        }
     });
     if let Some(jump) = jump {
         cache.scroll = Some(VirtualScroll {
@@ -1574,20 +1600,20 @@ fn segment_editor(
         }
     }
     if let Some(found) = &page.found {
-        let matches = found
-            .matches
-            .iter()
-            .filter(|range| global.start <= range.start && range.end <= global.end)
-            .map(|range| {
-                let start = byte_at(original, char_index(&tab.text, range.start) - global_start);
-                let end = byte_at(original, char_index(&tab.text, range.end) - global_start);
-                start..end
-            })
-            .collect();
-        let local_found = Found {
-            matches,
-            current: None,
-        };
+        let mut matches = Vec::new();
+        let mut current = None;
+        for (index, range) in found.matches.iter().enumerate() {
+            if range.start < global.start || range.end > global.end {
+                continue;
+            }
+            if Some(index) == found.current {
+                current = Some(matches.len());
+            }
+            let start = byte_at(original, char_index(&tab.text, range.start) - global_start);
+            let end = byte_at(original, char_index(&tab.text, range.end) - global_start);
+            matches.push(start..end);
+        }
+        let local_found = Found { matches, current };
         paint_matches(ui, output.galley_pos, &output.galley, &local_found, tokens);
     }
     target.as_ref().map(|range| {
@@ -1748,6 +1774,13 @@ fn char_selection(ctx: &egui::Context, id: egui::Id) -> Range<usize> {
 }
 
 fn store_char_selection(ctx: &egui::Context, id: egui::Id, selection: Range<usize>) {
+    store_page_cursor(ctx, id, selection);
+    ctx.memory_mut(|memory| memory.request_focus(id));
+}
+
+/// Stores a whole-document character selection in the page TextEdit state
+/// without asking for focus.
+fn store_page_cursor(ctx: &egui::Context, id: egui::Id, selection: Range<usize>) {
     let range = if selection.is_empty() {
         CCursorRange::one(CCursor::new(selection.start))
     } else {
@@ -1756,7 +1789,6 @@ fn store_char_selection(ctx: &egui::Context, id: egui::Id, selection: Range<usiz
     let mut state = TextEditState::load(ctx, id).unwrap_or_default();
     state.cursor.set_char_range(Some(range));
     state.store(ctx, id);
-    ctx.memory_mut(|memory| memory.request_focus(id));
 }
 
 /// Records an edit made outside the TextEdit in its undo history, so undoing
@@ -4385,6 +4417,171 @@ mod tests {
         assert_eq!(cached.revision, tab.revision);
         assert_eq!(&*cached.text, tab.text.as_str());
         assert_eq!(cached.links.len(), 1);
+    }
+
+    #[test]
+    fn readonly_page_does_not_append_a_table_row_on_tab() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(120);
+        tab.text = "| a | b |\n| --- | --- |\n| c | d |\n".to_owned();
+        let id = edit_id(tab.id);
+        let editable = Page::default();
+        let readonly = Page {
+            readonly: true,
+            ..Page::default()
+        };
+        let tab_key = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // First frame lays the table out as segmented widgets.
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &editable, 0.0, vec![]);
+        assert!(super::is_segmented(&ctx, id));
+        let d = tab.text.find('d').expect("d cell");
+        table_grid::request_selection(&ctx, id, d..d + 1, true);
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &editable,
+            0.02,
+            vec![],
+        );
+        assert!(super::has_editor_focus(&ctx, id));
+
+        // Read-only: Tab is ignored and the table keeps its three rows.
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &readonly,
+            0.04,
+            vec![tab_key.clone()],
+        );
+        assert_eq!(tab.text, "| a | b |\n| --- | --- |\n| c | d |\n");
+
+        // Editable: the same Tab appends a row from the last cell.
+        table_grid::request_selection(&ctx, id, d..d + 1, true);
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &editable,
+            0.06,
+            vec![],
+        );
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &editable,
+            0.08,
+            vec![tab_key],
+        );
+        assert_eq!(tab.text, "| a | b |\n| --- | --- |\n| c | d |\n|  |  |\n");
+    }
+
+    #[test]
+    fn a_find_jump_in_segmented_view_does_not_take_focus() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(121);
+        tab.text = "alpha\n\n| a | b |\n| --- | --- |\n| c | d |\n\nalpha needle\n".to_owned();
+        let id = edit_id(tab.id);
+        let plain = Page::default();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &plain, 0.0, vec![]);
+        assert!(super::is_segmented(&ctx, id));
+        let needle = tab.text.rfind("needle").expect("needle");
+        let found = super::Found {
+            matches: std::iter::once(needle..needle + 6).collect(),
+            current: Some(0),
+        };
+        // With the find bar open the query field keeps the keyboard.
+        let searching = Page {
+            jump: Some(Jump::Range(needle..needle + 6)),
+            found: Some(found),
+            ..Page::default()
+        };
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &searching,
+            0.02,
+            vec![],
+        );
+        assert!(!super::has_editor_focus(&ctx, id));
+
+        // Without the find bar the same jump focuses the target segment.
+        let jumping = Page {
+            jump: Some(Jump::Range(needle..needle + 6)),
+            ..Page::default()
+        };
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &jumping, 0.04, vec![]);
+        assert!(super::has_editor_focus(&ctx, id));
+    }
+
+    #[test]
+    fn focus_in_segmented_view_targets_the_first_segment() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(122);
+        tab.text = "intro\n\n| a | b |\n| --- | --- |\n| c | d |\n".to_owned();
+        let id = edit_id(tab.id);
+        let page = Page::default();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
+        assert!(super::is_segmented(&ctx, id));
+        assert!(!super::has_editor_focus(&ctx, id));
+
+        super::focus(&ctx, id);
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
+        assert!(super::has_editor_focus(&ctx, id));
+    }
+
+    #[test]
+    fn source_mode_takes_the_segmented_caret_and_drops_the_widget_state() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(123);
+        tab.text = "| a | b |\n| --- | --- |\n| c | d |\n".to_owned();
+        let id = edit_id(tab.id);
+        let rich = Page::default();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &rich, 0.0, vec![]);
+        assert!(super::is_segmented(&ctx, id));
+        let epoch = table_grid::load_state(&ctx, id).epoch;
+        let d = tab.text.find('d').expect("d cell");
+        table_grid::request_selection(&ctx, id, d..d + 1, true);
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &rich, 0.02, vec![]);
+        assert_eq!(super::selection(&ctx, id), d..d + 1);
+
+        let source = Page {
+            source: true,
+            ..Page::default()
+        };
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &source, 0.04, vec![]);
+        let state = table_grid::load_state(&ctx, id);
+        assert!(!state.segmented);
+        assert!(state.epoch > epoch, "the segmented widgets were retired");
+        assert!(state.active_range.is_none());
+        assert!(state.tracked.is_empty());
+        assert_eq!(super::selection(&ctx, id), d..d + 1);
     }
 
     #[test]

@@ -85,6 +85,14 @@ and this project adheres to
 
 ### Fixed
 
+- **Audit fixes (batch 4, segmented view)**:
+  - Tab in the last cell of a table no longer appends a row on a read-only
+    page; find jumps in table-bearing documents keep the keyboard in the
+    find field and mark the current match in its segment; entering or
+    leaving the segmented view carries the caret and focus into the widget
+    that takes over (a table document can be typed in right after opening,
+    source mode keeps the caret) and no longer restores the stale
+    pre-invalidate grid state.
 - **Audit fixes (batches 1–3)**:
   - Deleting a folder asks about every unsaved tab under it, not just the
     first; restoring a recovery buffer whose file cannot be opened keeps the

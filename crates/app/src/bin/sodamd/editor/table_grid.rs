@@ -204,9 +204,8 @@ pub fn focus_editor(ctx: &egui::Context, id: Id) {
     // Only a widget drawn in this frame can take focus. The whole-text widget
     // is hidden in segmented mode, so a direct request would leave the
     // accessibility tree with a focused id it cannot resolve.
-    if let Some(range) = state.selection {
-        request_selection(ctx, id, range, true);
-    }
+    let range = state.selection.unwrap_or(0..0);
+    request_selection(ctx, id, range, true);
 }
 
 /// Moves to the next/previous editable cell. The last cell appends a row and
