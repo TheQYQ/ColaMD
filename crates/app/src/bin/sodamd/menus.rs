@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Key, Modifiers, Response, RichText, Sense, TextStyle, Ui, Widget};
 
 use super::{
-    Command, HEADING_MARKERS, Shell, SidebarTab, ZOOM_STEP, icons, strings, style,
-    toggle_fullscreen,
+    Command, HEADING_MARKERS, Shell, SidebarTab, ZOOM_STEP, byte_range, commands, editor, icons,
+    strings, style, toggle_fullscreen,
 };
+use sodamd_theme::Tokens;
 
 /// Temporary id holding the active `menu_frame`'s per-pass navigation state.
 const ACTIVE_MENU_NAV: &str = "sodamd-active-menu-nav";
@@ -38,12 +39,26 @@ pub(crate) struct MenuRow<'a> {
     shortcut: &'a str,
     marker: &'a str,
     checked: bool,
+    active: bool,
+    close_on_click: bool,
 }
 
 impl MenuRow<'_> {
     /// Puts a short glyph (`H1`, `•`, `$$`, ...) in the left gutter.
     fn marker(mut self, marker: &'static str) -> Self {
         self.marker = marker;
+        self
+    }
+
+    /// Highlights the row as active (e.g. an open submenu trigger or selected slash row).
+    fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    /// Leaves the enclosing popup open when clicked.
+    fn keep_open(mut self) -> Self {
+        self.close_on_click = false;
         self
     }
 }
@@ -99,7 +114,8 @@ impl Widget for MenuRow<'_> {
                 }
             });
         }
-        let highlighted = enabled && (response.hovered() || response.has_focus() || is_selected);
+        let highlighted =
+            enabled && (response.hovered() || response.has_focus() || is_selected || self.active);
         if scroll_now {
             response.scroll_to_me(None);
         }
@@ -172,7 +188,7 @@ impl Widget for MenuRow<'_> {
                 muted,
             );
         }
-        if response.clicked() {
+        if response.clicked() && self.close_on_click {
             ui.close_menu();
         }
         response
@@ -185,6 +201,8 @@ pub(crate) fn menu_item<'a>(label: &'a str, shortcut: &'a str) -> MenuRow<'a> {
         shortcut,
         marker: "",
         checked: false,
+        active: false,
+        close_on_click: true,
     }
 }
 
@@ -305,7 +323,7 @@ pub(crate) fn test_menu_frame(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> Option<
 }
 
 /// A group divider with its own breathing room, since rows sit flush.
-fn menu_separator(ui: &mut Ui) {
+pub(crate) fn menu_separator(ui: &mut Ui) {
     ui.add(egui::Separator::default().spacing(ui.spacing().interact_size.y * 0.4));
 }
 
@@ -317,6 +335,8 @@ fn check_item(ui: &mut Ui, checked: bool, label: &str, shortcut: &str) -> bool {
         shortcut,
         marker: "",
         checked,
+        active: false,
+        close_on_click: true,
     };
     ui.add(row).clicked()
 }
@@ -546,6 +566,12 @@ impl Shell {
             .clicked()
         {
             self.copy_selection(ui.ctx(), true);
+        }
+        if ui
+            .add_enabled(active && !self.readonly, menu_item(s.item_paste, "Ctrl+V"))
+            .clicked()
+        {
+            self.paste_clipboard(ui.ctx());
         }
         if ui
             .add_enabled(active, menu_item(s.item_select_all, "Ctrl+A"))
@@ -808,4 +834,801 @@ impl Shell {
             self.about = true;
         }
     }
+
+    /// Context menu shown on right-click inside the editor pane.
+    pub(crate) fn editor_context_menu(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        const CONTEXT_MENU_WIDTH: f32 = 220.0;
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum ContextSubmenu {
+            Insert,
+            Format,
+            Table,
+        }
+        #[derive(Clone)]
+        struct ContextSubmenuState {
+            menu_pos: egui::Pos2,
+            open: Option<ContextSubmenu>,
+        }
+        let submenu_state_id = egui::Id::new("editor-context-submenu");
+
+        let Some(pos) = self.editor_menu else {
+            ctx.data_mut(|data| data.remove::<ContextSubmenuState>(submenu_state_id));
+            return;
+        };
+        if self.modal_open() || self.active.is_none() {
+            self.editor_menu = None;
+            ctx.data_mut(|data| data.remove::<ContextSubmenuState>(submenu_state_id));
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.editor_menu = None;
+            ctx.data_mut(|data| data.remove::<ContextSubmenuState>(submenu_state_id));
+            return;
+        }
+
+        enum EditorMenuAction {
+            Cut,
+            Copy,
+            Paste,
+            SelectAll,
+            Image,
+            Cmd(Command),
+        }
+
+        let s = strings(self.lang);
+        let readonly = self.readonly;
+        let (has_selection, in_table) = self.active_tab().map_or((false, false), |tab| {
+            let sel = editor::selection(ctx, editor::edit_id(tab.id));
+            (
+                !sel.is_empty(),
+                commands::in_table(&tab.text, sel.start..sel.start),
+            )
+        });
+        let mut open = ctx
+            .data(|data| data.get_temp::<ContextSubmenuState>(submenu_state_id))
+            .filter(|state| state.menu_pos == pos)
+            .and_then(|state| state.open);
+        if readonly || (open == Some(ContextSubmenu::Table) && !in_table) {
+            open = None;
+        }
+        let mut trigger_rect: Option<egui::Rect> = None;
+        let mut action = None;
+
+        let area_resp = egui::Area::new(egui::Id::new("editor context menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .constrain(true)
+            .show(ctx, |ui| {
+                style::overlay_frame(tokens, tokens.control.space_xs).show(ui, |ui| {
+                    ui.set_min_width(CONTEXT_MENU_WIDTH);
+                    ui.set_max_width(CONTEXT_MENU_WIDTH);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let cut = ui.add_enabled(
+                        !readonly && has_selection,
+                        menu_item(s.item_cut, "Ctrl+X").keep_open(),
+                    );
+                    if cut.hovered() {
+                        open = None;
+                    }
+                    if cut.clicked() {
+                        action = Some(EditorMenuAction::Cut);
+                    }
+                    let copy =
+                        ui.add_enabled(has_selection, menu_item(s.item_copy, "Ctrl+C").keep_open());
+                    if copy.hovered() {
+                        open = None;
+                    }
+                    if copy.clicked() {
+                        action = Some(EditorMenuAction::Copy);
+                    }
+                    let paste =
+                        ui.add_enabled(!readonly, menu_item(s.item_paste, "Ctrl+V").keep_open());
+                    if paste.hovered() {
+                        open = None;
+                    }
+                    if paste.clicked() {
+                        action = Some(EditorMenuAction::Paste);
+                    }
+                    let select_all = ui.add(menu_item(s.item_select_all, "Ctrl+A").keep_open());
+                    if select_all.hovered() {
+                        open = None;
+                    }
+                    if select_all.clicked() {
+                        action = Some(EditorMenuAction::SelectAll);
+                    }
+                    menu_separator(ui);
+                    ui.add_enabled_ui(!readonly, |ui| {
+                        let insert_resp = ui.add(
+                            menu_item(s.menu_insert, "▸")
+                                .active(open == Some(ContextSubmenu::Insert))
+                                .keep_open(),
+                        );
+                        if !readonly && (insert_resp.hovered() || insert_resp.clicked()) {
+                            open = Some(ContextSubmenu::Insert);
+                        }
+                        if open == Some(ContextSubmenu::Insert) {
+                            trigger_rect = Some(insert_resp.rect);
+                        }
+
+                        let format_resp = ui.add(
+                            menu_item(s.menu_format, "▸")
+                                .active(open == Some(ContextSubmenu::Format))
+                                .keep_open(),
+                        );
+                        if !readonly && (format_resp.hovered() || format_resp.clicked()) {
+                            open = Some(ContextSubmenu::Format);
+                        }
+                        if open == Some(ContextSubmenu::Format) {
+                            trigger_rect = Some(format_resp.rect);
+                        }
+
+                        if in_table {
+                            menu_separator(ui);
+                            let table_resp = ui.add(
+                                menu_item(s.item_table, "▸")
+                                    .active(open == Some(ContextSubmenu::Table))
+                                    .keep_open(),
+                            );
+                            if !readonly && (table_resp.hovered() || table_resp.clicked()) {
+                                open = Some(ContextSubmenu::Table);
+                            }
+                            if open == Some(ContextSubmenu::Table) {
+                                trigger_rect = Some(table_resp.rect);
+                            }
+                        }
+                    });
+                });
+            });
+
+        let parent_rect = area_resp.response.rect;
+        if !readonly
+            && let Some(sub) = open
+            && let Some(trigger) = trigger_rect
+        {
+            let screen = ctx.screen_rect();
+            let sub_x = if parent_rect.right() + CONTEXT_MENU_WIDTH + 8.0 <= screen.right() {
+                parent_rect.right() - 2.0
+            } else {
+                (parent_rect.left() - CONTEXT_MENU_WIDTH + 2.0).max(4.0)
+            };
+            let sub_y = (trigger.top() - tokens.control.space_xs).max(4.0);
+            egui::Area::new(egui::Id::new("editor context submenu"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(egui::pos2(sub_x, sub_y))
+                .constrain(true)
+                .show(ctx, |ui| {
+                    style::overlay_frame(tokens, tokens.control.space_xs).show(ui, |ui| {
+                        ui.set_min_width(CONTEXT_MENU_WIDTH);
+                        ui.set_max_width(CONTEXT_MENU_WIDTH);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        match sub {
+                            ContextSubmenu::Insert => {
+                                if ui
+                                    .add(menu_item(s.item_table, "").marker("T").keep_open())
+                                    .clicked()
+                                {
+                                    action = Some(EditorMenuAction::Cmd(Command::Table));
+                                }
+                                if ui
+                                    .add(menu_item(s.item_code_block, "").marker("</>").keep_open())
+                                    .clicked()
+                                {
+                                    action = Some(EditorMenuAction::Cmd(Command::CodeBlock));
+                                }
+                                if ui
+                                    .add(
+                                        menu_item(s.item_math_block, "Ctrl+Shift+M")
+                                            .marker("$$")
+                                            .keep_open(),
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(EditorMenuAction::Cmd(Command::MathBlock));
+                                }
+                                if ui
+                                    .add(menu_item(s.item_image, "").marker("img").keep_open())
+                                    .clicked()
+                                {
+                                    action = Some(EditorMenuAction::Image);
+                                }
+                                if ui
+                                    .add(
+                                        menu_item(s.item_horizontal_rule, "")
+                                            .marker("---")
+                                            .keep_open(),
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(EditorMenuAction::Cmd(Command::HorizontalRule));
+                                }
+                                if ui
+                                    .add(menu_item(s.item_toc, "").marker("TOC").keep_open())
+                                    .clicked()
+                                {
+                                    action = Some(EditorMenuAction::Cmd(Command::TableOfContents));
+                                }
+                                menu_separator(ui);
+                                for level in 1..=3u8 {
+                                    let label = s.heading(level);
+                                    if ui
+                                        .add(
+                                            menu_item(&label, "")
+                                                .marker(HEADING_MARKERS[level as usize - 1])
+                                                .keep_open(),
+                                        )
+                                        .clicked()
+                                    {
+                                        action =
+                                            Some(EditorMenuAction::Cmd(Command::Heading(level)));
+                                    }
+                                }
+                                for (label, cmd, marker) in [
+                                    (s.item_bullet_list, Command::BulletList, "•"),
+                                    (s.item_ordered_list, Command::OrderedList, "1."),
+                                    (s.item_task_list, Command::TaskList, "[ ]"),
+                                    (s.item_block_quote, Command::BlockQuote, ">"),
+                                ] {
+                                    if ui
+                                        .add(menu_item(label, "").marker(marker).keep_open())
+                                        .clicked()
+                                    {
+                                        action = Some(EditorMenuAction::Cmd(cmd));
+                                    }
+                                }
+                            }
+                            ContextSubmenu::Format => {
+                                for (label, shortcut, marker, cmd) in [
+                                    (s.item_bold, "Ctrl+B", "B", Command::Bold),
+                                    (s.item_italic, "Ctrl+I", "I", Command::Italic),
+                                    (s.item_inline_code, "", "</>", Command::InlineCode),
+                                    (s.item_strikethrough, "", "S", Command::Strikethrough),
+                                    (s.item_underline, "", "U", Command::Underline),
+                                    (s.item_inline_math, "", "$$", Command::InlineMath),
+                                    (s.item_link, "Ctrl+K", "→", Command::Link),
+                                ] {
+                                    if ui
+                                        .add(menu_item(label, shortcut).marker(marker).keep_open())
+                                        .clicked()
+                                    {
+                                        action = Some(EditorMenuAction::Cmd(cmd));
+                                    }
+                                }
+                            }
+                            ContextSubmenu::Table => {
+                                for (label, cmd) in [
+                                    (s.item_table_row, Command::TableRow),
+                                    (s.item_table_column, Command::TableColumn),
+                                    (s.item_table_row_delete, Command::TableRowDelete),
+                                    (s.item_table_column_delete, Command::TableColumnDelete),
+                                ] {
+                                    if ui.add(menu_item(label, "").keep_open()).clicked() {
+                                        action = Some(EditorMenuAction::Cmd(cmd));
+                                    }
+                                }
+                                menu_separator(ui);
+                                for (label, cmd) in [
+                                    (s.item_align_left, Command::AlignLeft),
+                                    (s.item_align_center, Command::AlignCenter),
+                                    (s.item_align_right, Command::AlignRight),
+                                ] {
+                                    if ui.add(menu_item(label, "").keep_open()).clicked() {
+                                        action = Some(EditorMenuAction::Cmd(cmd));
+                                    }
+                                }
+                            }
+                        }
+                    });
+                });
+        }
+
+        if let Some(action) = action {
+            self.editor_menu = None;
+            ctx.data_mut(|data| data.remove::<ContextSubmenuState>(submenu_state_id));
+            match action {
+                EditorMenuAction::Cut => self.copy_selection(ctx, true),
+                EditorMenuAction::Copy => self.copy_selection(ctx, false),
+                EditorMenuAction::Paste => self.paste_clipboard(ctx),
+                EditorMenuAction::SelectAll => self.select_all(ctx),
+                EditorMenuAction::Image => self.insert_image(ctx),
+                EditorMenuAction::Cmd(cmd) => self.run_command(cmd, ctx),
+            }
+            return;
+        }
+        let pressed_outside = ctx.input(|input| {
+            input
+                .pointer
+                .any_pressed()
+                .then(|| input.pointer.interact_pos())
+                .flatten()
+        });
+        if let Some(point) = pressed_outside
+            && ctx
+                .layer_id_at(point)
+                .is_none_or(|layer| layer.order != egui::Order::Foreground)
+        {
+            self.editor_menu = None;
+            ctx.data_mut(|data| data.remove::<ContextSubmenuState>(submenu_state_id));
+            return;
+        }
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                submenu_state_id,
+                ContextSubmenuState {
+                    menu_pos: pos,
+                    open,
+                },
+            );
+        });
+    }
+
+    /// Floating inline-format strip centered above a non-empty text selection.
+    pub(crate) fn selection_toolbar(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        if self.readonly
+            || self.source
+            || self.modal_open()
+            || self.palette.open
+            || self.editor_menu.is_some()
+            || self.find.open
+            || self.ime_composing
+        {
+            return;
+        }
+        if ctx.input(|input| input.pointer.primary_down()) {
+            return;
+        }
+        let Some(sel_rect) = self.active_tab().and_then(|tab| tab.selection_rect) else {
+            return;
+        };
+        let s = strings(self.lang);
+        let bar_w = 216.0_f32;
+        let x = (sel_rect.center().x - bar_w * 0.5).max(8.0);
+        let y = if sel_rect.top() > 96.0 {
+            sel_rect.top() - 36.0
+        } else {
+            sel_rect.bottom() + 6.0
+        };
+        let mut chosen = None;
+        egui::Area::new(egui::Id::new("selection format toolbar"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(x, y))
+            .constrain(true)
+            .show(ctx, |ui| {
+                style::overlay_frame(tokens, tokens.control.space_xs).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for (marker, label, cmd) in [
+                            ("B", s.item_bold, Command::Bold),
+                            ("I", s.item_italic, Command::Italic),
+                            ("S", s.item_strikethrough, Command::Strikethrough),
+                            ("</>", s.item_inline_code, Command::InlineCode),
+                            ("$$", s.item_inline_math, Command::InlineMath),
+                            ("→", s.item_link, Command::Link),
+                        ] {
+                            let btn = egui::Button::new(
+                                RichText::new(marker)
+                                    .small()
+                                    .color(style::color(tokens.colors.text)),
+                            )
+                            .frame(false)
+                            .min_size(egui::vec2(28.0, 22.0));
+                            if ui
+                                .add(btn)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(label)
+                                .clicked()
+                            {
+                                chosen = Some(cmd);
+                            }
+                        }
+                    });
+                });
+            });
+        if let Some(cmd) = chosen {
+            self.run_command(cmd, ctx);
+        }
+    }
+
+    /// Consumes navigation/commit/dismiss keys for an active `/` slash popup
+    /// before shortcuts and `TextEdit` process them.
+    pub(crate) fn handle_slash_keys(&mut self, ctx: &egui::Context) {
+        if self.ime_composing
+            || ctx.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Ime(_)))
+            })
+        {
+            return;
+        }
+        let Some((tab_id, trigger, matches)) = self.active_slash(ctx) else {
+            return;
+        };
+        let (escape, down, up, enter) = ctx.input_mut(|input| {
+            let esc = input.consume_key(Modifiers::NONE, Key::Escape);
+            if esc {
+                return (true, false, false, false);
+            }
+            let down = input.consume_key(Modifiers::NONE, Key::ArrowDown);
+            let up = input.consume_key(Modifiers::NONE, Key::ArrowUp);
+            let plain_enter = input.modifiers == Modifiers::NONE
+                && input.key_pressed(Key::Enter)
+                && input.consume_key(Modifiers::NONE, Key::Enter);
+            (false, down, up, plain_enter)
+        });
+        if escape {
+            self.slash.dismissed = Some((tab_id, trigger.slash_char));
+            return;
+        }
+        if down {
+            self.slash.selected = (self.slash.selected + 1) % matches.len();
+        } else if up {
+            self.slash.selected = (self.slash.selected + matches.len() - 1) % matches.len();
+        } else if enter && let Some(item) = matches.get(self.slash.selected) {
+            self.execute_slash(ctx, &trigger, item.action);
+        }
+    }
+
+    /// Compact block quick-insert popup triggered by `/` at line start.
+    pub(crate) fn slash_menu(&mut self, ctx: &egui::Context, tokens: &Tokens) {
+        const SLASH_MENU_WIDTH: f32 = 232.0;
+        let Some((tab_id, trigger, matches)) = self.active_slash(ctx) else {
+            return;
+        };
+        let Some(caret_rect) = self.active_tab().and_then(|tab| tab.caret_rect) else {
+            return;
+        };
+        let s = strings(self.lang);
+        let row_h = tokens.control.menu_item_height;
+        let est_h = row_h * (matches.len() as f32 + 1.0) + tokens.control.space_sm * 2.0;
+        let screen = ctx.screen_rect();
+        let x = caret_rect
+            .left()
+            .clamp(8.0, (screen.right() - SLASH_MENU_WIDTH - 8.0).max(8.0));
+        let y = if caret_rect.bottom() + 4.0 + est_h <= screen.bottom() {
+            caret_rect.bottom() + 4.0
+        } else {
+            (caret_rect.top() - est_h - 4.0).max(8.0)
+        };
+        let mut chosen: Option<SlashAction> = None;
+        let selected = self.slash.selected.min(matches.len() - 1);
+        let mut next_selected = selected;
+
+        egui::Area::new(egui::Id::new("slash insert menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(x, y))
+            .constrain(true)
+            .show(ctx, |ui| {
+                style::overlay_frame(tokens, tokens.control.space_xs).show(ui, |ui| {
+                    ui.set_min_width(SLASH_MENU_WIDTH);
+                    ui.set_max_width(SLASH_MENU_WIDTH);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(s.slash_insert_title)
+                                .text_style(TextStyle::Small)
+                                .color(style::color(tokens.colors.text_tertiary)),
+                        )
+                        .selectable(false),
+                    );
+                    ui.add_space(2.0);
+                    for (idx, item) in matches.iter().enumerate() {
+                        let resp = ui.add(
+                            menu_item(&item.label, item.hint)
+                                .marker(item.marker)
+                                .active(idx == selected)
+                                .keep_open(),
+                        );
+                        if resp.hovered() {
+                            next_selected = idx;
+                        }
+                        if resp.clicked() {
+                            chosen = Some(item.action);
+                        }
+                    }
+                });
+            });
+        self.slash.selected = next_selected;
+        if let Some(action) = chosen {
+            self.execute_slash(ctx, &trigger, action);
+            return;
+        }
+        let pressed_outside = ctx.input(|input| {
+            input
+                .pointer
+                .any_pressed()
+                .then(|| input.pointer.interact_pos())
+                .flatten()
+        });
+        if let Some(point) = pressed_outside
+            && ctx
+                .layer_id_at(point)
+                .is_none_or(|layer| layer.order != egui::Order::Foreground)
+        {
+            self.slash.dismissed = Some((tab_id, trigger.slash_char));
+        }
+    }
+
+    fn active_slash(&mut self, ctx: &egui::Context) -> Option<(u64, SlashTrigger, Vec<SlashItem>)> {
+        if self.readonly
+            || self.source
+            || self.modal_open()
+            || self.palette.open
+            || self.find.open
+            || self.editor_menu.is_some()
+            || self.ime_composing
+        {
+            return None;
+        }
+        let (tab_id, text) = self.active_tab().map(|tab| (tab.id, tab.text.clone()))?;
+        let id = editor::edit_id(tab_id);
+        if !editor::has_text_focus(ctx, id) {
+            return None;
+        }
+        let trigger = slash_trigger(&text, editor::selection(ctx, id))?;
+        if self.slash.dismissed == Some((tab_id, trigger.slash_char)) {
+            return None;
+        }
+        if self.slash.dismissed.is_some() {
+            self.slash.dismissed = None;
+        }
+        let matches = slash_matches(self.lang, &trigger.query);
+        if matches.is_empty() {
+            return None;
+        }
+        if self.slash.last_query != trigger.query {
+            self.slash.selected = 0;
+            self.slash.last_query = trigger.query.clone();
+        }
+        self.slash.selected = self.slash.selected.min(matches.len() - 1);
+        Some((tab_id, trigger, matches))
+    }
+
+    fn execute_slash(&mut self, ctx: &egui::Context, trigger: &SlashTrigger, action: SlashAction) {
+        let Some(tab_id) = self.active_tab().map(|tab| tab.id) else {
+            return;
+        };
+        let id = editor::edit_id(tab_id);
+        self.slash.selected = 0;
+        self.slash.last_query.clear();
+        self.slash.dismissed = None;
+        if action == SlashAction::Image {
+            let outcome = self.active_tab().map(|tab| {
+                let mut text = tab.text.clone();
+                text.replace_range(trigger.range_bytes.clone(), "");
+                commands::Outcome {
+                    text,
+                    selection: trigger.slash_char..trigger.slash_char,
+                }
+            });
+            self.apply_outcome(ctx, id, outcome);
+            self.insert_image(ctx);
+            return;
+        }
+        let outcome = self
+            .active_tab()
+            .and_then(|tab| apply_slash_text(&tab.text, trigger, action));
+        self.apply_outcome(ctx, id, outcome);
+    }
+}
+
+/// Persistent UI state for the `/` slash quick-insert menu.
+#[derive(Default)]
+pub(crate) struct SlashMenu {
+    pub(crate) selected: usize,
+    pub(crate) dismissed: Option<(u64, usize)>,
+    pub(crate) last_query: String,
+}
+
+/// Block insertion action offered by the `/` slash quick-insert menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SlashAction {
+    Heading(u8),
+    Table,
+    CodeBlock,
+    MathBlock,
+    Image,
+    BlockQuote,
+    TaskList,
+    HorizontalRule,
+}
+
+/// One matched row of the `/` slash quick-insert menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SlashItem {
+    pub(crate) label: String,
+    pub(crate) marker: &'static str,
+    pub(crate) hint: &'static str,
+    pub(crate) action: SlashAction,
+}
+
+/// Active line-start `/` trigger and its filter query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SlashTrigger {
+    pub(crate) slash_char: usize,
+    pub(crate) range_bytes: std::ops::Range<usize>,
+    pub(crate) query: String,
+}
+
+/// Detects a `/` slash quick-insert trigger when the caret sits on a line that
+/// begins with `/` (followed only by a short query with no whitespace or `/`)
+/// outside fenced code blocks and YAML front matter.
+pub(crate) fn slash_trigger(text: &str, selection: std::ops::Range<usize>) -> Option<SlashTrigger> {
+    if selection.start != selection.end {
+        return None;
+    }
+    let caret_byte = byte_range(text, selection.clone()).start;
+    let line_start = text[..caret_byte].rfind('\n').map_or(0, |at| at + 1);
+    let line_end = text[caret_byte..]
+        .find('\n')
+        .map_or(text.len(), |at| caret_byte + at);
+    let before = &text[line_start..caret_byte];
+    let query = before.strip_prefix('/')?;
+    if !text[caret_byte..line_end].trim().is_empty() {
+        return None;
+    }
+    if query.chars().count() > 24 || query.chars().any(|ch| ch.is_whitespace() || ch == '/') {
+        return None;
+    }
+    if editor::byte_in_code_or_front_matter(text, line_start) {
+        return None;
+    }
+    let slash_char = text[..line_start].chars().count();
+    Some(SlashTrigger {
+        slash_char,
+        range_bytes: line_start..caret_byte,
+        query: query.to_owned(),
+    })
+}
+
+/// Returns slash menu entries matching `query` (case-insensitive against the
+/// localized label and bilingual keywords).
+pub(crate) fn slash_matches(lang: crate::Lang, query: &str) -> Vec<SlashItem> {
+    let s = strings(lang);
+    let needle = query.trim().to_lowercase();
+    let entries: Vec<(
+        String,
+        &'static str,
+        &'static str,
+        &'static str,
+        SlashAction,
+    )> = vec![
+        (
+            s.heading(1),
+            "H1",
+            "#",
+            "h1 heading title 标题 一级",
+            SlashAction::Heading(1),
+        ),
+        (
+            s.heading(2),
+            "H2",
+            "##",
+            "h2 heading title 标题 二级",
+            SlashAction::Heading(2),
+        ),
+        (
+            s.heading(3),
+            "H3",
+            "###",
+            "h3 heading title 标题 三级",
+            SlashAction::Heading(3),
+        ),
+        (
+            s.item_table.to_owned(),
+            "T",
+            "| |",
+            "table grid 表格",
+            SlashAction::Table,
+        ),
+        (
+            s.item_code_block.to_owned(),
+            "</>",
+            "```",
+            "code fence block 代码 代码块",
+            SlashAction::CodeBlock,
+        ),
+        (
+            s.item_math_block.to_owned(),
+            "$$",
+            "$$",
+            "math formula latex 公式 公式块",
+            SlashAction::MathBlock,
+        ),
+        (
+            s.item_image.to_owned(),
+            "img",
+            "![]",
+            "image img pic picture 图片",
+            SlashAction::Image,
+        ),
+        (
+            s.item_block_quote.to_owned(),
+            ">",
+            ">",
+            "quote blockquote 引用",
+            SlashAction::BlockQuote,
+        ),
+        (
+            s.item_task_list.to_owned(),
+            "[ ]",
+            "- [ ]",
+            "task todo checkbox 任务 待办",
+            SlashAction::TaskList,
+        ),
+        (
+            s.item_horizontal_rule.to_owned(),
+            "---",
+            "---",
+            "hr rule divider line 分割线 水平线",
+            SlashAction::HorizontalRule,
+        ),
+    ];
+    entries
+        .into_iter()
+        .filter(|(label, _, _, keywords, _)| {
+            needle.is_empty()
+                || label.to_lowercase().contains(&needle)
+                || keywords.to_lowercase().contains(&needle)
+        })
+        .map(|(label, marker, hint, _, action)| SlashItem {
+            label,
+            marker,
+            hint,
+            action,
+        })
+        .collect()
+}
+
+/// Applies a pure text slash action by stripping `trigger.range_bytes` and
+/// inserting the corresponding Markdown construct. Returns `None` for `Image`,
+/// which opens the file picker instead.
+pub(crate) fn apply_slash_text(
+    text: &str,
+    trigger: &SlashTrigger,
+    action: SlashAction,
+) -> Option<commands::Outcome> {
+    let mut clean = text.to_owned();
+    clean.replace_range(trigger.range_bytes.clone(), "");
+    let pos = trigger.slash_char;
+    let outcome = match action {
+        SlashAction::Heading(level) => {
+            let prefix = format!("{} ", "#".repeat(level as usize));
+            let byte = byte_range(&clean, pos..pos).start;
+            clean.insert_str(byte, &prefix);
+            let caret = pos + prefix.chars().count();
+            commands::Outcome {
+                text: clean,
+                selection: caret..caret,
+            }
+        }
+        SlashAction::BlockQuote => {
+            let prefix = "> ";
+            let byte = byte_range(&clean, pos..pos).start;
+            clean.insert_str(byte, prefix);
+            let caret = pos + prefix.chars().count();
+            commands::Outcome {
+                text: clean,
+                selection: caret..caret,
+            }
+        }
+        SlashAction::TaskList => {
+            let prefix = "- [ ] ";
+            let byte = byte_range(&clean, pos..pos).start;
+            clean.insert_str(byte, prefix);
+            let caret = pos + prefix.chars().count();
+            commands::Outcome {
+                text: clean,
+                selection: caret..caret,
+            }
+        }
+        SlashAction::Table => commands::table(&clean, pos..pos),
+        SlashAction::CodeBlock => {
+            commands::insert_isolated_block(&clean, pos..pos, "```\n\n```", 4)
+        }
+        SlashAction::MathBlock => commands::insert_block(&clean, pos..pos, "$$\n\n$$", 3),
+        SlashAction::HorizontalRule => commands::insert_block(&clean, pos..pos, "---", 3),
+        SlashAction::Image => return None,
+    };
+    Some(outcome)
 }

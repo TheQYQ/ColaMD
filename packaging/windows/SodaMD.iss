@@ -66,7 +66,27 @@ Source: "{#RepoRoot}\target\release\sodamd.exe"; DestDir: "{app}"; DestName: "So
 Source: "{#RepoRoot}\assets\icons\document.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
+[InstallDelete]
+; Clean up legacy ColaMD executable and shortcuts left behind by pre-0.4.0 installs.
+Type: files; Name: "{app}\ColaMD.exe"
+Type: files; Name: "{commondesktop}\ColaMD.lnk"
+Type: files; Name: "{userdesktop}\ColaMD.lnk"
+Type: files; Name: "{autodesktop}\ColaMD.lnk"
+Type: files; Name: "{group}\ColaMD.lnk"
+Type: files; Name: "{commonprograms}\ColaMD\ColaMD.lnk"
+Type: files; Name: "{commonprograms}\SodaMD\ColaMD.lnk"
+Type: files; Name: "{commonprograms}\ColaMD.lnk"
+Type: files; Name: "{userprograms}\ColaMD\ColaMD.lnk"
+Type: files; Name: "{userprograms}\SodaMD\ColaMD.lnk"
+Type: files; Name: "{userprograms}\ColaMD.lnk"
+Type: dirifempty; Name: "{commonprograms}\ColaMD"
+Type: dirifempty; Name: "{userprograms}\ColaMD"
+
 [Registry]
+; Clean up legacy ColaMD file-association registry entries on upgrade.
+Root: HKCU; Subkey: "Software\Classes\ColaMD.Markdown"; Flags: deletekey dontcreatekey
+Root: HKCU; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: none; ValueName: "ColaMD.Markdown"; Flags: deletevalue dontcreatekey
+Root: HKCU; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: none; ValueName: "ColaMD.Markdown"; Flags: deletevalue dontcreatekey
 Root: HKCU; Subkey: "Software\Classes\SodaMD.Markdown"; ValueType: string; ValueName: ""; ValueData: "Markdown document"; Flags: uninsdeletekey; Tasks: markdownassociation
 Root: HKCU; Subkey: "Software\Classes\SodaMD.Markdown\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\document.ico,0"; Tasks: markdownassociation
 Root: HKCU; Subkey: "Software\Classes\SodaMD.Markdown\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\SodaMD.exe"" ""%1"""; Tasks: markdownassociation

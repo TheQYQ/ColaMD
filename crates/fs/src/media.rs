@@ -1008,6 +1008,19 @@ mod tests {
         assert_eq!(std::fs::read(&image).unwrap(), b"photo");
     }
 
+    /// Whether a regular file exists anywhere under `path`; `false` when
+    /// `path` cannot be read because it is gone.
+    fn holds_a_file(path: &Path) -> bool {
+        std::fs::read_dir(path).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                let Ok(kind) = entry.file_type() else {
+                    return true;
+                };
+                kind.is_file() || (kind.is_dir() && holds_a_file(&entry.path()))
+            })
+        })
+    }
+
     #[test]
     fn quarantine_images_rolls_back_when_a_move_fails() {
         let tmp = TempDir::new("quarantine-rollback");
@@ -1033,7 +1046,14 @@ mod tests {
         assert_eq!(err.to_string(), "simulated rename failure");
         assert_eq!(std::fs::read(&first).unwrap(), b"first");
         assert_eq!(std::fs::read(&second).unwrap(), b"second");
-        assert!(!assets.join(".sodamd-trash").exists());
+        // Removing the emptied quarantine directories is best effort: the
+        // operating system may refuse it, for example while another process
+        // still holds a handle on them. What must hold is that nothing stays
+        // quarantined.
+        assert!(
+            !holds_a_file(&assets.join(".sodamd-trash")),
+            "nothing may remain in quarantine"
+        );
         assert_eq!(
             list_images(&document).unwrap(),
             vec![first, second],

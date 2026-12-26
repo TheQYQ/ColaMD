@@ -7,18 +7,30 @@
 use std::ops::Range;
 
 use eframe::egui::text::CCursor;
-use eframe::egui::{Align2, Color32, FontId, Galley, Pos2, Rect, Rounding, Stroke, Ui, Vec2, vec2};
+use eframe::egui::{Align2, Color32, FontId, Galley, Pos2, Rect, Rounding, Stroke, Ui, vec2};
 use sodamd_theme::Tokens;
 
 use super::layout::TableColumns;
 use super::markdown::{Span, Style};
 use crate::style;
 
+/// GitHub-flavored alert callout kinds inside blockquotes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertKind {
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+}
+
 /// The kinds of block chrome the editor draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     CodeBlock,
+    FrontMatter,
     BlockQuote,
+    Alert(AlertKind),
     HeadingRule,
     InlineCode,
     ThematicBreak,
@@ -50,7 +62,8 @@ pub fn bands(
     tokens: &Tokens,
     tables: &[TableColumns],
 ) -> Vec<Band> {
-    let mut bands = code_bands(galley, spans, width, tokens);
+    let mut bands = front_matter_bands(galley, spans, width, tokens);
+    bands.extend(code_bands(galley, spans, width, tokens));
     bands.extend(quote_bands(galley, spans, width, tokens));
     let mut cursor = ByteCursor::new(galley.text());
     for span in spans {
@@ -116,6 +129,7 @@ fn inline_code_bands(galley: &Galley, spans: &[Span]) -> Vec<Band> {
             && !span.style.marker
             && !span.style.table_cell
             && !span.style.code_block
+            && !span.style.front_matter
     }) {
         let Some(start) = cursor.char_at(span.range.start) else {
             continue;
@@ -148,18 +162,68 @@ fn inline_code_bands(galley: &Galley, spans: &[Span]) -> Vec<Band> {
             let ov_start = start.max(cur_start);
             let ov_end = end.min(row_glyph_end);
             if ov_start < ov_end {
-                let first = &row.glyphs[ov_start - cur_start];
-                let last = &row.glyphs[ov_end - cur_start - 1];
+                let g_start = ov_start - cur_start;
+                let g_end = ov_end - cur_start;
+                let first = &row.glyphs[g_start];
+                let last = &row.glyphs[g_end - 1];
                 let x_min = first.pos.x;
                 let x_max = last.pos.x + last.advance_width;
                 if x_max > x_min {
-                    bands.push(Band {
-                        kind: Kind::InlineCode,
-                        rect: Rect::from_min_max(
-                            Pos2::new(x_min - 3.0, row.rect.top() + 2.0),
-                            Pos2::new(x_max + 3.0, row.rect.bottom() - 2.0),
-                        ),
-                    });
+                    let pad_x = 3.0_f32;
+                    let min_gap = 1.5_f32;
+                    let is_visible_neighbor = |g: &&eframe::egui::epaint::text::Glyph| {
+                        !g.chr.is_whitespace() && !(g.chr == '`' && g.advance_width <= 2.0)
+                    };
+                    let left = row.glyphs[..g_start]
+                        .iter()
+                        .rev()
+                        .find(is_visible_neighbor)
+                        .map_or_else(
+                            || (x_min - pad_x).max(row.rect.left()),
+                            |prev| {
+                                let prev_right = prev.pos.x + prev.advance_width;
+                                (x_min - pad_x)
+                                    .max(prev_right + min_gap)
+                                    .min(x_min.max(prev_right))
+                            },
+                        );
+                    let right = row.glyphs[g_end..].iter().find(is_visible_neighbor).map_or(
+                        x_max + pad_x,
+                        |next| {
+                            (x_max + pad_x)
+                                .min(next.pos.x - min_gap)
+                                .max(x_max.min(next.pos.x))
+                        },
+                    );
+                    let mut y_top = f32::INFINITY;
+                    let mut y_bot = f32::NEG_INFINITY;
+                    for glyph in &row.glyphs[g_start..g_end] {
+                        if glyph.font_height > 0.0 {
+                            let top = glyph.pos.y - glyph.font_ascent;
+                            y_top = y_top.min(top);
+                            y_bot = y_bot.max(top + glyph.font_height);
+                        }
+                    }
+                    let (top, bottom) = if y_top.is_finite() && y_bot.is_finite() {
+                        let top = (y_top - 1.5).max(row.rect.top() + 2.5);
+                        let bottom = (y_bot + 1.5).min(row.rect.bottom() - 2.5);
+                        if top < bottom {
+                            (top, bottom)
+                        } else {
+                            (row.rect.top() + 2.0, row.rect.bottom() - 2.0)
+                        }
+                    } else {
+                        (row.rect.top() + 2.0, row.rect.bottom() - 2.0)
+                    };
+                    if right > left {
+                        bands.push(Band {
+                            kind: Kind::InlineCode,
+                            rect: Rect::from_min_max(
+                                Pos2::new(left, top),
+                                Pos2::new(right, bottom),
+                            ),
+                        });
+                    }
                 }
             }
             cur_start = row_glyph_end + usize::from(row.ends_with_newline);
@@ -176,6 +240,35 @@ fn inline_code_bands(galley: &Galley, spans: &[Span]) -> Vec<Band> {
 /// theme's gutter, capped so bands never paint outside the page.
 fn band_padding(tokens: &Tokens) -> f32 {
     tokens.control.space_md.min(tokens.layout.content_pad_x)
+}
+
+/// One clean metadata card band for document-leading YAML front matter.
+fn front_matter_bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> Vec<Band> {
+    let pad = band_padding(tokens);
+    let mut range: Option<Range<usize>> = None;
+    for span in spans.iter().filter(|span| span.style.front_matter) {
+        range = Some(match range {
+            Some(cur) => cur.start.min(span.range.start)..cur.end.max(span.range.end),
+            None => span.range.clone(),
+        });
+    }
+    let Some(range) = range else {
+        return Vec::new();
+    };
+    let trimmed_end = galley.text().get(range.clone()).map_or(range.end, |s| {
+        range.start + s.trim_end_matches(['\r', '\n']).len()
+    });
+    let mut cursor = ByteCursor::new(galley.text());
+    let Some(rect) = span_rect_with(galley, &mut cursor, range.start..trimmed_end, width) else {
+        return Vec::new();
+    };
+    vec![Band {
+        kind: Kind::FrontMatter,
+        rect: Rect::from_min_max(
+            Pos2::new(-pad, rect.top()),
+            Pos2::new(width + pad, rect.bottom()),
+        ),
+    }]
 }
 
 /// The code block backdrops: every row of a block, widened into the gutter so
@@ -248,12 +341,15 @@ fn quote_bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> 
     // The visual rows and the source lines behind them: a wrapped row keeps
     // its line's markers, and a lazy continuation keeps the depth above it.
     let text = galley.text();
+    let source_lines: Vec<&str> = text.split('\n').collect();
     let line_depths = quote_line_depths(text, spans);
     let mut chars = text.chars();
     let mut line = 0usize;
     let mut last = 0usize;
     let mut depths = Vec::with_capacity(galley.rows.len());
+    let mut row_lines = Vec::with_capacity(galley.rows.len());
     for (index, row) in galley.rows.iter().enumerate() {
+        row_lines.push(line);
         let depth = line_depths.get(line).copied().unwrap_or(0);
         let depth = if quoted[index] {
             let depth = if depth == 0 { last.max(1) } else { depth };
@@ -286,29 +382,58 @@ fn quote_bands(galley: &Galley, spans: &[Span], width: f32, tokens: &Tokens) -> 
         if left < -tokens.layout.content_pad_x {
             break;
         }
-        let mut run: Option<(f32, f32)> = None;
+        let kind_for = |start_line: usize| {
+            if level == 0
+                && let Some(alert) = source_lines
+                    .get(start_line)
+                    .and_then(|src| parse_alert_kind(src))
+            {
+                Kind::Alert(alert)
+            } else {
+                Kind::BlockQuote
+            }
+        };
+        let mut run: Option<(f32, f32, usize)> = None;
         for (index, depth) in depths.iter().enumerate() {
             let row = &galley.rows[index].rect;
             if *depth > level {
                 run = Some(match run {
-                    Some((top, _)) => (top, row.bottom()),
-                    None => (row.top(), row.bottom()),
+                    Some((top, _, start_line)) => (top, row.bottom(), start_line),
+                    None => (row.top(), row.bottom(), row_lines[index]),
                 });
-            } else if let Some((top, bottom)) = run.take() {
+            } else if let Some((top, bottom, start_line)) = run.take() {
                 bands.push(Band {
-                    kind: Kind::BlockQuote,
+                    kind: kind_for(start_line),
                     rect: Rect::from_min_max(Pos2::new(left, top), Pos2::new(width, bottom)),
                 });
             }
         }
-        if let Some((top, bottom)) = run {
+        if let Some((top, bottom, start_line)) = run {
             bands.push(Band {
-                kind: Kind::BlockQuote,
+                kind: kind_for(start_line),
                 rect: Rect::from_min_max(Pos2::new(left, top), Pos2::new(width, bottom)),
             });
         }
     }
     bands
+}
+
+/// Parses a GFM alert marker (`> [!NOTE]`, etc.) at the start of a blockquote.
+fn parse_alert_kind(line: &str) -> Option<AlertKind> {
+    let stripped = line.trim_start().strip_prefix('>')?.trim();
+    if stripped.eq_ignore_ascii_case("[!NOTE]") {
+        Some(AlertKind::Note)
+    } else if stripped.eq_ignore_ascii_case("[!TIP]") {
+        Some(AlertKind::Tip)
+    } else if stripped.eq_ignore_ascii_case("[!IMPORTANT]") {
+        Some(AlertKind::Important)
+    } else if stripped.eq_ignore_ascii_case("[!WARNING]") {
+        Some(AlertKind::Warning)
+    } else if stripped.eq_ignore_ascii_case("[!CAUTION]") {
+        Some(AlertKind::Caution)
+    } else {
+        None
+    }
 }
 
 /// How many quote markers open each line of `text`, read from the quote
@@ -523,8 +648,8 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
         };
         match band.kind {
             Kind::CodeBlock => {
-                // Breathing room, rounded 8px corners and a crisp hairline border.
-                let rect = rect.expand2(vec2(0.0, tokens.control.space_sm));
+                // Rounded 8px corners and a crisp hairline border kept inside
+                // the block's galley rows so adjacent lines are never covered.
                 let rounding = Rounding::same(tokens.control.radius_medium);
                 painter.rect_filled(rect, rounding, tint(style::color(colors.code_bg)));
                 painter.rect_stroke(
@@ -534,6 +659,41 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
                         tokens.control.border_width,
                         tint(style::color(colors.border)),
                     ),
+                );
+            }
+            Kind::FrontMatter => {
+                let rounding = Rounding::same(tokens.control.radius_medium);
+                painter.rect_filled(
+                    rect,
+                    rounding,
+                    tint(style::color(colors.bg.mix(colors.surface_alt, 0.55))),
+                );
+                painter.rect_stroke(
+                    rect,
+                    rounding,
+                    Stroke::new(
+                        tokens.control.border_width,
+                        tint(style::color(colors.border)),
+                    ),
+                );
+                let accent_bar = Rect::from_min_max(
+                    Pos2::new(rect.left(), rect.top() + tokens.control.space_xs),
+                    Pos2::new(rect.left() + 3.0, rect.bottom() - tokens.control.space_xs),
+                );
+                painter.rect_filled(
+                    accent_bar,
+                    Rounding::same(1.5),
+                    tint(style::color(colors.accent.mix(colors.border, 0.55))),
+                );
+                painter.text(
+                    Pos2::new(
+                        rect.right() - tokens.control.space_sm,
+                        rect.top() + tokens.control.space_xs,
+                    ),
+                    Align2::RIGHT_TOP,
+                    "YAML",
+                    FontId::monospace((tokens.typography.caption * 0.9).max(9.0)),
+                    tint(style::color(colors.text_tertiary)),
                 );
             }
             Kind::BlockQuote => {
@@ -558,6 +718,30 @@ pub fn paint(ui: &Ui, origin: Pos2, bands: &[Band], tokens: &Tokens, caret_line:
                     Rounding::same(1.5),
                     tint(style::color(colors.border_strong)),
                 );
+            }
+            Kind::Alert(alert) => {
+                let accent_rgba = match alert {
+                    AlertKind::Note => colors.accent,
+                    AlertKind::Tip => colors.success,
+                    AlertKind::Important => colors.accent_active,
+                    AlertKind::Warning => colors.warning,
+                    AlertKind::Caution => colors.error,
+                };
+                let pad = band_padding(tokens);
+                let bg = Rect::from_min_max(
+                    Pos2::new(rect.left(), rect.top() - tokens.control.space_xs),
+                    Pos2::new(rect.right() + pad, rect.bottom() + tokens.control.space_xs),
+                );
+                painter.rect_filled(
+                    bg,
+                    Rounding::same(tokens.control.radius_small),
+                    tint(style::color(colors.bg.mix(accent_rgba, 0.07))),
+                );
+                let bar = Rect::from_min_max(
+                    Pos2::new(rect.left(), rect.top() - 2.0),
+                    Pos2::new(rect.left() + 3.0, rect.bottom() + 2.0),
+                );
+                painter.rect_filled(bar, Rounding::same(1.5), tint(style::color(accent_rgba)));
             }
             Kind::HeadingRule => {
                 painter.hline(
@@ -666,56 +850,339 @@ fn kinds(style: Style) -> [Option<Kind>; 5] {
     ]
 }
 
-/// Draws the language of each fenced code block at its top right, where the
-/// hidden fence line used to spell it out.
-pub fn language_labels(
-    ui: &Ui,
+/// One fenced code block's source range, optional language tag, and inner body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FencedCodeBlock {
+    pub range: Range<usize>,
+    pub language: Option<String>,
+    pub code: String,
+}
+
+/// Extracts fenced code blocks (` ``` ` / ` ~~~ `) with their language label
+/// and inner source body (excluding opening and closing fence lines).
+pub(crate) fn fenced_code_blocks(text: &str, spans: &[Span]) -> Vec<FencedCodeBlock> {
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    let mut open_fence: Option<(char, usize)> = None;
+    for span in spans.iter().filter(|span| span.style.code_block) {
+        let mut closed = false;
+        let should_merge = merged.last().is_some_and(|prev| {
+            if span.range.start <= prev.end {
+                return true;
+            }
+            // pulldown-cmark leaves the newline before a closing fence outside
+            // the span; merge that closing fence back into its opening block.
+            if let Some((fence_ch, fence_len)) = open_fence
+                && let Some(gap) = text.get(prev.end..span.range.start)
+                && matches!(gap, "\n" | "\r\n")
+                && let Some(piece) = text.get(span.range.clone())
+            {
+                let t = piece.trim_start();
+                let n = t.chars().take_while(|c| *c == fence_ch).count();
+                if n >= fence_len && t[n..].chars().all(char::is_whitespace) {
+                    closed = true;
+                    return true;
+                }
+            }
+            false
+        });
+        if should_merge {
+            if let Some(last) = merged.last_mut() {
+                last.end = last.end.max(span.range.end);
+            }
+            if closed {
+                open_fence = None;
+            }
+        } else {
+            open_fence = text.get(span.range.clone()).and_then(|piece| {
+                let first = piece.split('\n').next().unwrap_or(piece).trim_start();
+                let ch = first.chars().next().filter(|c| *c == '`' || *c == '~')?;
+                let len = first.chars().take_while(|c| *c == ch).count();
+                (len >= 3).then_some((ch, len))
+            });
+            merged.push(span.range.clone());
+        }
+    }
+    let mut blocks = Vec::new();
+    for range in merged {
+        let Some(slice) = text.get(range.clone()) else {
+            continue;
+        };
+        let (first_line, rest) = match slice.find('\n') {
+            Some(nl) => (&slice[..nl], &slice[nl + 1..]),
+            None => (slice, ""),
+        };
+        let trimmed = first_line.trim_start();
+        let Some(fence_ch) = trimmed.chars().next().filter(|ch| *ch == '`' || *ch == '~') else {
+            continue;
+        };
+        let fence_len = trimmed.chars().take_while(|ch| *ch == fence_ch).count();
+        if fence_len < 3 {
+            continue;
+        }
+        let language = fence_language(first_line).map(str::to_owned);
+        let mut body = rest;
+        let without_trailing_nl = body.strip_suffix('\n').unwrap_or(body);
+        let without_trailing_cr = without_trailing_nl
+            .strip_suffix('\r')
+            .unwrap_or(without_trailing_nl);
+        let (before_last, last_line) = match without_trailing_cr.rfind('\n') {
+            Some(nl) => (&without_trailing_cr[..=nl], &without_trailing_cr[nl + 1..]),
+            None => ("", without_trailing_cr),
+        };
+        let last_trim = last_line.trim_start();
+        let close_len = last_trim.chars().take_while(|ch| *ch == fence_ch).count();
+        let is_closing =
+            close_len >= fence_len && last_trim[close_len..].chars().all(char::is_whitespace);
+        if is_closing {
+            body = before_last;
+        }
+        let code = body.strip_suffix('\n').unwrap_or(body);
+        let code = code.strip_suffix('\r').unwrap_or(code).to_owned();
+        blocks.push(FencedCodeBlock {
+            range,
+            language,
+            code,
+        });
+    }
+    blocks
+}
+
+const CODE_LANGUAGES: &[&str] = &[
+    "",
+    "rust",
+    "python",
+    "javascript",
+    "typescript",
+    "bash",
+    "powershell",
+    "json",
+    "yaml",
+    "toml",
+    "sql",
+    "html",
+    "css",
+    "c",
+    "cpp",
+    "go",
+    "java",
+    "markdown",
+];
+
+/// Rewrites the language tag on a fenced code block's opening line.
+pub(crate) fn rewrite_fence_language(
+    text: &str,
+    block_start: usize,
+    new_lang: &str,
+) -> Option<String> {
+    if block_start > text.len() || !text.is_char_boundary(block_start) {
+        return None;
+    }
+    let tail = &text[block_start..];
+    let raw_len = tail.find('\n').unwrap_or(tail.len());
+    let line_end = block_start + tail[..raw_len].strip_suffix('\r').map_or(raw_len, str::len);
+    let line = &text[block_start..line_end];
+    let indent_len = line.len() - line.trim_start().len();
+    let after_indent = &line[indent_len..];
+    let fence_ch = after_indent
+        .chars()
+        .next()
+        .filter(|ch| *ch == '`' || *ch == '~')?;
+    let fence_len = after_indent
+        .chars()
+        .take_while(|ch| *ch == fence_ch)
+        .count();
+    if fence_len < 3 {
+        return None;
+    }
+    let indent = &line[..indent_len];
+    let fence: String = std::iter::repeat_n(fence_ch, fence_len).collect();
+    let replacement = format!("{indent}{fence}{}", new_lang.trim());
+    let mut out = text.to_owned();
+    out.replace_range(block_start..line_end, &replacement);
+    Some(out)
+}
+
+/// Draws top-right controls on each fenced code block: a clickable language
+/// picker chip and a hover-revealed Copy button that flashes `copied_label`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn code_block_controls(
+    ui: &mut Ui,
     origin: Pos2,
     galley: &Galley,
     spans: &[Span],
     width: f32,
     tokens: &Tokens,
-) {
+    copy_label: &str,
+    copied_label: &str,
+    plain_label: &str,
+    lang_hint: &str,
+    readonly: bool,
+) -> Option<(usize, String)> {
     let text = galley.text();
     let mut cursor = ByteCursor::new(text);
-    let painter = ui.painter();
     let font = FontId::monospace(tokens.typography.caption);
-    let color = style::color(tokens.colors.text_muted);
-    for span in spans {
-        if !span.style.code_block {
+    let pad = band_padding(tokens);
+    let inset = tokens.control.space_sm.min(pad);
+    let padding = tokens.control.space_xs;
+    let now = ui.input(|input| input.time);
+    let hover_pos = ui.ctx().pointer_hover_pos();
+    let mut chosen = None;
+
+    for block in fenced_code_blocks(text, spans) {
+        let Some(row) = span_rect_with(galley, &mut cursor, block.range.clone(), width) else {
             continue;
+        };
+        let block_screen = row.translate(origin.to_vec2()).expand2(vec2(pad, 0.0));
+        let copied_id = ui.id().with(("code-copied", block.range.start));
+        let just_copied = ui
+            .ctx()
+            .data(|data| data.get_temp::<f64>(copied_id))
+            .is_some_and(|at| now - at < 1.5);
+        if just_copied {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
         }
-        let Some(language) = text.get(span.range.clone()).and_then(fence_language) else {
-            continue;
-        };
-        let Some(row) = span_rect_with(galley, &mut cursor, span.range.clone(), width) else {
-            continue;
-        };
-        let size = ui.fonts(|fonts| {
-            fonts
-                .layout_no_wrap(language.to_owned(), font.clone(), color)
-                .size()
-        });
-        let chip = language_chip(row, width, tokens, size);
-        painter.rect_filled(
-            chip.translate(origin.to_vec2()),
-            Rounding::same(4.0),
-            style::color(tokens.colors.inline_code_bg),
-        );
-        painter.text(
-            origin + chip.center().to_vec2(),
-            Align2::CENTER_CENTER,
-            language,
-            font.clone(),
-            color,
-        );
+        let block_hovered = hover_pos.is_some_and(|pos| block_screen.contains(pos));
+        let top = origin.y + row.top() + tokens.control.space_xs;
+        let mut cursor_right = origin.x + width + pad - inset;
+
+        if block_hovered || just_copied {
+            let label = if just_copied {
+                copied_label
+            } else {
+                copy_label
+            };
+            let text_size = ui.fonts(|fonts| {
+                fonts
+                    .layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER)
+                    .size()
+            });
+            let chip_size = vec2(text_size.x + padding * 2.0, text_size.y + padding * 2.0);
+            let copy_rect =
+                Rect::from_min_size(Pos2::new(cursor_right - chip_size.x, top), chip_size);
+            let copy_id = ui.id().with(("code-copy", block.range.start));
+            let response = ui
+                .interact(copy_rect, copy_id, eframe::egui::Sense::click())
+                .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
+            let bg = if response.hovered() {
+                style::color(tokens.colors.surface_alt)
+            } else {
+                style::color(tokens.colors.inline_code_bg)
+            };
+            let fg = if just_copied {
+                style::color(tokens.colors.accent_text)
+            } else if response.hovered() {
+                style::color(tokens.colors.text)
+            } else {
+                style::color(tokens.colors.text_muted)
+            };
+            ui.painter().rect_filled(copy_rect, Rounding::same(4.0), bg);
+            ui.painter().text(
+                copy_rect.center(),
+                Align2::CENTER_CENTER,
+                label,
+                font.clone(),
+                fg,
+            );
+            if response.clicked() {
+                ui.ctx().copy_text(block.code.clone());
+                ui.ctx().data_mut(|data| data.insert_temp(copied_id, now));
+            }
+            cursor_right = copy_rect.left() - tokens.control.space_xs;
+        }
+
+        let current_lang = block.language.as_deref().unwrap_or("");
+        if block.language.is_some() || (!readonly && block_hovered) {
+            let display = if current_lang.is_empty() {
+                plain_label
+            } else {
+                current_lang
+            };
+            let color = style::color(tokens.colors.text_muted);
+            let size = ui.fonts(|fonts| {
+                fonts
+                    .layout_no_wrap(display.to_owned(), font.clone(), color)
+                    .size()
+            });
+            let chip_size = vec2(size.x + padding * 2.0, size.y + padding * 2.0);
+            let chip = Rect::from_min_size(Pos2::new(cursor_right - chip_size.x, top), chip_size);
+            if readonly {
+                ui.painter().rect_filled(
+                    chip,
+                    Rounding::same(4.0),
+                    style::color(tokens.colors.inline_code_bg),
+                );
+                ui.painter().text(
+                    chip.center(),
+                    Align2::CENTER_CENTER,
+                    display,
+                    font.clone(),
+                    color,
+                );
+            } else {
+                let lang_id = ui.id().with(("code-lang", block.range.start));
+                let popup_id = ui.id().with(("code-lang-popup", block.range.start));
+                let lang_resp = ui
+                    .interact(chip, lang_id, eframe::egui::Sense::click())
+                    .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
+                    .on_hover_text(lang_hint);
+                let bg = if lang_resp.hovered() {
+                    style::color(tokens.colors.surface_alt)
+                } else {
+                    style::color(tokens.colors.inline_code_bg)
+                };
+                let fg = if lang_resp.hovered() {
+                    style::color(tokens.colors.text)
+                } else {
+                    color
+                };
+                ui.painter().rect_filled(chip, Rounding::same(4.0), bg);
+                ui.painter().text(
+                    chip.center(),
+                    Align2::CENTER_CENTER,
+                    display,
+                    font.clone(),
+                    fg,
+                );
+                if lang_resp.clicked() {
+                    ui.memory_mut(|memory| memory.toggle_popup(popup_id));
+                }
+                eframe::egui::popup_below_widget(
+                    ui,
+                    popup_id,
+                    &lang_resp,
+                    eframe::egui::PopupCloseBehavior::CloseOnClick,
+                    |ui| {
+                        ui.set_min_width(132.0);
+                        eframe::egui::ScrollArea::vertical()
+                            .max_height(220.0)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                for &candidate in CODE_LANGUAGES {
+                                    let label = if candidate.is_empty() {
+                                        plain_label
+                                    } else {
+                                        candidate
+                                    };
+                                    let selected = current_lang.eq_ignore_ascii_case(candidate);
+                                    if ui.selectable_label(selected, label).clicked() {
+                                        chosen = Some((block.range.start, candidate.to_owned()));
+                                    }
+                                }
+                            });
+                    },
+                );
+            }
+        }
     }
+    chosen
 }
 
 /// The chip a code block's language label sits in: a small box in the top
 /// right corner of the block, inset from its edge and padded around the
 /// label, so it reads as a label and not as stray text.
-fn language_chip(row: Rect, width: f32, tokens: &Tokens, size: Vec2) -> Rect {
+#[cfg(test)]
+fn language_chip(row: Rect, width: f32, tokens: &Tokens, size: eframe::egui::Vec2) -> Rect {
     let pad = band_padding(tokens);
     let inset = tokens.control.space_sm.min(pad);
     let padding = tokens.control.space_xs;
@@ -1254,6 +1721,168 @@ mod tests {
             .into_iter()
             .any(|band| band.kind == Kind::InlineCode);
         assert!(!in_table, "table cells omit inline-code pill bands");
+    }
+
+    #[test]
+    fn inline_code_pills_do_not_overlap_neighbors_or_adjacent_lines() {
+        let context = Context::default();
+        crate::fonts::install(&context);
+        let _ = context.run(Default::default(), |_| {});
+        let text = "1. `/root/a.sh`\n2. `**llmsft**`（备注）\n";
+        let spans = super::super::markdown::spans(text);
+        let theme = tokens();
+        let job = super::super::layout::job_revealing(
+            text,
+            &spans,
+            &theme,
+            16.0,
+            WIDTH,
+            &(text.len()..text.len()),
+        );
+        let laid_out = context.fonts(|fonts| fonts.layout_job(job));
+        let pills: Vec<Band> = bands(&laid_out, &spans, WIDTH, &theme, &[])
+            .into_iter()
+            .filter(|band| band.kind == Kind::InlineCode)
+            .collect();
+        assert_eq!(pills.len(), 2);
+
+        let dot1 = laid_out.rows[0]
+            .glyphs
+            .iter()
+            .find(|g| g.chr == '.')
+            .expect("list marker dot on line 1");
+        assert!(
+            pills[0].rect.left() >= dot1.pos.x + dot1.advance_width,
+            "pill 1 ({:?}) should stay right of '.' ({})",
+            pills[0].rect,
+            dot1.pos.x + dot1.advance_width
+        );
+
+        let paren2 = laid_out.rows[1]
+            .glyphs
+            .iter()
+            .find(|g| g.chr == '（')
+            .expect("opening paren on line 2");
+        assert!(
+            pills[1].rect.right() <= paren2.pos.x,
+            "pill 2 ({:?}) should stay left of '（' ({})",
+            pills[1].rect,
+            paren2.pos.x
+        );
+
+        assert!(
+            pills[1].rect.top() - pills[0].rect.bottom() >= 5.0,
+            "expected clear vertical gap between pills: {:?} vs {:?}",
+            pills[0].rect,
+            pills[1].rect
+        );
+    }
+
+    #[test]
+    fn fenced_code_blocks_extract_language_and_inner_body() {
+        let text = "Intro\n\n```rust\nfn main() {}\n```\n\n~~~\nplain\n~~~\n";
+        let spans = super::super::markdown::spans(text);
+        let blocks = fenced_code_blocks(text, &spans);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].language.as_deref(), Some("rust"));
+        assert_eq!(blocks[0].code, "fn main() {}");
+        assert_eq!(blocks[1].language, None);
+        assert_eq!(blocks[1].code, "plain");
+    }
+
+    #[test]
+    fn gfm_alert_blockquotes_emit_alert_bands() {
+        let alert_text = "> [!WARNING]\n> Watch out\n";
+        let alert_spans = super::super::markdown::spans(alert_text);
+        let alert_galley = galley(alert_text);
+        let found = bands(&alert_galley, &alert_spans, WIDTH, &tokens(), &[]);
+        assert!(
+            found
+                .iter()
+                .any(|band| band.kind == Kind::Alert(AlertKind::Warning)),
+            "expected warning alert band, got {found:?}"
+        );
+
+        let plain_text = "> Just a quote\n";
+        let plain_spans = super::super::markdown::spans(plain_text);
+        let plain_galley = galley(plain_text);
+        let found = bands(&plain_galley, &plain_spans, WIDTH, &tokens(), &[]);
+        assert!(found.iter().any(|band| band.kind == Kind::BlockQuote));
+        assert!(
+            !found.iter().any(|band| matches!(band.kind, Kind::Alert(_))),
+            "plain blockquote should not be an alert"
+        );
+    }
+
+    #[test]
+    fn rewrite_fence_language_updates_adds_and_clears_language() {
+        let tagged = "```rust\nfn main() {}\n```\n";
+        assert_eq!(
+            rewrite_fence_language(tagged, 0, "python").as_deref(),
+            Some("```python\nfn main() {}\n```\n")
+        );
+        assert_eq!(
+            rewrite_fence_language(tagged, 0, "").as_deref(),
+            Some("```\nfn main() {}\n```\n")
+        );
+        let untagged = "  ~~~\nhi\n  ~~~\n";
+        assert_eq!(
+            rewrite_fence_language(untagged, 0, "bash").as_deref(),
+            Some("  ~~~bash\nhi\n  ~~~\n")
+        );
+    }
+
+    #[test]
+    fn front_matter_emits_single_card_band() {
+        let text = "---\ntitle: SodaMD\nauthor: Dev\n---\n\n# Body\n";
+        let spans = super::super::markdown::spans(text);
+        let galley = galley(text);
+        let cards: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens(), &[])
+            .into_iter()
+            .filter(|band| band.kind == Kind::FrontMatter)
+            .collect();
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].rect.left() < 0.0);
+        assert!(cards[0].rect.right() > WIDTH);
+    }
+
+    #[test]
+    fn empty_fenced_code_block_emits_a_single_code_band() {
+        for text in ["```\n\n```", "```\ncode\n\n```\n"] {
+            let spans = super::super::markdown::spans(text);
+            let galley = galley(text);
+            let code: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens(), &[])
+                .into_iter()
+                .filter(|band| band.kind == Kind::CodeBlock)
+                .collect();
+            assert_eq!(
+                code.len(),
+                1,
+                "expected one contiguous code band for {text:?}, got {code:?}"
+            );
+            let last_row = galley.rows.len() - usize::from(text.ends_with('\n'));
+            assert!(code[0].rect.top() <= galley.rows[0].rect.top() + 0.5);
+            assert!(code[0].rect.bottom() >= galley.rows[last_row - 1].rect.bottom() - 0.5);
+        }
+    }
+
+    #[test]
+    fn code_block_band_does_not_overlap_following_list_item() {
+        let text = "```\n\n```\n- 项目目录\n";
+        let spans = super::super::markdown::spans(text);
+        let galley = galley(text);
+        let code: Vec<Band> = bands(&galley, &spans, WIDTH, &tokens(), &[])
+            .into_iter()
+            .filter(|band| band.kind == Kind::CodeBlock)
+            .collect();
+        assert_eq!(code.len(), 1);
+        let list_row = galley.rows[3].rect;
+        assert!(
+            code[0].rect.bottom() <= list_row.top() + 0.01,
+            "code block bottom {} overlaps list row top {}",
+            code[0].rect.bottom(),
+            list_row.top()
+        );
     }
 
     #[test]

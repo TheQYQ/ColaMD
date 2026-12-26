@@ -28,6 +28,33 @@ and this project adheres to
   unused-image asset scanning, PDF export/print rendering, and editor image
   decoding/downscaling, with paired EN/ZH status strings (`searching`,
   `exporting_pdf`, `scanning_assets`).
+- Editor context menu (cut, copy, paste, select all, Insert and Format
+  submenus, table row/column and alignment actions), a tab context menu
+  (Close Others, Close Saved, Copy Path), and drag-to-reorder document tabs.
+- A floating format strip above a non-empty selection (bold, italic,
+  strikethrough, inline code, inline math, link), hidden while an IME
+  composition is active.
+- A `/` slash quick-insert popup at the start of a line for headings, lists,
+  task lists, blockquotes, code blocks, math blocks, tables, horizontal rules
+  and images; it stays inactive inside fenced code and YAML front matter.
+- Code-block controls: a clickable language chip that rewrites the fence
+  language and a hover-revealed Copy button; a table toolbar for adding and
+  deleting rows and columns and setting column alignment.
+- An interactive status bar: click the line-ending badge to switch LF/CRLF and
+  the zoom badge to reset the zoom to 100%.
+- Link tooltips showing the destination on hover, an outline that follows the
+  viewport once the caret leaves it, and scrolling past the end of the page.
+- GFM alert blockquotes (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`,
+  `[!CAUTION]`) drawn as alert bands, and YAML front matter drawn as a
+  metadata card with highlighted keys and values.
+- Smart selection wrapping: typing `` ` ``, `*`, `~`, `$`, `"`, `[` or `(`
+  around a non-empty selection wraps it, and pasting a web URL over a
+  single-line selection turns it into a link.
+- Native window behavior on Windows: resize borders, an Aero Snap caption and
+  a DWM drop shadow for the borderless window, through a Win32 non-client
+  subclass in `chrome.rs`.
+- The Windows installer removes the legacy `ColaMD.exe`, its shortcuts and the
+  `ColaMD.Markdown` file-association entries when upgrading.
 
 ### Changed
 
@@ -46,9 +73,46 @@ and this project adheres to
   missing-glyph boxes for non-GB2312 Simplified names and Traditional Chinese
   in both the editor and exported PDFs (`assets/fonts/gbk-subset.txt`,
   release binary `17,524,224 → 28,074,496 B`, `+10.06 MiB`).
+- Blank lines holding the caret use a compact line height (`font_size × 1.25`)
+  instead of the full body line height.
+- The IME composition guard covers Microsoft Pinyin sequences (arrow-key
+  candidate selection with Enter commit, Escape on an empty preedit, and
+  continuous whole-sentence commits).
+- Synchronized the documentation with the code as of `4067a4f`: the command
+  palette size (75 commands), the CI line-coverage threshold (76%), the
+  trilingual installer wizard, the 608-test baseline, and where undo/redo
+  lives.
 
 ### Fixed
 
+- **Audit fixes (batch 4, segmented view)**:
+  - Tab in the last cell of a table no longer appends a row on a read-only
+    page; find jumps in table-bearing documents keep the keyboard in the
+    find field and mark the current match in its segment; entering or
+    leaving the segmented view carries the caret and focus into the widget
+    that takes over (a table document can be typed in right after opening,
+    source mode keeps the caret) and no longer restores the stale
+    pre-invalidate grid state.
+- **Audit fixes (batches 1–3)**:
+  - Deleting a folder asks about every unsaved tab under it, not just the
+    first; restoring a recovery buffer whose file cannot be opened keeps the
+    text as a new document instead of writing it into the active tab; a
+    failing autosave reports once per edit instead of re-opening the error
+    dialog every two seconds; the outline sidebar no longer swallows pending
+    jumps from the find bar, folder search or undo/redo.
+  - Print falls back to opening the PDF with the default viewer when the
+    system has no `print` verb for PDFs (Edge and Chrome register none).
+  - Inserting a row below a table header puts it under the delimiter row;
+    toggling a list recognises any numbering, bullet character, task box or
+    nesting and converts other list kinds in place; task status only flips a
+    checkbox that opens a list item; heading commands rewrite setext headings
+    cleanly; image targets are read after a nested alt closes.
+  - The standalone HTML export sanitizer ends tags outside quoted attribute
+    values and decodes character references before checking script schemes;
+    `atomic_write` leaves a taken temp name alone and retries the next
+    counter; outline titles keep a literal `<!--` inside code spans; the
+    context menu's Table submenu uses the shared table check; the window
+    title refreshes after a file rename.
 - **Data safety**: UTF-16LE/BE save corruption (`encode_text`), delete
   confirmation ordering after unsaved-changes prompt, `Pending` tab keying by
   id, modal shortcut blocking, Windows `GetWindowLongW` return type, hardened
@@ -73,6 +137,20 @@ and this project adheres to
   parsing, shortcut sheet `"Export PDF"` row, high-DPI scrollable settings
   dialog, folder search unsearched empty state, command palette arrow-key
   scrolling, and menu label truncation before shortcuts.
+- Ctrl+wheel zoom advances in discrete 10% steps read from the raw events,
+  instead of dozens of fractional zoom calls per notch through egui's
+  multi-frame wheel smoothing.
+- Inline-code pills no longer overlap neighbouring pills or adjacent lines.
+- Empty fenced code blocks and blocks with trailing blank lines stay one
+  contiguous band; a code block inserted with an empty selection is isolated
+  from neighbouring blocks by blank lines, and a code-block band no longer
+  bleeds over the list item that follows it.
+- Linux builds: `HitZone` and `hit_test_zone` in `chrome.rs` are gated with
+  `#[cfg(any(windows, test))]`, so `Clippy (ubuntu-latest)` no longer fails
+  on dead code under `-D warnings`.
+- The quarantine rollback test asserts that nothing stays quarantined instead
+  of requiring the best-effort directory cleanup to succeed; it failed
+  intermittently on Windows.
 
 ## [0.4.0] - 2026-12-24
 

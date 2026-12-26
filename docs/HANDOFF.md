@@ -1,14 +1,64 @@
 # SodaMD Rust 重写 — 交接文档
 
-> **日期**：2026-12-25
+> **日期**：2026-12-26
 > **目标**：将 Electron + Vue + muya（~30k 行 TS）的 Markdown 编辑器用纯 Rust 重写
 > **状态**：egui 0.29 + eframe 外壳为当前产品（iced 旧外壳已删除）；Phase 0-4 + UI 移植 + 现代编辑器套件完成。
-> workspace 版本 0.4.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（582 项测试）。
+> workspace 版本 0.4.0，许可 MITNC-1.0，6 个 crate；四道门禁全绿（627 项测试通过、6 项忽略）。
 > **一致性基线**：GFM HTML 导出 664/672 = 98.81%（断言下限 664，只升不降）；块树往返 672/672 = 100%。
 
 ---
 
-## 近期变更（2026-12-20 → 2026-12-25）
+## 近期变更（2026-12-20 → 2026-12-26）
+
+- **2026-12-26：审计缺陷修复（批次 1–4，19 条）。**
+  - 只读审视全仓库确认 21 条缺陷（8 Medium + 13 Low），本次修复其中 15 条，分三个分支合并回 `develop`：
+    - `fix/audit-batch1-safety`（P1 数据安全与交互）：① 删除文件夹逐个询问目录下所有未保存标签（`Shell::dirty_under`/`has_dirty_under` 统一 `prompted()`、树菜单与 `resolve_prompt` 的判定）；② 大纲页签下 `outline()` 不再无条件覆盖 `self.jump`（查找下一个/替换、文件夹搜索、撤销重做的跳转恢复，实机对照确认）；③ 自动保存失败的标签按 `(id, revision)` 记住，文本未变不再重试（不再每 2 秒重弹错误框，实机确认）；④ 崩溃恢复只在活动标签正是恢复条目所指文件时才写入，打开失败时落到新建未命名标签，不再覆盖无关标签。
+    - `fix/audit-batch2-behavior`（P2 功能错误）：⑤ 打印先试 `print` 动词，失败回退 `open` 用默认阅读器打开（Edge/Chrome 的 PDF ProgID 没有 `print` 动词，注册表实证）；⑥ `TableEdit::RowBelow` 在表头行把新行插到分隔行之后；⑦ `toggle_line_prefix` 按列表"族"匹配（任意编号/项目符号/任务框/嵌套/引用层级），其他列表类型原地转换而不是叠加标记；⑧ 独立 HTML 导出的 raw HTML 净化改为引号感知找标签结尾，并在解码字符引用、去掉 ASCII 空白/控制字符后判协议（`javascript&colon;`、`java&#115;cript:` 等）。
+    - `fix/audit-batch3-minor`（P3 小修）：⑫ `images()` 按配平括号找 alt 结尾（`![a [b](c)](d)` 取 `d`）；⑬ `toggle_task` 只翻转行首列表项的任务框；⑭ 标题命令把 setext 标题（`===`/`---`）重写为单行 ATX 或纯文本；⑮ 文件树重命名后清 `titled` 刷新窗口标题；⑯ `atomic_write` 只删自己创建的临时文件，临时名被占用时换下一个计数重试；⑲ 大纲 `strip_html_comments` 复用 `find_outside_code`，代码段内的 `<!--` 不再截断标题；㉑ 右键菜单的 Table 子菜单改用 `commands::in_table` 判定。
+    - `fix/audit-batch4-view`（`editor/view.rs` 审计，P1）：只读/源码页上 `consume_tab` 不再跑（只读模式表格末格 Tab 不再追加行并标脏）；分段视图的查找跳转不再硬编码 `focus: true`（查找栏开着时键盘留在查询框，并把当前匹配标到分段）；进出分段视图交接光标与焦点（`store_page_cursor`、`focus_editor` 无选区时默认 `0..0`），离开分段时在 `invalidate` 之后重新加载状态，不再把旧 `GridState` 写回（epoch/active_range/selection 不再复活）。新增 4 个回归测试（627 passed / 0 failed / 6 ignored）。
+  - 未纳入本次（见下方「已知限制」）：⑨ 大纲不收引用块/列表内标题、⑩ 列表项内表格删首列吃掉列表标记、⑪ `tables()` 与 GFM 表头前导管道规则差异；⑰ 旧编码保存不可表示字符写 `&#NNNN;`、⑱ 无 BOM 的 UTF-16 视为二进制（与原版一致）、⑳ 冲突对话框 Esc=保留我的。
+  - **验证**：三个分支各自四道门禁 `fmt=0 clippy=0 test=0 build=0`，合并回 `develop` 后复跑同样全绿；workspace 测试 **623 passed / 0 failed / 6 ignored**（新增 15 个回归测试）；GFM 一致性断言不变（块树往返 672/672、HTML ≥ 664）。批次 1 的 ②③ 用 `%TEMP%\sodamd-work\gui-probe.ps1`（隔离 `SODAMD_CONFIG_DIR`）实机复核通过。
+
+- **2026-12-26：CI 转绿、PR #263 与遗留清理。**
+  - **Linux clippy**：推送 `develop` 后 `Clippy (ubuntu-latest)` 失败（[run 51820959992](https://github.com/TheQYQ/SodaMD/actions/runs/51820959992)，其余 15 个 job 通过）。`chrome.rs` 的 `HitZone` 与 `hit_test_zone`（`c744174` 引入）只在 `#[cfg(windows)]` 的 `mod win` 和测试里使用，Linux 的非测试构建里是 dead code，在 `-D warnings` 下成为错误；Windows 上 clippy 正常，本机也没装 Linux 目标。修复：两项加 `#[cfg(any(windows, test))]`（`850de6e`）。
+  - **不稳定的测试**：`sodamd-fs` 的 `media::tests::quarantine_images_rolls_back_when_a_move_fails` 断言"回滚后 `.sodamd-trash` 已删除"，本机 20 次失败 2 次，而回滚的图片都已复原。失败路径上的两次 `remove_dir` 在生产代码里是尽力而为（`let _ =`），操作系统可能暂时拒绝，这条断言比生产代码的约定更严。加了临时诊断后 940 次运行（顺序、6 进程并发、随机文件负载）都没能复现，**真实的 `remove_dir` 错误码没有抓到**，"外部进程短暂占用句柄"只是推测。修复：改为断言"隔离区里不留下任何文件"（`holds_a_file`，`6a30bae`）；修复后本机 30 轮与 CI 均通过。另有两个原子写测试（`atomic_write_and_read`、`atomic_write_no_temp_left`）共用固定路径 `%TEMP%\sodamd-fs-test{,2}\test.md`，同一台机器上并行跑多个测试进程会互相删文件——不要并发跑 `sodamd-fs` 的测试。
+  - **验证**：`develop@5e7997c` 四道门禁 `fmt=0 clippy=0 test=0 build=0`（608 / 0 / 6）；GitHub 上该提交的两次 CI（push 与 PR 事件，[run 51835012580](https://github.com/TheQYQ/SodaMD/actions/runs/51835012580)）17 个 job 全部通过，`CI gate` 转绿。
+  - **PR**：[#263](https://github.com/TheQYQ/SodaMD/pull/263)（`develop@5e7997c → main`）已创建，`CI gate` 通过，**尚未合并**；合并后本地 `main` 需要与 `origin/main` 对齐（本地那几个 `merge: develop into main` 合并提交没有独有内容）。
+  - **本机清理**：丢弃了旧 Electron 工程遗留的 stash（`b47e722`，`perf/g1-hot-paths` 的 batching 实验，涉及的 `.ts` 文件已不在仓库里；gc 前仍可用该 SHA 找回）；删除了 `dist/` 下三个旧品牌的 `ColaMD-0.2.0/0.3.0/0.3.1-setup.exe`（正式版本已在 GitHub Release 上）。
+
+- **2026-12-26：文档对齐与实机基线复核。**
+  - 自上次更新本文（`9c07b2c`）之后合入的 7 个提交此前没有入档，本次补记为下面四条；两份 README、`CONTRIBUTING.md`、`HANDOFF_PROMPT.md`、`CHANGELOG.md` 与 `AGENTS.md` 同步到当前代码：命令面板 75 条（原写 73）、CI 行覆盖率门槛 76%（原写 75%）、安装向导为英/简/繁三语（原写仅英文）、撤销/重做归属 egui `TextEdit`（原写在 `sodamd-document`）、workspace 版本 0.4.0（原写 0.3.1）。
+  - **实机结论（Windows，debug 构建，`SODAMD_CONFIG_DIR` 指向临时目录）**：本机可以启动原生 `egui_glow` 窗口并完整渲染，12-25 记录的"无法启动"只适用于当时的 VM。窗口 `GWL_STYLE` 带 `WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX`；向窗口发送 `WM_NCHITTEST`，四边与角依次返回 `HTLEFT`/`HTRIGHT`/`HTTOP`/`HTBOTTOM`/`HTTOPLEFT`，菜单栏空白处返回 `HTCAPTION`，页面中央为 `HTCLIENT`，即原生缩放边框与标题栏已生效。拖到屏幕边缘的吸附过程与系统阴影未实测。
+  - **验证**：`main@4067a4f` 上四道门禁 `fmt=0 clippy=0 test=0 build=0`，workspace 测试 **608 passed / 0 failed / 6 ignored**（app 415、config 12、document 50、fs 58、markdown 54、conformance 3、theme 16；6 项忽略均为手工 release 基准）。release 构建与二进制体积本次未测。文档合并到 `develop`（`c95531e`）后复跑：fmt / clippy / build 均为 0，test 首跑退出码 101（当时的不稳定测试，已修复，见上一条），重跑退出码 0，同样 608 / 0 / 6。
+  - **分支保护**：GitHub 上的 `main` 拒绝直推（"Changes must be made through a pull request"，并要求 `CI gate`）；本地合并到 `main` 后需从 `develop` 向 `main` 开 PR，`develop` 可直推。
+  - **行尾假阳性**：`core.autocrlf=true` 而 `.editorconfig` 要求 LF，被工具写成 LF 的文件会按"大小变化"被 `git status` 标成已修改，但 `git diff` 为空（`table_grid.rs` 即如此）；对该路径 `git add` 只刷新索引里的缓存大小，不暂存任何内容。
+
+- **2026-12-26：代码块两处修复（`3d6d998`、`3d99303`）。**
+  - 空的以及末尾带空行的围栏代码块在 spans 中保持连续，只画一个底板（`editor/markdown.rs`）。
+  - 选区为空时插入的代码块用空行与相邻块隔开（`commands::insert_isolated_block`，空文档不留多余空行；菜单、命令面板与 `/` 斜杠菜单共用），有选区时仍包裹选区。
+  - 代码块底板不再压到紧随其后的列表项。新增 4 项测试。
+
+- **2026-12-26：窗口、斜杠菜单、front matter 与 IME 打磨（`c744174`）。**
+  - **原生窗口行为**：`chrome.rs` 给无边框窗口装上 Win32 非客户区子类（`WM_NCHITTEST` / `WM_NCCALCSIZE`），四边与四角是原生缩放边框，菜单栏空白处是原生标题栏（可拖到屏幕边缘 Aero Snap），并启用 DWM 阴影与任务栏最小化/最大化动画；`chrome::hit_test_zone` 是带单测的纯函数。
+  - **`/` 斜杠快捷插入**：行首输入 `/` 弹出"插入块"浮层（标题、列表、任务列表、引用、代码块、公式块、表格、分隔线、图片），可按中英文关键词过滤；围栏代码块与 YAML front matter 内不触发（`byte_in_code_or_front_matter`）。
+  - **front matter 卡片**：文档开头的 YAML front matter 解析成结构化 spans（键、值、分隔符），画成单张卡片；光标不在其中时折叠定界符。
+  - **光标高度**：光标所在的空行改用紧凑行高（`font_size × 1.25`，`CARET_BLANK_LINE_HEIGHT`）。
+  - **IME**：组合输入守卫补齐微软拼音序列（方向键选候选 + Enter 提交、空预编辑下 Esc、连续整句提交），组合期间不弹选区工具栏与斜杠菜单；仍是自动化状态机测试。
+  - **安装包**：`[InstallDelete]` 与 `[Registry]` 在升级时清理旧品牌的 `ColaMD.exe`、快捷方式与 `ColaMD.Markdown` 文件关联项。
+  - 新增 10 项测试；11 个文件，+1771 / −147。
+
+- **2026-12-25：Typora 式交互三批（`766fb77`、`a2b2a1d`、`b1df6a5`）。**
+  - **右键菜单与标签页**：编辑器右键菜单（剪切/复制/粘贴/全选，"插入"与"格式"子菜单，表格增删行列与对齐）；标签页右键菜单（关闭、关闭其他、关闭已保存、复制路径，对应 `close_saved_tabs` / `close_other_tabs`）；标签页可拖动排序（`move_tab`）。
+  - **阅读与导航**：可滚过文末（视口高度的 45%，至少 160 px）；悬停链接显示地址；光标离开视口时大纲高亮跟随滚动（`active_outline_line`）。
+  - **状态栏可交互**：点击换行符徽章切换 LF/CRLF，点击缩放徽章恢复 100%。
+  - **代码块与表格**：代码块右上角有可点击的语言标签（`rewrite_fence_language` 改写围栏语言）与悬停显示的复制按钮（`code_block_controls`）；表格工具栏可增删行列、设置列对齐（`TableToolbarAction`）。
+  - **选区浮动格式条**：非空选区上方显示粗体/斜体/删除线/行内代码/行内公式/链接（`selection_toolbar`）。
+  - **GFM 提示块**：`> [!NOTE]`、`[!TIP]`、`[!IMPORTANT]`、`[!WARNING]`、`[!CAUTION]` 引用画成提示底板（`AlertKind`）。
+  - **智能包裹**：输入 `` ` ``、`*`、`~`、`$`、`"`、`[`、`(` 时包裹非空选区（`wrap_pair`；输入 `**` 保持内层选区）；在单行选区上粘贴网址生成链接（`paste_url_as_link`）。
+  - 新增 9 项测试（2 + 4 + 3）。
+
+- **2026-12-25：Ctrl+滚轮缩放与行内/空行对齐修复（`34e83c3`）。**
+  - `wheel_zoom_steps` 直接读原始事件，把 Ctrl+滚轮与捏合换算成离散的 10% 步进，不再因 egui 的多帧滚轮平滑而一次滚动触发几十次分数缩放；行内代码胶囊不与相邻胶囊或上下行重叠。新增 3 项测试。
 
 - **2026-12-25：内嵌中文字体扩充至 GBK 全集（F24）。**
   - `assets/fonts/gb2312-subset.txt` 升级为 `assets/fonts/gbk-subset.txt`（`scripts/fonts/gb2312-charset.py` 重命名为 `gbk-charset.py`），使用内置 `gbk` codec 与平假名/片假名区间（`U+3040–U+30FF`，含 `・` `U+30FB`）生成 **22,874 个码位 / 20,902 个汉字**（完整 `U+4E00–U+9FA5`，111 个区间），严格覆盖旧 GB2312 子集（`old=8,549, new=22,874, is_superset=True, lost=[]`）。
@@ -228,7 +278,7 @@ cargo test --workspace         # 测试
 cargo build --workspace        # 编译
 ```
 
-**测试**：`cargo test --workspace` 全绿（581 个）
+**测试**：`cargo test --workspace` 全绿（608 通过、6 忽略）
 
 **CI**：`.github/workflows/ci.yml`（fmt；clippy / test / test-release / build 在 ubuntu + windows；
 另有 docs、MSRV 1.98、unused-deps、actionlint、coverage（`--fail-under-lines 76`）、security
@@ -289,7 +339,9 @@ SodaMD/
   分式横线与根号用画笔绘制，公式源码留在缓冲区，光标所在行/光标触及的公式恢复原文，解析失败保持源码可见
 - ✅ 任务列表复选框可点击；列表、任务与引用的续行按标记宽度悬挂缩进（`layout::hang`，窄窗口用 `layout::hang_fitted` 重排）
 - ✅ 表格 widget（`editor/table_grid.rs` + `commands/table_model.rs`）：列对齐、列线、Tab/Shift+Tab 跳格、末行 Tab 续行、
-  增删行列、失焦提交；单元格内链接 Ctrl+Click
+  增删行列、失焦提交；单元格内链接 Ctrl+Click；表格工具栏可增删行列、设置列对齐
+- ✅ GFM 提示块（`> [!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` / `[!CAUTION]`）画成提示底板；
+  YAML front matter 画成元数据卡片（键值高亮，光标不在其中时折叠定界符）
 - ✅ 图片：行内与独占图片（`editor/images.rs` 缓存纹理）；菜单、Ctrl+V 与拖入的本地图片保存到同级
   `<文档名>.assets/` 并插入相对引用；HTML 导出可把本地图片内嵌为 data URI；文件菜单与命令面板提供
   “清理未引用图片”，把未被工作区文本引用的图片移入 `<文档名>.assets/.sodamd-trash/`，不直接删除
@@ -305,13 +357,16 @@ SodaMD/
 
 ### UI（sodamd-app）
 - ✅ 菜单栏（文件/编辑/段落/格式/视图/主题/帮助下拉，快捷键标注）
-- ✅ 标签页（多文件 + 切换 + 关闭 + 脏标记；关到空显示空状态）
+- ✅ 编辑器右键菜单（剪切/复制/粘贴/全选、插入与格式子菜单、表格增删行列与对齐）、选区上方的浮动格式条
+  （粗体/斜体/删除线/行内代码/行内公式/链接）、行首 `/` 斜杠快捷插入块（标题/列表/任务/引用/代码块/公式块/表格/分隔线/图片）
+- ✅ 标签页（多文件 + 切换 + 关闭 + 脏标记；关到空显示空状态）；可拖动排序，右键菜单提供关闭其他 / 关闭已保存 / 复制路径
 - ✅ 侧栏文件树与大纲（整行可点；打开文件夹、点击打开文件、Open File 按钮）
 - ✅ 命令面板（Ctrl+Shift+P，75 条命令）、查找替换（Ctrl+F / Ctrl+H）、跨文件搜索（Ctrl+Shift+F）、快捷键速查表
+- ✅ 可点击状态栏（换行符徽章切换 LF/CRLF、缩放徽章恢复 100%）、链接悬停地址提示、光标离开视口时大纲高亮跟随滚动、可滚过文末
 - ✅ 设置面板（Ctrl+,：语言/主题、字号、行高、页面宽度、侧边栏、自动保存；持久化到 `%APPDATA%\sodamd\preferences.json`）
 - ✅ 全局界面缩放（Ctrl+滚轮 / Ctrl+= / Ctrl+- / Ctrl+0，50%–200%，重启保持）
 - ✅ 主题系统（build.rs 解析 `assets/themes/**/*.theme.css` 生成 65 个预设，主题菜单可切换并记忆；手写 Light/Dark 兜底）
-- ✅ 无边框窗口：自绘窗口按钮、拖动与缩放、Win11 原生圆角（DWM 属性；阴影由系统绘制）；窗口大小与会话恢复
+- ✅ 无边框窗口：自绘窗口按钮、拖动与缩放、Win11 原生圆角（DWM 属性；阴影由系统绘制）；Windows 上经 Win32 非客户区子类获得原生缩放边框、标题栏（Aero Snap）与 DWM 阴影（`chrome.rs`）；窗口大小与会话恢复
 - ✅ 窗口图标 + Windows 可执行文件图标嵌入（winresource）；独立 Markdown 文档图标与安装包可选文件关联
 - ✅ 版本历史（每文档保留最近 50 份快照）、外部修改保护、崩溃恢复（未保存缓冲区每 5 秒原子写入 `recovery/` 的单一快照，兼容旧格式；空备份清理目录；快照损坏或不可读时提示并保留原文件）、拖放打开、最近文件、编码与换行符保真、LF/CRLF 切换
 - ✅ 中英双语界面（`i18n` 模块；设置面板切换并持久化）、关于对话框
@@ -332,10 +387,16 @@ SodaMD/
   不解析远程资源或复杂嵌入语法；当前文档未保存时不开放入口。未引用图片只移动到 `.sodamd-trash/quarantine-…/`，不会自动删除或清空隔离区。
 - **悬挂缩进**：由排版层完成，表格单元格内部的续行缩进仍受独立 widget 限制；极窄窗口（可用宽度 `< 24px`
   或重排后小于该值）与单个字形宽于可用宽度时可能右溢出。
-- **IME**：组合输入守卫已有自动化状态机测试（见 `main.rs` 末尾测试），尚未在真实微软拼音下完成实机回归。
+- **IME**：组合输入守卫已有自动化状态机测试（见 `main.rs` 末尾测试，含微软拼音的候选选择与整句提交序列 `ime_ms_pinyin_*`），尚未在真实微软拼音下完成实机回归。
 - **Enter 续写**：仅在疑似表格时线性扫描前文，未在列表项内嵌 HTML 块等更罕见组合上建模。
-- **大纲**：表格识别是近似模型（表体遇到不含 `|` 的行即结束，与 pulldown-cmark 对无管道表体行的处理不同）。
-- **窗口**：无边框窗口不能靠拖到屏幕边缘吸附；深色壁纸下系统阴影不可见。
+- **大纲**：表格识别是近似模型（表体遇到不含 `|` 的行即结束，与 pulldown-cmark 对无管道表体行的处理不同）；不收引用块/列表项内的标题（`> # 标题`、`- # 标题`，编辑器自身按 pulldown-cmark 渲染为标题，两边不一致，待办）。
+- **编码保存**：打开时保留原编码；保存时无法用该编码表示的字符被 `encoding_rs` 写成 `&#NNNN;` 数字字符引用（在 Markdown 渲染里仍显示原字符，但编辑器里是字面量）；无 BOM 的 UTF-16 文件按二进制拒绝打开（与原版 Electron 一致）。
+- **打印**：Ctrl+P 生成的 PDF 交给系统 shell：注册了 `print` 动词的 PDF 处理器（Acrobat、Foxit 等）直接打印；没有的（Edge、Chrome）回退为用默认阅读器打开。系统 PDF 关联本身损坏时两种动词都会失败并报错。
+- **表格边界**：列表项内的表格删除首列时，列表标记会被当作首个单元格一起删掉（`table_model::parse_row` 把容器前缀算进首格）；`tables()` 对"表头行无前导 `|` 且紧跟段落行"或"标题行含 `|`"的判定比 GFM 宽松（待办）。
+- **冲突对话框**：按 Esc 等同"保留我的"（与点 Keep mine 相同）；自动保存开启时下一次保存会覆盖外部修改。
+- **分段模式撤销**：分段/单元格内输入用各控件自己的撤销历史；但外部改写（格式命令、剪切、粘贴、查找替换、表格工具栏、代码块语言）会让 `table_grid::invalidate` 换 epoch 并清空所有分段控件的 `TextEditState`，而 `feed_undo` 只写页面 id（分段模式下不参与），所以这次改写不能撤销、其它分段的历史也一并清空（待办：需要文档级撤销模型）。
+- **分段视图其它已知项（批次 5 候选，未修）**：表格工具栏动作后焦点丢失（`grid.pending = None` 在帧末清掉）；分段模式 Select All 产生无法落到单个控件的选区；含表格文档里任务复选框点击无效、单元格内无选区格式条/查找高亮/专注淡化/打字机；`Jump::Line` 落在表格行首 `|` 上时不命中任何单元格；改代码块语言后不偏移光标；代码块控件 Id 在分段/多标签间可能冲突；编辑当帧叠加层（图片/公式/查找）仍按旧字节偏移绘制；以及性能项（查找高亮每帧 O(匹配数×全文)、非表格文档每帧全量解析图片与逐公式 TeX 排版、分段视图每帧重建 items/重扫 spans）。
+- **窗口**：Windows 上的原生缩放边框、标题栏（Aero Snap）与 DWM 阴影已由 `chrome.rs` 的 Win32 子类补上（`c744174`），并实测了 `WM_NCHITTEST` 命中结果；拖到屏幕边缘的吸附过程与阴影效果尚未实机点验。非 Windows 平台仍走 egui 自绘的拖动与缩放兜底。
 - **性能与虚拟化范围**：视口虚拟化已把含表格 5MB 文档的官方 7 样本启动中位数降到 900.9 ms、settle 工作集降到 107.4 MiB、关闭降到 102 ms（单机 release，非跨机器门槛）；目前只对含表格的非源码文档生效，无表格大文档仍走整篇 `text_view`。启动首帧（5MB 约 0.6 s）是当前剩余主要启动成本；旧的 debug/release 基线仅作历史对照。详见 [视口虚拟化报告](benchmarks/2026-12-24-viewport-virtualization.md)、[P1 复核](benchmarks/2026-12-24-p1-recheck.md)、[debug 基线](benchmarks/2026-12-23-baseline.md) 与 [release 报告](benchmarks/2026-12-23-release-profile.md)。
 - **版本历史**：每文档最多保留最近 50 份快照，超出部分会被删除，不能当作无限归档；需要长期保留时应另存或纳入备份。
 

@@ -36,6 +36,8 @@ pub struct Style {
     pub inline_code: bool,
     /// A fenced or indented code block, fence lines included.
     pub code_block: bool,
+    /// Document-leading YAML front matter metadata block (`--- ... ---`).
+    pub front_matter: bool,
     /// Link text (not the destination).
     pub link: bool,
     /// The alt text of an image (not the destination).
@@ -189,16 +191,10 @@ pub fn spans(text: &str) -> Vec<Span> {
         }
     }
     let mut spans = sweep(text, &raw);
-    // Front matter is metadata, not Markdown: one code block, no parsing.
+    // Front matter is metadata, not Markdown: structured spans for the card.
     if let Some(front) = front_matter(text) {
         spans.retain(|span| !(front.start <= span.range.start && span.range.end <= front.end));
-        spans.push(Span {
-            range: front,
-            style: Style {
-                code_block: true,
-                ..Style::default()
-            },
-        });
+        push_front_matter_spans(text, front, &mut spans);
         spans.sort_by_key(|span| span.range.start);
     }
     spans
@@ -206,7 +202,7 @@ pub fn spans(text: &str) -> Vec<Span> {
 
 /// The YAML front matter at the very start of a document: the opening `---`
 /// line through the closing `---` or `...` line, like Typora.
-fn front_matter(text: &str) -> Option<Range<usize>> {
+pub fn front_matter(text: &str) -> Option<Range<usize>> {
     let mut offset = 0;
     let mut lines = text.split_inclusive('\n');
     let first = lines.next()?;
@@ -222,6 +218,72 @@ fn front_matter(text: &str) -> Option<Range<usize>> {
         }
     }
     None
+}
+
+/// Emits structured `front_matter` spans for the delimiter lines (`---`/`...`)
+/// and inner YAML lines (highlighting keys and `#` comments).
+fn push_front_matter_spans(text: &str, front: Range<usize>, spans: &mut Vec<Span>) {
+    let mut offset = front.start;
+    let slice = &text[front.clone()];
+    let line_list: Vec<&str> = slice.split_inclusive('\n').collect();
+    let last_idx = line_list.len().saturating_sub(1);
+    for (idx, line) in line_list.into_iter().enumerate() {
+        let start = offset;
+        let end = offset + line.len();
+        offset = end;
+        if idx == 0 || idx == last_idx {
+            spans.push(Span {
+                range: start..end,
+                style: Style {
+                    front_matter: true,
+                    marker: true,
+                    ..Style::default()
+                },
+            });
+            continue;
+        }
+        let body = line.trim_end_matches(['\r', '\n']);
+        let body_end = start + body.len();
+        let trimmed = body.trim_start();
+        if trimmed.starts_with('#') {
+            spans.push(Span {
+                range: start..end,
+                style: Style {
+                    front_matter: true,
+                    code_token: Some(CodeToken::Comment),
+                    ..Style::default()
+                },
+            });
+        } else if let Some(colon) = body.find(':')
+            && !body[..colon].trim().is_empty()
+            && !body[..colon].trim_start().starts_with('-')
+        {
+            let key_end = start + colon;
+            spans.push(Span {
+                range: start..key_end,
+                style: Style {
+                    front_matter: true,
+                    code_token: Some(CodeToken::Keyword),
+                    ..Style::default()
+                },
+            });
+            spans.push(Span {
+                range: key_end..end,
+                style: Style {
+                    front_matter: true,
+                    ..Style::default()
+                },
+            });
+        } else if start < body_end || start < end {
+            spans.push(Span {
+                range: start..end,
+                style: Style {
+                    front_matter: true,
+                    ..Style::default()
+                },
+            });
+        }
+    }
 }
 
 /// A construct opened by a `Start` event and not closed yet.
@@ -334,6 +396,7 @@ fn merge(a: Style, b: Style) -> Style {
         strikethrough: a.strikethrough || b.strikethrough,
         inline_code: a.inline_code || b.inline_code,
         code_block: a.code_block || b.code_block,
+        front_matter: a.front_matter || b.front_matter,
         link: a.link || b.link,
         image: a.image || b.image,
         block_quote: a.block_quote || b.block_quote,
@@ -506,7 +569,9 @@ pub fn images(text: &str) -> Vec<Image> {
         let Some(slice) = text.get(range.clone()) else {
             continue;
         };
-        let Some(close) = slice.find("](") else {
+        // The alt text may hold brackets of its own (`![a [b](c)](d)`), so
+        // the destination starts after the bracket that closes the alt.
+        let Some(close) = alt_close(slice) else {
             continue;
         };
         // A title may follow the destination: `![alt](path "title")`.
@@ -523,6 +588,31 @@ pub fn images(text: &str) -> Vec<Image> {
         });
     }
     images
+}
+
+/// The byte index of the `]` closing the alt text of the image at the start
+/// of `slice` (`![...`), when a `(` follows it directly.
+fn alt_close(slice: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut escaped = false;
+    for (at, ch) in slice.char_indices().skip(2) {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return slice[at + 1..].starts_with('(').then_some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Length of the destination at the start of `inner`, the part of an inline
@@ -1114,9 +1204,18 @@ fn sweep(text: &str, raw: &[(Range<usize>, Style)]) -> Vec<Span> {
         previous = Some(at);
     }
     // Text events in a code block can end on the block's last newline, while
-    // the block range itself was already trimmed; cut it only once the pieces
-    // are merged, so internal newlines stay inside the block's span.
-    for span in &mut spans {
+    // the block range itself was already trimmed; trim trailing line breaks
+    // only where a span does not continue immediately into another code-block
+    // span, so empty/trailing blank lines inside a fenced block stay joined.
+    for i in 0..spans.len() {
+        let continues_code = spans[i].style.code_block
+            && spans.get(i + 1).is_some_and(|next| {
+                next.style.code_block && next.range.start == spans[i].range.end
+            });
+        if continues_code {
+            continue;
+        }
+        let span = &mut spans[i];
         while span.range.end > span.range.start
             && matches!(text.as_bytes()[span.range.end - 1], b'\n' | b'\r')
         {
@@ -1359,6 +1458,14 @@ mod tests {
     }
 
     #[test]
+    fn images_take_the_target_after_a_nested_alt() {
+        let text = "![foo [bar](/url)](/url2)\n";
+        let found = images(text);
+        assert_eq!(found.len(), 1);
+        assert_eq!(&text[found[0].target.clone()], "/url2");
+    }
+
+    #[test]
     fn images_keep_angle_targets_with_spaces_and_balance_bare_parentheses() {
         let text = concat!(
             "![a](<my pics/a (1).png>)\n",
@@ -1401,8 +1508,63 @@ mod tests {
                     style.code_block = true;
                     style.marker = true;
                 }),
-                styled(7..20, |style| style.code_block = true),
+                styled(7..21, |style| style.code_block = true),
                 styled(21..24, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+            ],
+        );
+    }
+
+    #[test]
+    fn empty_and_trailing_blank_fenced_code_blocks_stay_contiguous() {
+        assert_spans(
+            "```\n\n```",
+            &[
+                styled(0..3, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+                styled(3..5, |style| style.code_block = true),
+                styled(5..8, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+            ],
+        );
+        assert_spans(
+            "```\ncode\n\n```\n",
+            &[
+                styled(0..3, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+                styled(3..10, |style| style.code_block = true),
+                styled(10..13, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+            ],
+        );
+        assert_spans(
+            "```\na\n```\n```\nb\n```",
+            &[
+                styled(0..3, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+                styled(3..6, |style| style.code_block = true),
+                styled(6..9, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+                styled(10..13, |style| {
+                    style.code_block = true;
+                    style.marker = true;
+                }),
+                styled(13..16, |style| style.code_block = true),
+                styled(16..19, |style| {
                     style.code_block = true;
                     style.marker = true;
                 }),
@@ -1575,14 +1737,42 @@ mod tests {
     }
 
     #[test]
-    fn front_matter_becomes_one_code_span() {
+    fn front_matter_becomes_structured_metadata_spans() {
         assert_spans(
             "---\ntitle: Hi\n---\nbody\n",
-            &[styled(0..18, |style| style.code_block = true)],
+            &[
+                styled(0..4, |style| {
+                    style.front_matter = true;
+                    style.marker = true;
+                }),
+                styled(4..9, |style| {
+                    style.front_matter = true;
+                    style.code_token = Some(CodeToken::Keyword);
+                }),
+                styled(9..14, |style| style.front_matter = true),
+                styled(14..18, |style| {
+                    style.front_matter = true;
+                    style.marker = true;
+                }),
+            ],
         );
         assert_spans(
             "---\na: 1\n...\nbody",
-            &[styled(0..13, |style| style.code_block = true)],
+            &[
+                styled(0..4, |style| {
+                    style.front_matter = true;
+                    style.marker = true;
+                }),
+                styled(4..5, |style| {
+                    style.front_matter = true;
+                    style.code_token = Some(CodeToken::Keyword);
+                }),
+                styled(5..9, |style| style.front_matter = true),
+                styled(9..13, |style| {
+                    style.front_matter = true;
+                    style.marker = true;
+                }),
+            ],
         );
     }
 

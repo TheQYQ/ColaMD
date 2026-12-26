@@ -82,23 +82,117 @@ pub fn toggle_wrap(text: &str, selection: Range<usize>, prefix: &str, suffix: &s
 
 /// Toggles `prefix` on every line the selection touches.
 ///
-/// The prefix is removed only when every touched line already starts with it;
-/// otherwise it is added to the touched lines that lack it.
+/// A line matches the family of the prefix rather than its spelling: any
+/// ordered number for an ordered list, any bullet character, a task box for
+/// a bullet, one `>` level for a quote. The prefix is removed when every
+/// touched line matches; otherwise the missing lines get it, and a marker of
+/// another list kind is replaced instead of stacking a second one.
 pub fn toggle_line_prefix(text: &str, selection: Range<usize>, prefix: &str) -> Outcome {
     let selection = clamped(text, selection);
     let (first, last) = touched(text, &selection);
     let lines = lines(text);
-    let remove = (first..=last).all(|i| text[lines[i].0..lines[i].1].starts_with(prefix));
+    let remove =
+        (first..=last).all(|i| block_prefix_range(&text[lines[i].0..lines[i].1], prefix).is_some());
 
     edit_lines(text, first, last, |line| {
-        if remove {
-            line[prefix.len()..].to_string()
-        } else if line.starts_with(prefix) {
-            line.to_string()
-        } else {
-            format!("{prefix}{line}")
+        match block_prefix_range(line, prefix) {
+            Some(range) if remove => format!("{}{}", &line[..range.start], &line[range.end..]),
+            Some(_) => line.to_string(),
+            None if prefix.trim_end() != ">" => match LIST_PREFIXES
+                .iter()
+                .find_map(|kind| block_prefix_range(line, kind))
+            {
+                Some(range) => format!("{}{prefix}{}", &line[..range.start], &line[range.end..]),
+                None => format!("{prefix}{line}"),
+            },
+            None => format!("{prefix}{line}"),
         }
     })
+}
+
+/// The list prefixes a line can carry, in the order a conversion checks them.
+const LIST_PREFIXES: [&str; 3] = ["- ", "1. ", "- [ ] "];
+
+/// The byte range of the block prefix `prefix` names when `line` opens with
+/// it. A quote prefix covers one `>` level; a list prefix covers its marker
+/// (and, for a bullet, a task box) after any indentation and quote markers.
+fn block_prefix_range(line: &str, prefix: &str) -> Option<Range<usize>> {
+    if prefix.trim_end() == ">" {
+        let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+        if indent > 3 || !line[indent..].starts_with('>') {
+            return None;
+        }
+        let mut end = indent + 1;
+        if line[end..].starts_with(' ') {
+            end += 1;
+        }
+        return Some(indent..end);
+    }
+    let mut at = 0;
+    loop {
+        let spaces = line[at..]
+            .bytes()
+            .take_while(|byte| matches!(byte, b' ' | b'\t'))
+            .count();
+        at += spaces;
+        let Some(after) = line[at..].strip_prefix('>') else {
+            break;
+        };
+        at = line.len() - after.len();
+        if line[at..].starts_with(' ') {
+            at += 1;
+        }
+    }
+    let task = prefix.contains("[ ]");
+    let mut rest = &line[at..];
+    if prefix.starts_with(|ch: char| ch.is_ascii_digit()) {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 || !matches!(rest.as_bytes().get(digits), Some(b'.' | b')')) {
+            return None;
+        }
+        rest = skip_marker_space(&rest[digits + 1..])?;
+    } else {
+        if !rest.starts_with(['-', '*', '+']) {
+            return None;
+        }
+        rest = skip_marker_space(&rest[1..])?;
+        if !task && let Some(after_box) = strip_task_box(rest) {
+            rest = after_box;
+        }
+    }
+    if task {
+        rest = strip_task_box(rest)?;
+    }
+    Some(at..line.len() - rest.len())
+}
+
+/// Drops the whitespace after a list marker; `None` when there is none.
+fn skip_marker_space(rest: &str) -> Option<&str> {
+    let spaces = rest
+        .bytes()
+        .take_while(|byte| matches!(byte, b' ' | b'\t'))
+        .count();
+    (spaces > 0).then_some(&rest[spaces..])
+}
+
+/// Drops a task checkbox (`[ ]`, `[x]` or `[X]`) and the whitespace after it.
+fn strip_task_box(rest: &str) -> Option<&str> {
+    let bytes = rest.as_bytes();
+    if bytes.len() < 3
+        || bytes[0] != b'['
+        || !matches!(bytes[1], b' ' | b'x' | b'X')
+        || bytes[2] != b']'
+    {
+        return None;
+    }
+    let after = &rest[3..];
+    if after.is_empty() {
+        return Some(after);
+    }
+    if !after.starts_with([' ', '\t']) {
+        return None;
+    }
+    Some(after.trim_start_matches([' ', '\t']))
 }
 
 /// Sets the heading level of the lines the selection touches; `None` makes
@@ -109,11 +203,116 @@ pub fn toggle_line_prefix(text: &str, selection: Range<usize>, prefix: &str) -> 
 pub fn set_heading(text: &str, selection: Range<usize>, level: Option<u8>) -> Outcome {
     let selection = clamped(text, selection);
     let (first, last) = touched(text, &selection);
+    let lines = lines(text);
+    if first == last
+        && let Some((title, _)) = setext_pair(text, &lines, first)
+    {
+        return rewrite_setext(text, &lines, title, level);
+    }
 
     edit_lines(text, first, last, |line| match level {
         Some(level) => format!("{} {}", "#".repeat(level as usize), heading_content(line)),
         None => heading_content(line).to_string(),
     })
+}
+
+/// The single-line setext heading line `index` belongs to: the title line and
+/// its level (`=` underlines level 1, `-` level 2). `index` may be the title
+/// line or the underline directly below it.
+fn setext_pair(text: &str, lines: &[(usize, usize)], index: usize) -> Option<(usize, u8)> {
+    let line = |at: usize| &text[lines[at].0..lines[at].1];
+    if index > 0
+        && let Some(level) = setext_underline(line(index))
+        && is_setext_title(line(index - 1))
+    {
+        return Some((index - 1, level));
+    }
+    if index + 1 < lines.len()
+        && let Some(level) = setext_underline(line(index + 1))
+        && is_setext_title(line(index))
+    {
+        return Some((index, level));
+    }
+    None
+}
+
+/// The level an underline line (`===` or `---`) sets, if it is one.
+fn setext_underline(line: &str) -> Option<u8> {
+    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    if line.starts_with('\t') || indent > 3 {
+        return None;
+    }
+    let rest = line[indent..].trim_end();
+    if rest.is_empty() {
+        return None;
+    }
+    if rest.bytes().all(|byte| byte == b'=') {
+        Some(1)
+    } else if rest.bytes().all(|byte| byte == b'-') {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// Whether `line` can be the title of a setext heading: plain paragraph text,
+/// not a heading, quote, list item, fence or thematic break.
+fn is_setext_title(line: &str) -> bool {
+    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    if line.starts_with('\t') || indent > 3 {
+        return false;
+    }
+    let rest = line[indent..].trim_end();
+    if rest.is_empty() {
+        return false;
+    }
+    let first = rest.as_bytes()[0];
+    if matches!(first, b'>' | b'#') {
+        return false;
+    }
+    if matches!(first, b'-' | b'*' | b'+')
+        && (rest.len() == 1 || rest[1..].starts_with([' ', '\t']))
+    {
+        return false;
+    }
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0
+        && matches!(rest.as_bytes().get(digits), Some(b'.' | b')'))
+        && rest[digits + 1..].starts_with([' ', '\t'])
+    {
+        return false;
+    }
+    !rest
+        .bytes()
+        .all(|byte| matches!(byte, b'-' | b'*' | b'_' | b' ' | b'\t'))
+}
+
+/// Replaces a setext heading (title line plus underline) with one ATX line,
+/// or plain text when `level` is `None`.
+fn rewrite_setext(
+    text: &str,
+    lines: &[(usize, usize)],
+    title: usize,
+    level: Option<u8>,
+) -> Outcome {
+    let (title_start, title_end) = lines[title];
+    let content = text[title_start..title_end].trim();
+    let replacement = match level {
+        Some(level) => format!("{} {}", "#".repeat(level as usize), content),
+        None => content.to_owned(),
+    };
+    // The underline goes, its line break stays to end the new line.
+    let end = lines[title + 1].1;
+    let mut out = String::with_capacity(text.len() - (end - title_start) + replacement.len());
+    out.push_str(&text[..title_start]);
+    out.push_str(&replacement);
+    out.push_str(&text[end..]);
+    let start = char_of(&out, title_start);
+    let stop = start + replacement.chars().count();
+    Outcome {
+        text: out,
+        selection: start..stop,
+    }
 }
 
 /// Turns the selection into a link and selects the placeholder URL.
@@ -188,14 +387,60 @@ pub fn insert_block(text: &str, selection: Range<usize>, block: &str, caret: usi
     }
 }
 
+/// Inserts `block` isolated by blank lines from neighbouring blocks, keeping
+/// empty documents free of stray padding newlines.
+pub fn insert_isolated_block(
+    text: &str,
+    selection: Range<usize>,
+    block: &str,
+    caret: usize,
+) -> Outcome {
+    let selection = clamped(text, selection);
+    let (start, end) = (byte_of(text, selection.start), byte_of(text, selection.end));
+    let mut out = String::with_capacity(text.len() + block.len() + 4);
+    out.push_str(&text[..start]);
+    if start > 0 {
+        if text[..start].ends_with("\n\n") {
+            // Already separated from the block above.
+        } else if text[..start].ends_with('\n') {
+            out.push('\n');
+        } else {
+            out.push_str("\n\n");
+        }
+    }
+    let block_start = out.len();
+    out.push_str(block);
+    if end < text.len() {
+        if text[end..].starts_with("\n\n") {
+            // Already separated from the block below.
+        } else if text[end..].starts_with('\n') {
+            out.push('\n');
+        } else {
+            out.push_str("\n\n");
+        }
+    }
+    let caret = char_of(&out, block_start + block[..caret.min(block.len())].len());
+    out.push_str(&text[end..]);
+    Outcome {
+        text: out,
+        selection: caret..caret,
+    }
+}
+
 /// Raises (`delta` > 0) or lowers the heading level of the touched lines.
 ///
 /// A plain paragraph rises to level 1; a heading stops at level 6 and falls
 /// back to a paragraph below level 1.
 pub fn shift_heading(text: &str, selection: Range<usize>, delta: i8) -> Outcome {
     let selection = clamped(text, selection);
-    let (first, _) = touched(text, &selection);
+    let (first, last) = touched(text, &selection);
     let lines = lines(text);
+    if first == last
+        && let Some((_, level)) = setext_pair(text, &lines, first)
+    {
+        let next = (level as i8 + delta).clamp(0, 6);
+        return set_heading(text, selection, (next > 0).then_some(next as u8));
+    }
     let (start, end) = lines[first];
     let hashes = text[start..end]
         .bytes()
@@ -278,19 +523,61 @@ pub fn delete_lines(text: &str, selection: Range<usize>) -> Outcome {
 }
 
 /// Flips a task list marker on the touched lines: `[ ]` becomes `[x]` and
-/// `[x]` (or `[X]`) becomes `[ ]`.
+/// `[x]` (or `[X]`) becomes `[ ]`. Only the checkbox that opens a task list
+/// item flips; brackets elsewhere in the line are text.
 pub fn toggle_task(text: &str, selection: Range<usize>) -> Outcome {
     let selection = clamped(text, selection);
     let (first, last) = touched(text, &selection);
-    edit_lines(text, first, last, |line| {
-        if let Some(at) = line.find("[ ]") {
-            format!("{}[x]{}", &line[..at], &line[at + 3..])
-        } else if let Some(at) = line.find("[x]").or_else(|| line.find("[X]")) {
-            format!("{}[ ]{}", &line[..at], &line[at + 3..])
-        } else {
-            line.to_string()
+    edit_lines(text, first, last, |line| match task_box(line) {
+        Some(range) => {
+            let mark = if line[range.clone()].starts_with("[ ]") {
+                "x"
+            } else {
+                " "
+            };
+            format!("{}[{mark}]{}", &line[..range.start], &line[range.end..])
         }
+        None => line.to_string(),
     })
+}
+
+/// The byte range of the task checkbox opening `line`: a bullet and its
+/// space after any indentation and blockquote markers, then `[ ]`/`[x]`/`[X]`.
+fn task_box(line: &str) -> Option<Range<usize>> {
+    let mut at = 0;
+    loop {
+        let spaces = line[at..]
+            .bytes()
+            .take_while(|byte| matches!(byte, b' ' | b'\t'))
+            .count();
+        at += spaces;
+        let Some(after) = line[at..].strip_prefix('>') else {
+            break;
+        };
+        at = line.len() - after.len();
+        if line[at..].starts_with(' ') {
+            at += 1;
+        }
+    }
+    let rest = &line[at..];
+    if !rest.starts_with(['-', '*', '+']) {
+        return None;
+    }
+    let after = skip_marker_space(&rest[1..])?;
+    let box_start = line.len() - after.len();
+    let bytes = after.as_bytes();
+    if bytes.len() < 3
+        || bytes[0] != b'['
+        || !matches!(bytes[1], b' ' | b'x' | b'X')
+        || bytes[2] != b']'
+    {
+        return None;
+    }
+    let after_box = &after[3..];
+    if !(after_box.is_empty() || after_box.starts_with([' ', '\t'])) {
+        return None;
+    }
+    Some(box_start..box_start + 3)
 }
 
 /// Removes up to `width` leading spaces, or one tab, from the touched lines.
@@ -376,7 +663,10 @@ pub fn table_edit(text: &str, selection: Range<usize>, edit: TableEdit) -> Optio
         TableEdit::RowBelow => {
             let columns = cells(line).len().max(1);
             let new_row = format!("|{}", "  |".repeat(columns));
-            let (_, end) = lines[current];
+            // The row below the header is its delimiter; a body row goes
+            // under the delimiter, never between the two.
+            let below = if row == 0 { current + 1 } else { current };
+            let (_, end) = lines[below];
             let mut out = String::with_capacity(text.len() + new_row.len() + 1);
             out.push_str(&text[..end]);
             out.push('\n');
@@ -2001,6 +2291,43 @@ mod tests {
     }
 
     #[test]
+    fn prefix_toggles_off_every_marker_of_the_same_kind() {
+        // Ordered lists toggle off whatever their numbering.
+        assert_eq!(toggle_line_prefix("1. a\n2. b", 0..9, "1. ").text, "a\nb");
+        assert_eq!(toggle_line_prefix("3. b", 0..0, "1. ").text, "b");
+        assert_eq!(toggle_line_prefix("10. a", 0..0, "1. ").text, "a");
+        // Bullets toggle off with any bullet character, nested too.
+        assert_eq!(toggle_line_prefix("* star", 0..0, "- ").text, "star");
+        assert_eq!(toggle_line_prefix("+ plus", 0..0, "- ").text, "plus");
+        assert_eq!(toggle_line_prefix("- a\n  - b", 0..9, "- ").text, "a\n  b");
+        // Tasks toggle off from either state.
+        assert_eq!(
+            toggle_line_prefix("- [x] done", 0..0, "- [ ] ").text,
+            "done"
+        );
+        // A quote prefix removes one level.
+        assert_eq!(toggle_line_prefix("> > deep", 0..0, "> ").text, "> deep");
+        // Indentation and quotes before a list marker stay.
+        assert_eq!(toggle_line_prefix("> - item", 0..0, "- ").text, "> item");
+    }
+
+    #[test]
+    fn prefix_converts_another_list_kind_in_place() {
+        assert_eq!(
+            toggle_line_prefix("- item", 0..0, "- [ ] ").text,
+            "- [ ] item"
+        );
+        assert_eq!(toggle_line_prefix("1. one", 0..0, "- ").text, "- one");
+        assert_eq!(toggle_line_prefix("- one", 0..0, "1. ").text, "1. one");
+        assert_eq!(
+            toggle_line_prefix("- [x] done", 0..0, "1. ").text,
+            "1. done"
+        );
+        // A quote wraps a list item instead of replacing its marker.
+        assert_eq!(toggle_line_prefix("- item", 0..0, "> ").text, "> - item");
+    }
+
+    #[test]
     fn heading_empty_selection_sets_the_caret_line() {
         let out = set_heading("hello", 0..0, Some(2));
         assert_eq!(out.text, "## hello");
@@ -2193,6 +2520,14 @@ mod tests {
     }
 
     #[test]
+    fn in_table_stops_at_the_line_after_the_last_row() {
+        let text = "| a | b |\n| --- | --- |\n| c | d |\nafter\n";
+        let last_row_end = text.rfind("\nafter").expect("line after the table");
+        assert!(in_table(text, last_row_end..last_row_end));
+        assert!(!in_table(text, last_row_end + 1..last_row_end + 1));
+    }
+
+    #[test]
     fn tab_selects_whole_characters() {
         let text = "| 一 | 二 |\n|---|---|\n";
         let out = table_next_cell(text, 2..2, false).unwrap();
@@ -2225,6 +2560,24 @@ mod tests {
             "intro\n\n| a | b |\n| --- | --- |\n| c | d |\n|  |  |\n"
         );
         assert_eq!(out.selection, 42..42);
+    }
+
+    #[test]
+    fn table_edit_row_below_the_header_inserts_under_the_delimiter() {
+        let text = "| a | b |\n| --- | --- |\n| c | d |\n";
+        let out = table_edit(text, 2..2, TableEdit::RowBelow).expect("in a table");
+        assert_eq!(out.text, "| a | b |\n| --- | --- |\n|  |  |\n| c | d |\n");
+        assert_eq!(out.selection, 25..25);
+        let tables = table_model::tables(&out.text);
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].body.len(), 2);
+        let header: Vec<&str> = tables[0]
+            .header
+            .cells
+            .iter()
+            .map(|cell| &out.text[cell.content.clone()])
+            .collect();
+        assert_eq!(header, ["a", "b"]);
     }
 
     #[test]
@@ -2325,6 +2678,26 @@ mod tests {
     }
 
     #[test]
+    fn heading_commands_rewrite_a_setext_heading() {
+        let text = "Title\n=====";
+        // The caret on the title or on the underline finds the same heading.
+        for caret in [0..0, 7..7] {
+            assert_eq!(set_heading(text, caret.clone(), Some(2)).text, "## Title");
+            assert_eq!(set_heading(text, caret.clone(), Some(1)).text, "# Title");
+            assert_eq!(set_heading(text, caret.clone(), None).text, "Title");
+            assert_eq!(shift_heading(text, caret.clone(), 1).text, "## Title");
+            assert_eq!(shift_heading(text, caret.clone(), -1).text, "Title");
+        }
+        // A `-` underline is level 2, and the lines around stay.
+        let text = "a\nTitle\n-----\nb";
+        let out = shift_heading(text, 2..2, 1);
+        assert_eq!(out.text, "a\n### Title\nb");
+        assert_eq!(out.selection, 2..11);
+        // A list item above `---` is not a setext title.
+        assert_eq!(shift_heading("- item\n---", 0..0, 1).text, "# - item\n---");
+    }
+
+    #[test]
     fn move_lines_swaps_with_the_neighbour_and_keeps_them_selected() {
         let out = move_lines("a\nb\nc", 2..3, true).expect("b can move up");
         assert_eq!(out.text, "b\na\nc");
@@ -2359,6 +2732,17 @@ mod tests {
         assert_eq!(toggle_task("- [x] done", 6..6).text, "- [ ] done");
         // A line without a marker is left alone.
         assert_eq!(toggle_task("plain", 0..0).text, "plain");
+        // Brackets in the text are not the marker.
+        assert_eq!(
+            toggle_task("- [x] fix [ ] handling", 0..0).text,
+            "- [ ] fix [ ] handling"
+        );
+        assert_eq!(toggle_task("pick [ ] one", 0..0).text, "pick [ ] one");
+        // Nested and quoted task items flip too.
+        assert_eq!(toggle_task("  - [ ] nested", 0..0).text, "  - [x] nested");
+        assert_eq!(toggle_task("> - [x] quoted", 0..0).text, "> - [ ] quoted");
+        // A bare checkbox without a bullet is text.
+        assert_eq!(toggle_task("[ ] box", 0..0).text, "[ ] box");
     }
 
     #[test]

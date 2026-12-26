@@ -72,11 +72,21 @@ pub struct CellEdit {
     pub encoded: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableToolbarAction {
+    AddRow,
+    DeleteRow,
+    AddColumn,
+    DeleteColumn,
+    Align(crate::commands::ColumnAlign),
+}
+
 #[derive(Default)]
 pub struct TableOutput {
     pub edits: Vec<CellEdit>,
     pub handled: bool,
     pub scroll: Option<Rect>,
+    pub action: Option<TableToolbarAction>,
 }
 
 fn state_id(id: Id) -> Id {
@@ -194,9 +204,8 @@ pub fn focus_editor(ctx: &egui::Context, id: Id) {
     // Only a widget drawn in this frame can take focus. The whole-text widget
     // is hidden in segmented mode, so a direct request would leave the
     // accessibility tree with a focused id it cannot resolve.
-    if let Some(range) = state.selection {
-        request_selection(ctx, id, range, true);
-    }
+    let range = state.selection.unwrap_or(0..0);
+    request_selection(ctx, id, range, true);
 }
 
 /// Moves to the next/previous editable cell. The last cell appends a row and
@@ -341,11 +350,68 @@ pub fn show_table(
     state: &mut GridState,
     pending: Option<&PendingSelection>,
     readonly: bool,
+    lang: crate::Lang,
 ) -> TableOutput {
     let mut output = TableOutput::default();
     let columns = block.column_count().max(1);
     let column_width = width / columns as f32;
     ui.add_space(tokens.control.space_xs);
+
+    if !readonly
+        && state
+            .active_cell
+            .is_some_and(|cell| cell.table == table_index)
+    {
+        let s = crate::strings(lang);
+        let muted = style::color(tokens.colors.text_muted);
+        let mut action = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = tokens.control.space_xs;
+            let btn = |ui: &mut Ui, label: &str| {
+                ui.add(
+                    eframe::egui::Button::new(
+                        eframe::egui::RichText::new(label).small().color(muted),
+                    )
+                    .frame(false),
+                )
+                .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
+                .clicked()
+            };
+            if btn(ui, s.item_table_row) {
+                action = Some(TableToolbarAction::AddRow);
+            }
+            if btn(ui, s.item_table_row_delete) {
+                action = Some(TableToolbarAction::DeleteRow);
+            }
+            if btn(ui, s.item_table_column) {
+                action = Some(TableToolbarAction::AddColumn);
+            }
+            if btn(ui, s.item_table_column_delete) {
+                action = Some(TableToolbarAction::DeleteColumn);
+            }
+            ui.label(
+                eframe::egui::RichText::new("|")
+                    .small()
+                    .color(style::color(tokens.colors.divider)),
+            );
+            if btn(ui, s.item_align_left) {
+                action = Some(TableToolbarAction::Align(
+                    crate::commands::ColumnAlign::Left,
+                ));
+            }
+            if btn(ui, s.item_align_center) {
+                action = Some(TableToolbarAction::Align(
+                    crate::commands::ColumnAlign::Center,
+                ));
+            }
+            if btn(ui, s.item_align_right) {
+                action = Some(TableToolbarAction::Align(
+                    crate::commands::ColumnAlign::Right,
+                ));
+            }
+        });
+        output.action = action;
+    }
 
     let mut cursor_byte = 0usize;
     let mut cursor_char = 0usize;
@@ -545,6 +611,29 @@ fn show_cell(
             .layouter(&mut layouter)
             .show(ui);
         let changed = response.response.changed();
+        if let Some(pointer) = ui.ctx().pointer_hover_pos()
+            && response
+                .galley
+                .rect
+                .translate(response.galley_pos.to_vec2())
+                .contains(pointer)
+        {
+            let local = response
+                .galley
+                .cursor_from_pos(pointer - response.galley_pos)
+                .ccursor
+                .index;
+            if let Some(link) = cell_link(source, &map, base_char, local) {
+                super::view::show_link_tooltip(
+                    ui,
+                    response.response.id.with("link-url"),
+                    &link.target,
+                );
+                if ui.input(|input| input.modifiers.command) {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+            }
+        }
         if response.response.clicked()
             && ui.input(|input| input.modifiers.command)
             && let Some(pointer) = ui.ctx().pointer_interact_pos()

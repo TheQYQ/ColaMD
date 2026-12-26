@@ -674,17 +674,18 @@ fn strip_inline(text: &str) -> String {
 }
 
 /// Removes `<!-- ... -->` spans, including an unterminated one at the end.
+/// A `<!--` inside a code span is text and stays.
 fn strip_html_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(open) = rest.find("<!--") {
-        out.push_str(&rest[..open]);
-        match rest[open + 4..].find("-->") {
-            Some(close) => rest = &rest[open + 4 + close + 3..],
+    let mut rest = 0;
+    while let Some(open) = find_outside_code(text, rest, "<!--") {
+        out.push_str(&text[rest..open]);
+        match text[open + 4..].find("-->") {
+            Some(close) => rest = open + 4 + close + 3,
             None => return out,
         }
     }
-    out.push_str(rest);
+    out.push_str(&text[rest..]);
     out
 }
 
@@ -989,6 +990,14 @@ mod tests {
         assert_eq!(
             outline(text),
             vec![heading(1, "shown", 3), heading(2, "also shown", 5)]
+        );
+    }
+
+    #[test]
+    fn a_comment_opener_inside_a_code_span_is_kept() {
+        assert_eq!(
+            titles("# `<!--` and more\n"),
+            vec!["<!-- and more".to_string()]
         );
     }
 

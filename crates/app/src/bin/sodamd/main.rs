@@ -44,7 +44,7 @@ use eframe::egui::{
     ViewportCommand,
 };
 use i18n::{Lang, strings};
-use menus::menu_item;
+use menus::{menu_item, menu_separator};
 use sodamd_document::history::{HistoryEntry, VersionHistory};
 use sodamd_theme::Tokens;
 use tabs::{Tab, TreeEntry};
@@ -83,6 +83,51 @@ fn clamp_zoom_factor(factor: f32) -> f32 {
     }
     let clamped = factor.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
     (clamped * 1000.0).round() / 1000.0
+}
+
+/// Converts raw ctrl+wheel and pinch events into discrete `ZOOM_STEP` counts.
+///
+/// Reading raw events bypasses egui's multi-frame wheel smoothing, which would
+/// otherwise trigger dozens of fractional `set_zoom_factor` calls per notch.
+fn wheel_zoom_steps(events: &[egui::Event], modifiers: egui::Modifiers, accum: &mut f32) -> i32 {
+    let mut steps = 0i32;
+    let mut saw_zoom = false;
+    for event in events {
+        match event {
+            egui::Event::MouseWheel {
+                unit,
+                delta,
+                modifiers: ev_mod,
+            } if ev_mod.ctrl || ev_mod.mac_cmd || ev_mod.command => match unit {
+                egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => {
+                    if delta.y > 0.0 {
+                        steps += 1;
+                    } else if delta.y < 0.0 {
+                        steps -= 1;
+                    }
+                    saw_zoom = true;
+                }
+                egui::MouseWheelUnit::Point => {
+                    *accum += delta.y / 40.0;
+                    saw_zoom = true;
+                }
+            },
+            egui::Event::Zoom(factor) if factor.is_finite() && *factor > 0.0 => {
+                *accum += factor.ln() / ZOOM_STEP;
+                saw_zoom = true;
+            }
+            _ => {}
+        }
+    }
+    let extra = accum.trunc() as i32;
+    if extra != 0 {
+        *accum -= extra as f32;
+        steps += extra;
+    }
+    if !saw_zoom && !(modifiers.ctrl || modifiers.mac_cmd || modifiers.command) {
+        *accum = 0.0;
+    }
+    steps
 }
 
 fn clamp_pref_line_height(value: f32) -> f32 {
@@ -671,6 +716,14 @@ struct Shell {
     line_height: f32,
     /// Width of the document column.
     content_width: f32,
+    /// Accumulated fractional wheel/pinch zoom steps not yet applied.
+    zoom_accum: f32,
+    /// Open position of the editor right-click context menu, if any.
+    editor_menu: Option<egui::Pos2>,
+    /// Persistent state for the `/` slash quick-insert popup.
+    slash: menus::SlashMenu,
+    /// Index of the tab currently being drag-reordered.
+    dragging_tab: Option<usize>,
     /// Asks for the keyboard focus to move to the editor.
     focus: bool,
     /// Whether an IME composition (preedit) is live.
@@ -735,6 +788,9 @@ struct Shell {
     backup_at: std::time::Instant,
     /// When autosave last looked at the tabs.
     autosave_at: std::time::Instant,
+    /// Tab id and revision of a failed autosave; the tab is not retried until
+    /// its text changes again, so one failure does not re-pop the error dialog.
+    autosave_failed: std::collections::HashMap<u64, u64>,
     /// Last window size, saved on exit.
     window_size: egui::Vec2,
     /// Temporary print PDFs are removed on normal application exit.
@@ -822,6 +878,10 @@ impl Shell {
             font_size,
             line_height,
             content_width,
+            zoom_accum: 0.0,
+            editor_menu: None,
+            slash: menus::SlashMenu::default(),
+            dragging_tab: None,
             focus: false,
             ime_composing: false,
             jump: None,
@@ -860,6 +920,7 @@ impl Shell {
             recovery_unreadable: false,
             backup_at: std::time::Instant::now(),
             autosave_at: std::time::Instant::now(),
+            autosave_failed: std::collections::HashMap::new(),
             window_size,
             print_temps: Vec::new(),
             export_status: None,
@@ -1006,6 +1067,9 @@ impl Shell {
         let id = editor::edit_id(tab.id);
         let selection = editor::selection(ctx, id);
         let outcome = match command {
+            TextCommand::Wrap("```\n", "\n```") if selection.is_empty() => Some(
+                commands::insert_isolated_block(&tab.text, selection, "```\n\n```", 4),
+            ),
             TextCommand::Wrap(prefix, suffix) => {
                 Some(commands::toggle_wrap(&tab.text, selection, prefix, suffix))
             }
@@ -1228,6 +1292,66 @@ impl Shell {
         )
     }
 
+    /// Wraps non-empty selections on delimiter typing or web URL paste.
+    fn editor_text_hooks(&mut self, ctx: &egui::Context) {
+        if self.readonly
+            || self.source
+            || self.modal_open()
+            || self.palette.open
+            || self.ime_composing
+            || self.editor_menu.is_some()
+        {
+            return;
+        }
+        let Some(tab_id) = self.active_tab().map(|tab| tab.id) else {
+            return;
+        };
+        let id = editor::edit_id(tab_id);
+        if !editor::has_text_focus(ctx, id) {
+            return;
+        }
+        let selection = editor::selection(ctx, id);
+        if selection.start >= selection.end {
+            return;
+        }
+        let Some(text_snapshot) = self.active_tab().map(|tab| tab.text.clone()) else {
+            return;
+        };
+        let outcome = ctx.input_mut(|input| {
+            if let Some(pos) = input.events.iter().position(|event| {
+                matches!(event, Event::Paste(pasted)
+                    if paste_url_as_link(&text_snapshot, selection.clone(), pasted).is_some())
+            }) && let Event::Paste(pasted) = input.events.remove(pos)
+            {
+                return paste_url_as_link(&text_snapshot, selection.clone(), &pasted);
+            }
+            if let Some(pos) = input
+                .events
+                .iter()
+                .position(|event| matches!(event, Event::Text(ch) if wrap_pair(ch).is_some()))
+                && let Event::Text(ch) = input.events.remove(pos)
+                && let Some((open, close)) = wrap_pair(&ch)
+            {
+                return Some(wrap_selection_text(
+                    &text_snapshot,
+                    selection.clone(),
+                    open,
+                    close,
+                ));
+            }
+            None
+        });
+        if let Some(outcome) = outcome
+            && let Some(tab) = self.active_tab_mut()
+        {
+            tab.text = outcome.text;
+            tab.edited();
+            editor::select_chars(ctx, id, outcome.selection, true);
+            editor::text_replaced(ctx, id, None);
+            editor::feed_undo(ctx, id, &tab.text);
+        }
+    }
+
     fn paste_image(&mut self, ctx: &egui::Context) {
         if !self.can_insert_image() || self.ime_composing {
             return;
@@ -1256,6 +1380,16 @@ impl Shell {
         let Ok(image) = image else {
             return;
         };
+        self.save_clipboard_image(ctx, id, document, image);
+    }
+
+    fn save_clipboard_image(
+        &mut self,
+        ctx: &egui::Context,
+        id: egui::Id,
+        document: Option<PathBuf>,
+        image: arboard::ImageData<'_>,
+    ) {
         let Some(document) = document else {
             let message = strings(self.lang).image_requires_save;
             self.image_error(PathBuf::from("image"), message);
@@ -1284,6 +1418,47 @@ impl Shell {
         match sodamd_fs::save_image(&document, &format!("pasted-{stamp}.png"), png.get_ref()) {
             Ok(saved) => self.insert_local_image(ctx, id, &document, &saved),
             Err(error) => self.image_error(document, error.to_string()),
+        }
+    }
+
+    /// Pastes clipboard text (or an image when there is no text) into the
+    /// active editor selection, recording an undo step.
+    pub(crate) fn paste_clipboard(&mut self, ctx: &egui::Context) {
+        if self.readonly {
+            return;
+        }
+        let Some((id, document)) = self
+            .active_tab()
+            .map(|tab| (editor::edit_id(tab.id), tab.path.clone()))
+        else {
+            return;
+        };
+        let Ok(mut clipboard) = arboard::Clipboard::new() else {
+            return;
+        };
+        if let Ok(raw_text) = clipboard.get_text()
+            && !raw_text.is_empty()
+        {
+            let normalized = raw_text.replace("\r\n", "\n");
+            let selection = editor::selection(ctx, id);
+            let source_mode = self.source;
+            if let Some(tab) = self.active_tab_mut() {
+                let outcome = (!source_mode)
+                    .then(|| paste_url_as_link(&tab.text, selection.clone(), &normalized))
+                    .flatten()
+                    .unwrap_or_else(|| insert_at(&tab.text, selection, &normalized));
+                tab.text = outcome.text;
+                tab.edited();
+                editor::select_chars(ctx, id, outcome.selection, true);
+                editor::text_replaced(ctx, id, None);
+                editor::feed_undo(ctx, id, &tab.text);
+            }
+            return;
+        }
+        if self.can_insert_image()
+            && let Ok(image) = clipboard.get_image()
+        {
+            self.save_clipboard_image(ctx, id, document, image);
         }
     }
 
@@ -1537,6 +1712,8 @@ impl Shell {
 
     fn activate(&mut self, index: usize) {
         self.active = Some(index);
+        self.editor_menu = None;
+        self.slash.dismissed = None;
         self.focus = true;
     }
 
@@ -1567,6 +1744,31 @@ impl Shell {
         self.remove_tab(index);
     }
 
+    /// Closes every tab without unsaved changes.
+    fn close_saved_tabs(&mut self) {
+        for index in (0..self.tabs.len()).rev() {
+            if !self.tabs[index].is_dirty() {
+                self.remove_tab(index);
+            }
+        }
+    }
+
+    /// Closes all tabs except `keep_id`; dirty tabs still prompt before closing.
+    fn close_other_tabs(&mut self, keep_id: u64) {
+        for index in (0..self.tabs.len()).rev() {
+            if self.tabs[index].id != keep_id && !self.tabs[index].is_dirty() {
+                self.remove_tab(index);
+            }
+        }
+        if let Some(dirty_index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.id != keep_id && tab.is_dirty())
+        {
+            self.close_tab(dirty_index);
+        }
+    }
+
     fn tab_index(&self, id: u64) -> Option<usize> {
         self.tabs.iter().position(|tab| tab.id == id)
     }
@@ -1582,9 +1784,31 @@ impl Shell {
         self.activate(next);
     }
 
+    /// Reorders the tab at `from` to `to`, keeping the active tab selected.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.active.map(|active| {
+            if active == from {
+                to
+            } else if from < active && active <= to {
+                active - 1
+            } else if to <= active && active < from {
+                active + 1
+            } else {
+                active
+            }
+        });
+    }
+
     fn remove_tab(&mut self, index: usize) {
+        self.dragging_tab = None;
         let removed = self.tabs.remove(index);
         self.evicted_tabs.push(removed.id);
+        self.autosave_failed.remove(&removed.id);
         self.active = self.active.and_then(|active| match active.cmp(&index) {
             Ordering::Greater => Some(active - 1),
             Ordering::Equal if self.tabs.is_empty() => None,
@@ -1616,10 +1840,12 @@ impl Shell {
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
+        let id = tab.id;
         if let Err(error) = tab.save(path.clone()) {
             self.error = Some((path, error.to_string()));
             return;
         }
+        self.autosave_failed.remove(&id);
         // Every save leaves a version behind, so the history can go back.
         let _ = self.history.record(&path, &tab.text, None);
         self.remember(path);
@@ -1768,13 +1994,27 @@ impl Shell {
                 .tab_index(*id)
                 .filter(|&index| self.tabs[index].is_dirty()),
             Pending::Quit => self.tabs.iter().position(Tab::is_dirty),
-            Pending::Delete(path) => self.tabs.iter().position(|tab| {
-                tab.is_dirty() && tab.path.as_ref().is_some_and(|open| open.starts_with(path))
-            }),
+            Pending::Delete(path) => self.dirty_under(path).next(),
             Pending::Reload(id) => self
                 .tab_index(*id)
                 .filter(|&index| self.tabs[index].is_dirty()),
         }
+    }
+
+    /// Indexes of the unsaved tabs holding a file under `path`.
+    fn dirty_under<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = usize> + 'a {
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, tab)| {
+                (tab.is_dirty() && tab.path.as_ref().is_some_and(|open| open.starts_with(path)))
+                    .then_some(index)
+            })
+    }
+
+    /// Whether any unsaved tab holds a file under `path`.
+    fn has_dirty_under(&self, path: &Path) -> bool {
+        self.dirty_under(path).next().is_some()
     }
 
     /// Carries out what the prompt was waiting for.
@@ -1786,7 +2026,14 @@ impl Shell {
                 }
             }
             Some(Pending::Quit) => ctx.send_viewport_cmd(ViewportCommand::Close),
-            Some(Pending::Delete(path)) => self.tree_delete = Some(path),
+            Some(Pending::Delete(path)) => {
+                // Each unsaved tab under the folder gets its own answer first.
+                if self.has_dirty_under(&path) {
+                    self.prompt = Some(Pending::Delete(path));
+                } else {
+                    self.tree_delete = Some(path);
+                }
+            }
             Some(Pending::Reload(id)) => {
                 if let Some(index) = self.tab_index(id) {
                     self.reload(index, ctx);
@@ -1861,6 +2108,8 @@ impl Shell {
                         for (index, moved) in moving {
                             self.tabs[index].moved_to(moved);
                         }
+                        // The file name is in the window title; let it refresh.
+                        self.titled = None;
                         self.expanded = self
                             .expanded
                             .iter()
@@ -1991,18 +2240,32 @@ impl Shell {
         }
         self.autosave_at = std::time::Instant::now();
         for index in 0..self.tabs.len() {
-            let path = match &self.tabs[index] {
-                tab if tab.is_dirty() => tab.path.clone(),
-                _ => None,
+            let Some((id, revision)) = self
+                .tabs
+                .get(index)
+                .filter(|tab| tab.is_dirty())
+                .map(|tab| (tab.id, tab.revision))
+            else {
+                continue;
             };
-            let Some(path) = path else {
+            if self.autosave_failed.get(&id) == Some(&revision) {
+                // This exact text already failed to save; wait for an edit.
+                continue;
+            }
+            let Some(path) = self.tabs[index].path.clone() else {
                 continue;
             };
             let Some(tab) = self.tabs.get_mut(index) else {
                 continue;
             };
-            if let Err(error) = tab.save(path.clone()) {
-                self.error = Some((path, error.to_string()));
+            match tab.save(path.clone()) {
+                Ok(()) => {
+                    self.autosave_failed.remove(&id);
+                }
+                Err(error) => {
+                    self.autosave_failed.insert(id, revision);
+                    self.error = Some((path, error.to_string()));
+                }
             }
         }
     }
@@ -2087,9 +2350,10 @@ impl Shell {
         self.persist();
     }
 
-    /// Applies one keyboard zoom step.
+    /// Applies one keyboard zoom step, snapped to the `ZOOM_STEP` grid.
     fn zoom(&mut self, ctx: &egui::Context, step: f32) {
-        self.set_zoom(ctx, self.prefs.zoom_factor + step);
+        let snapped = ((self.prefs.zoom_factor + step) / ZOOM_STEP).round() * ZOOM_STEP;
+        self.set_zoom(ctx, snapped);
     }
 
     /// Back to 100%.
@@ -2097,11 +2361,15 @@ impl Shell {
         self.set_zoom(ctx, 1.0);
     }
 
-    /// Applies ctrl+wheel and pinch factors accumulated by egui this frame.
+    /// Applies discrete ctrl+wheel and pinch zoom steps from this frame's raw
+    /// events so each wheel notch triggers one zoom change instead of dozens
+    /// of fractional font-atlas rebuilds.
     fn wheel_zoom(&mut self, ctx: &egui::Context) {
-        let delta = ctx.input(|input| input.zoom_delta());
-        if delta != 1.0 {
-            self.set_zoom(ctx, self.prefs.zoom_factor * delta);
+        let steps = ctx.input(|input| {
+            wheel_zoom_steps(&input.raw.events, input.modifiers, &mut self.zoom_accum)
+        });
+        if steps != 0 {
+            self.zoom(ctx, steps as f32 * ZOOM_STEP);
         }
     }
 
@@ -2139,8 +2407,16 @@ impl Shell {
         let mut ime_frame = was_composing;
         for event in events.iter() {
             match event {
-                Event::Ime(egui::ImeEvent::Enabled | egui::ImeEvent::Preedit(_)) => {
+                Event::Ime(egui::ImeEvent::Enabled) => {
                     composing = true;
+                    ime_frame = true;
+                }
+                Event::Ime(egui::ImeEvent::Preedit(text)) => {
+                    // Microsoft Pinyin often cancels composition (Esc or
+                    // backspacing all letters) with `Preedit("")` and no
+                    // trailing `Disabled`; clear composing so normal keys resume
+                    // on the next frame while still filtering this frame.
+                    composing = !text.is_empty();
                     ime_frame = true;
                 }
                 Event::Ime(egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled) => {
@@ -2717,9 +2993,21 @@ impl Shell {
                 .layout(Layout::left_to_right(Align::Center)),
         );
         strip.spacing_mut().item_spacing.x = control.space_xs;
+        enum TabMenu {
+            Close(usize),
+            CloseOthers(u64),
+            CloseSaved,
+            Reveal(PathBuf),
+        }
+
         let (active, tabs) = (self.active, self.tabs.as_slice());
+        let has_saved = tabs.iter().any(|tab| !tab.is_dirty());
+        let has_others = tabs.len() > 1;
         let (mut activated, mut closing, mut new): (Option<usize>, Option<usize>, bool) =
             (None, None, false);
+        let mut tab_menu: Option<TabMenu> = None;
+        let mut tab_rects: Vec<Rect> = Vec::with_capacity(tabs.len());
+        let mut drag_start: Option<usize> = None;
         ScrollArea::horizontal()
             .auto_shrink([false; 2])
             .show(&mut strip, |ui| {
@@ -2733,19 +3021,60 @@ impl Shell {
                             tab.is_dirty(),
                             tokens,
                         );
+                        let response = if let Some(path) = &tab.path {
+                            tab_chip.response.on_hover_text(path.display().to_string())
+                        } else {
+                            tab_chip.response
+                        };
+                        tab_rects.push(response.rect);
+                        if response.drag_started_by(egui::PointerButton::Primary) {
+                            drag_start = Some(index);
+                        }
+                        let tab_id = tab.id;
+                        let tab_path = tab.path.clone();
+                        response.context_menu(|ui| {
+                            if ui.add(menu_item(s.item_close_tab, "Ctrl+W")).clicked() {
+                                tab_menu = Some(TabMenu::Close(index));
+                            }
+                            if ui
+                                .add_enabled(has_others, menu_item(s.item_close_others, ""))
+                                .clicked()
+                            {
+                                tab_menu = Some(TabMenu::CloseOthers(tab_id));
+                            }
+                            if ui
+                                .add_enabled(has_saved, menu_item(s.item_close_saved, ""))
+                                .clicked()
+                            {
+                                tab_menu = Some(TabMenu::CloseSaved);
+                            }
+                            menu_separator(ui);
+                            if ui
+                                .add_enabled(tab_path.is_some(), menu_item(s.item_copy_path, ""))
+                                .clicked()
+                                && let Some(path) = &tab_path
+                            {
+                                ui.ctx().copy_text(path.display().to_string());
+                            }
+                            if ui
+                                .add_enabled(tab_path.is_some(), menu_item(s.item_reveal, ""))
+                                .clicked()
+                                && let Some(path) = tab_path.clone()
+                            {
+                                tab_menu = Some(TabMenu::Reveal(path));
+                            }
+                        });
                         if tab_chip.close.is_some_and(|close| close.clicked()) {
                             closing = Some(index);
-                        } else if tab_chip.response.middle_clicked() {
+                        } else if response.middle_clicked() {
                             // Middle click closes a tab, like every tabbed app.
                             closing = Some(index);
-                        } else if tab_chip.response.clicked() {
+                        } else if response.clicked() {
                             activated = Some(index);
                         }
                         // The active tab stays in view however many are open.
-                        if Some(index) == active
-                            && !ui.clip_rect().contains_rect(tab_chip.response.rect)
-                        {
-                            tab_chip.response.scroll_to_me(Some(Align::Center));
+                        if Some(index) == active && !ui.clip_rect().contains_rect(response.rect) {
+                            response.scroll_to_me(Some(Align::Center));
                         }
                     }
                     new = icon_button(ui, tokens, icons::plus)
@@ -2753,6 +3082,36 @@ impl Shell {
                         .clicked();
                 });
             });
+        if let Some(index) = drag_start {
+            self.dragging_tab = Some(index);
+        }
+        if let Some(from) = self.dragging_tab {
+            if ui.input(|input| input.pointer.primary_down()) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                if let Some(pos) = ui.ctx().pointer_interact_pos()
+                    && let Some(to) = tab_rects
+                        .iter()
+                        .position(|rect| rect.x_range().contains(pos.x))
+                    && to != from
+                {
+                    self.move_tab(from, to);
+                    self.dragging_tab = Some(to);
+                }
+            } else {
+                self.dragging_tab = None;
+            }
+        }
+        match tab_menu {
+            Some(TabMenu::Close(index)) => self.close_tab(index),
+            Some(TabMenu::CloseOthers(id)) => self.close_other_tabs(id),
+            Some(TabMenu::CloseSaved) => self.close_saved_tabs(),
+            Some(TabMenu::Reveal(path)) => {
+                if let Err(error) = sodamd_fs::reveal_in_explorer(&path) {
+                    self.error = Some((path, error.to_string()));
+                }
+            }
+            None => {}
+        }
         if let Some(index) = closing {
             self.close_tab(index);
         }
@@ -2928,15 +3287,8 @@ impl Shell {
                 self.tree_focus = true;
             }
             Some(TreeMenu::Delete(path)) => {
-                // A tab with unsaved edits asks before its file goes.
-                let dirty = self.tabs.iter().any(|tab| {
-                    tab.is_dirty()
-                        && tab
-                            .path
-                            .as_ref()
-                            .is_some_and(|open| open.starts_with(&path))
-                });
-                if dirty {
+                // Tabs with unsaved edits ask before their files go.
+                if self.has_dirty_under(&path) {
                     self.prompt = Some(Pending::Delete(path));
                 } else {
                     self.tree_delete = Some(path);
@@ -2985,14 +3337,16 @@ impl Shell {
                 });
             return;
         }
-        // The section the caret is in: its heading is the last one above it.
+        // The section the caret is in when visible, otherwise the top visible line.
         let line = self.active_tab().map_or(0, |tab| {
             let caret = editor::selection(ui.ctx(), editor::edit_id(tab.id)).start;
-            tab.text
+            let caret_line = tab
+                .text
                 .chars()
                 .take(caret)
                 .filter(|char| *char == '\n')
-                .count()
+                .count();
+            active_outline_line(caret_line, tab.visible_lines.as_ref())
         });
         let current = headings
             .iter()
@@ -3012,7 +3366,11 @@ impl Shell {
                     }
                 }
             });
-        self.jump = jump;
+        // An outline click is the only jump this frame can offer; a jump
+        // queued by the find bar, folder search or undo/redo must survive.
+        if jump.is_some() {
+            self.jump = jump;
+        }
     }
 
     // ── Page and footer ───────────────────────────────────────────────
@@ -3069,6 +3427,7 @@ impl Shell {
                 typewriter: self.typewriter,
                 readonly: self.readonly,
                 virtualize: true,
+                lang: self.lang,
             };
             let images = &mut self.images;
             // The whole sheet, margins and all, moves through one viewport so
@@ -3089,13 +3448,22 @@ impl Shell {
                             ui.set_width(sheet_width);
                             editor::show(ui, tab, tokens, font_size, &page, images);
                             let sheet = ui.min_rect();
-                            let bottom = (sheet.top() + sheet_min_height).max(sheet.bottom());
+                            let scroll_past_end = (area.height() * 0.45).max(160.0);
+                            let bottom = (sheet.top() + sheet_min_height)
+                                .max(sheet.bottom() + scroll_past_end);
                             ui.expand_to_include_rect(Rect::from_min_max(
                                 sheet.left_top(),
                                 egui::pos2(sheet.right(), bottom),
                             ));
                         });
                 });
+            if !self.modal_open()
+                && ui.ctx().input(|input| input.pointer.secondary_clicked())
+                && let Some(pos) = ui.ctx().input(|input| input.pointer.interact_pos())
+                && area.contains(pos)
+            {
+                self.editor_menu = Some(pos);
+            }
             self.find_bar(ui, tokens);
             return;
         }
@@ -3442,18 +3810,7 @@ impl Shell {
                     RichText::new("·").text_style(TextStyle::Small).color(sep),
                 ));
             };
-            counts.add(count(&s.lines(tab.lines)));
-            dot(&mut counts);
-            counts.add(count(&s.words(tab.words)));
-            dot(&mut counts);
-            counts.add(count(tab.encoding_name()));
-            dot(&mut counts);
-            counts.add(count(tab.line_ending_name()));
-            if let Some(status) = &self.export_status {
-                dot(&mut counts);
-                counts.add(count(status));
-            }
-            // Hovering the counts gives the rest of the numbers.
+            let eol_name = tab.line_ending_name();
             let details = [
                 s.lines(tab.lines),
                 s.words(tab.words),
@@ -3461,12 +3818,40 @@ impl Shell {
                 s.characters_no_spaces(tab.non_ws_chars),
             ]
             .join("\n");
+            counts.add(count(&s.lines(tab.lines)));
+            dot(&mut counts);
+            counts.add(count(&s.words(tab.words)));
+            dot(&mut counts);
+            counts.add(count(tab.encoding_name()));
+            dot(&mut counts);
+            let eol_clicked = counts
+                .add_enabled(
+                    !self.readonly,
+                    egui::Button::new(
+                        RichText::new(eol_name)
+                            .text_style(TextStyle::Small)
+                            .color(muted),
+                    )
+                    .frame(false)
+                    .min_size(egui::Vec2::ZERO),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(s.status_toggle_eol_hint)
+                .clicked();
+            if let Some(status) = &self.export_status {
+                dot(&mut counts);
+                counts.add(count(status));
+            }
+            // Hovering the counts gives the rest of the numbers.
             let response = counts.interact(
                 counts.min_rect(),
                 egui::Id::new("counts details"),
                 Sense::hover(),
             );
             response.on_hover_text(details);
+            if eol_clicked {
+                self.toggle_line_ending();
+            }
         }
         let mut corner = ui.new_child(
             UiBuilder::new()
@@ -3524,6 +3909,59 @@ impl Shell {
         }
         if theme_toggle.clicked() {
             self.set_dark(!dark);
+        }
+
+        let zoom_pct = (self.prefs.zoom_factor * 100.0).round() as u32;
+        let zoom_color = style::color(if zoom_pct != 100 {
+            colors.accent_text
+        } else {
+            colors.text_muted
+        });
+        if corner
+            .add(
+                egui::Button::new(
+                    RichText::new(format!("{zoom_pct}%"))
+                        .text_style(TextStyle::Small)
+                        .color(zoom_color),
+                )
+                .frame(false)
+                .min_size(egui::Vec2::ZERO),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(s.status_reset_zoom_hint)
+            .clicked()
+        {
+            self.reset_zoom(ui.ctx());
+        }
+
+        let modes = [
+            (s.item_readonly_mode, self.readonly, 0u8),
+            (s.item_typewriter_mode, self.typewriter, 1u8),
+            (s.item_focus_mode, self.focus_mode, 2u8),
+            (s.item_source_mode, self.source, 3u8),
+        ];
+        for (label, enabled, kind) in modes {
+            if enabled
+                && corner
+                    .add(
+                        egui::Button::new(
+                            RichText::new(label)
+                                .text_style(TextStyle::Small)
+                                .color(style::color(colors.accent_text)),
+                        )
+                        .frame(false)
+                        .min_size(egui::Vec2::ZERO),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+            {
+                match kind {
+                    0 => self.readonly = !self.readonly,
+                    1 => self.typewriter = !self.typewriter,
+                    2 => self.focus_mode = !self.focus_mode,
+                    _ => self.source = !self.source,
+                }
+            }
         }
     }
 
@@ -3595,12 +4033,19 @@ impl Shell {
     /// exists, as a new document otherwise.
     fn restore(&mut self, entry: tabs::Recovered) {
         if let Some(path) = entry.path.filter(|path| path.is_file()) {
+            let plain = tabs::plain(&path);
             self.open_file(path);
-            if let Some(tab) = self.active_tab_mut() {
+            // Only the tab holding this file may take the recovered text. A
+            // failed open leaves another tab active (and reports why), so the
+            // buffer falls through to a new document instead.
+            if let Some(tab) = self
+                .active_tab_mut()
+                .filter(|tab| tab.path.as_deref() == Some(plain.as_path()))
+            {
                 tab.text = entry.text;
                 tab.edited();
+                return;
             }
-            return;
         }
         let mut tab = Tab::new(self.next_id);
         self.next_id += 1;
@@ -4055,6 +4500,88 @@ fn image_alt(image: &Path) -> String {
     }
 }
 
+/// Returns the opening/closing delimiters when `ch` triggers selection auto-wrap.
+fn wrap_pair(ch: &str) -> Option<(&'static str, &'static str)> {
+    match ch {
+        "`" => Some(("`", "`")),
+        "*" => Some(("*", "*")),
+        "~" => Some(("~", "~")),
+        "$" => Some(("$", "$")),
+        "\"" => Some(("\"", "\"")),
+        "[" => Some(("[", "]")),
+        "(" => Some(("(", ")")),
+        _ => None,
+    }
+}
+
+fn is_web_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.len() > 10
+        && (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+        && !trimmed.chars().any(char::is_whitespace)
+}
+
+/// Wraps `selection` with `open` / `close` while keeping the inner text selected.
+fn wrap_selection_text(
+    text: &str,
+    selection: Range<usize>,
+    open: &str,
+    close: &str,
+) -> commands::Outcome {
+    let chars = text.chars().count();
+    let start = selection.start.min(selection.end).min(chars);
+    let end = selection.start.max(selection.end).min(chars);
+    let bytes = byte_range(text, start..end);
+    let inner = &text[bytes.clone()];
+    let replacement = format!("{open}{inner}{close}");
+    let mut out = text.to_owned();
+    out.replace_range(bytes, &replacement);
+    let open_chars = open.chars().count();
+    commands::Outcome {
+        text: out,
+        selection: (start + open_chars)..(end + open_chars),
+    }
+}
+
+/// Turns pasting a web URL over a single-line non-URL selection into a Markdown link.
+fn paste_url_as_link(
+    text: &str,
+    selection: Range<usize>,
+    pasted: &str,
+) -> Option<commands::Outcome> {
+    if !is_web_url(pasted) {
+        return None;
+    }
+    let chars = text.chars().count();
+    let start = selection.start.min(selection.end).min(chars);
+    let end = selection.start.max(selection.end).min(chars);
+    if start >= end {
+        return None;
+    }
+    let bytes = byte_range(text, start..end);
+    let label = &text[bytes.clone()];
+    if label.contains(['\n', '\r']) || is_web_url(label) {
+        return None;
+    }
+    let url = pasted.trim();
+    let replacement = format!("[{label}]({url})");
+    let caret = start + replacement.chars().count();
+    let mut out = text.to_owned();
+    out.replace_range(bytes, &replacement);
+    Some(commands::Outcome {
+        text: out,
+        selection: caret..caret,
+    })
+}
+
+/// Uses the caret line when visible, otherwise the first line in the viewport.
+fn active_outline_line(caret_line: usize, visible: Option<&Range<usize>>) -> usize {
+    match visible {
+        Some(vis) if !vis.contains(&caret_line) => vis.start,
+        _ => caret_line,
+    }
+}
+
 /// Replaces the selected chars with `insert` and leaves the caret after it.
 fn insert_at(text: &str, selection: Range<usize>, insert: &str) -> commands::Outcome {
     let chars = text.chars().count();
@@ -4127,7 +4654,9 @@ impl eframe::App for Shell {
         self.check_external_change(ctx);
         self.autosave();
         self.schedule_dirty_repaints(ctx);
+        self.handle_slash_keys(ctx);
         self.shortcuts(ctx);
+        self.editor_text_hooks(ctx);
         self.paste_image(ctx);
         if self.focus && ctx.input(|input| input.focused) {
             if let Some(tab) = self.active_tab() {
@@ -4138,7 +4667,9 @@ impl eframe::App for Shell {
         }
 
         let tokens = self.tokens();
-        self.window_resize(ctx, &tokens);
+        if !cfg!(windows) || !self.chrome_applied {
+            self.window_resize(ctx, &tokens);
+        }
         self.dropped_files(ctx, &tokens);
         let (colors, control, layout) = (&tokens.colors, &tokens.control, &tokens.layout);
 
@@ -4193,28 +4724,45 @@ impl eframe::App for Shell {
                 let maximized = ctx.input(|i| i.viewport().maximized).unwrap_or(false);
                 window_buttons(&mut chrome, &tokens, maximized);
 
-                // What the menus left free drags the window.
-                let handle = Rect::from_min_max(
-                    egui::pos2(
-                        menus.min_rect().right().min(rect.right() - controls),
-                        rect.top(),
-                    ),
-                    egui::pos2(rect.right() - controls, rect.bottom()),
-                );
-                let drag =
-                    ui.interact(handle, ui.id().with("window drag"), Sense::click_and_drag());
-                // A double click fills the window, the way the system title
-                // bar used to. egui counts clicks by time alone, so the
-                // pointer has to be over the handle to mean it.
-                if ctx.input(|i| {
-                    i.pointer
-                        .button_double_clicked(egui::PointerButton::Primary)
-                }) && handle.contains(ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default())
-                {
-                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-                }
-                if drag.drag_started() {
-                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                let ppp = ctx.pixels_per_point();
+                let caption_left = menus.min_rect().right().min(rect.right() - controls);
+                let caption_right = rect.right() - controls;
+                let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                chrome::update_metrics(chrome::TitleBarMetrics {
+                    menubar_height: (layout.menubar_height * ppp).round() as i32,
+                    caption_left: (caption_left * ppp).round() as i32,
+                    caption_right: (caption_right * ppp).round() as i32,
+                    resize_border: (layout.resize_edge * ppp).round().max(6.0) as i32,
+                    disable_caption: self.modal_open()
+                        || self.palette.open
+                        || self.editor_menu.is_some()
+                        || ctx.memory(|m| m.any_popup_open()),
+                    fullscreen,
+                });
+
+                // What the menus left free drags the window when native
+                // `WM_NCHITTEST` caption handling is not active.
+                if !cfg!(windows) || !self.chrome_applied {
+                    let handle = Rect::from_min_max(
+                        egui::pos2(caption_left, rect.top()),
+                        egui::pos2(caption_right, rect.bottom()),
+                    );
+                    let drag =
+                        ui.interact(handle, ui.id().with("window drag"), Sense::click_and_drag());
+                    // A double click fills the window, the way the system title
+                    // bar used to. egui counts clicks by time alone, so the
+                    // pointer has to be over the handle to mean it.
+                    if ctx.input(|i| {
+                        i.pointer
+                            .button_double_clicked(egui::PointerButton::Primary)
+                    }) && handle
+                        .contains(ctx.input(|i| i.pointer.hover_pos()).unwrap_or_default())
+                    {
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                    }
+                    if drag.drag_started() {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
                 }
             });
 
@@ -4277,6 +4825,9 @@ impl eframe::App for Shell {
                 );
             });
 
+        self.selection_toolbar(ctx, &tokens);
+        self.slash_menu(ctx, &tokens);
+        self.editor_context_menu(ctx, &tokens);
         self.dialogs(ctx, &tokens);
         self.palette(ctx, &tokens);
         self.sync_title(ctx);
@@ -4397,6 +4948,47 @@ mod tests {
         // The mapped parameters are the ones the command functions expect.
         let outcome = commands::toggle_wrap("abc", 0..3, "**", "**");
         assert_eq!(outcome.text, "**abc**");
+    }
+
+    #[test]
+    fn code_block_inserts_on_own_lines_when_empty_and_wraps_selection() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(40, "hello world");
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 5..5, true)
+        });
+        shell.apply_command(&ctx, Command::CodeBlock.text_command().unwrap());
+        assert_eq!(shell.tabs[0].text, "hello\n\n```\n\n```\n\n world");
+        let sel = editor::selection(&ctx, id);
+        let caret_byte = byte_range(&shell.tabs[0].text, sel).start;
+        assert_eq!(&shell.tabs[0].text[caret_byte..caret_byte + 1], "\n");
+
+        let (mut shell_between, id_between) =
+            shell_with_tab(42, "## 1. 线上服务地址\n\n- 项目目录");
+        let caret_pos = "## 1. 线上服务地址\n".chars().count();
+        editor_frame(&ctx, &mut shell_between, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id_between, caret_pos..caret_pos, true)
+        });
+        shell_between.apply_command(&ctx, Command::CodeBlock.text_command().unwrap());
+        assert_eq!(
+            shell_between.tabs[0].text,
+            "## 1. 线上服务地址\n\n```\n\n```\n\n- 项目目录"
+        );
+
+        let (mut shell_empty, id_empty) = shell_with_tab(43, "");
+        editor_frame(&ctx, &mut shell_empty, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id_empty, 0..0, true)
+        });
+        shell_empty.apply_command(&ctx, Command::CodeBlock.text_command().unwrap());
+        assert_eq!(shell_empty.tabs[0].text, "```\n\n```");
+
+        let (mut shell2, id2) = shell_with_tab(41, "let x = 1;");
+        editor_frame(&ctx, &mut shell2, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id2, 0..10, true)
+        });
+        shell2.apply_command(&ctx, Command::CodeBlock.text_command().unwrap());
+        assert_eq!(shell2.tabs[0].text, "```\nlet x = 1;\n```");
     }
 
     /// Every command is either mapped to a text edit or handled by
@@ -5150,6 +5742,235 @@ mod tests {
     }
 
     #[test]
+    fn close_saved_tabs_keeps_dirty_tabs_and_close_others_prompts() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut t0 = Tab::new(1);
+        t0.text = "keep".into();
+        let mut t1 = Tab::new(2);
+        t1.text = "clean".into();
+        let mut t2 = Tab::new(3);
+        t2.text = "dirty".into();
+        t2.edited();
+        shell.tabs = vec![t0, t1, t2];
+        shell.active = Some(0);
+
+        shell.close_saved_tabs();
+        let ids: Vec<u64> = shell.tabs.iter().map(|tab| tab.id).collect();
+        assert_eq!(ids, vec![3], "only dirty tab remains after close_saved");
+
+        let mut clean_other = Tab::new(4);
+        clean_other.text = "other clean".into();
+        shell.tabs.push(clean_other);
+        shell.active = Some(1);
+        shell.close_other_tabs(4);
+        let ids: Vec<u64> = shell.tabs.iter().map(|tab| tab.id).collect();
+        assert_eq!(ids, vec![3, 4], "dirty other tab is not dropped");
+        assert!(matches!(shell.prompt, Some(Pending::Close(3))));
+    }
+
+    #[test]
+    fn editor_context_menu_opens_and_closes_on_escape() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        style::install(&ctx);
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.new_file();
+        shell.editor_menu = Some(egui::pos2(120.0, 120.0));
+        let tokens = shell.tokens();
+
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            shell.editor_context_menu(ctx, &tokens);
+        });
+        assert!(shell.editor_menu.is_some());
+        let rect = ctx
+            .memory(|m| m.area_rect(egui::Id::new("editor context menu")))
+            .expect("context menu area rect");
+        assert!(
+            (rect.width() - 220.0).abs() <= 16.0,
+            "context menu width should stay fixed near 220px, got {}",
+            rect.width()
+        );
+
+        let esc = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(esc, |ctx| {
+            shell.editor_context_menu(ctx, &tokens);
+        });
+        assert!(shell.editor_menu.is_none());
+    }
+
+    #[test]
+    fn slash_trigger_filters_and_applies_blocks() {
+        let trig = menus::slash_trigger("/", 1..1).expect("bare slash triggers");
+        assert_eq!(trig.query, "");
+        assert_eq!(trig.slash_char, 0);
+
+        assert!(menus::slash_trigger("hello /", 7..7).is_none());
+        assert!(menus::slash_trigger("```\n/\n```", 5..5).is_none());
+        assert!(menus::slash_trigger("---\ntitle: a\n/\n---\n", 14..14).is_none());
+        assert!(menus::slash_trigger("/with space", 11..11).is_none());
+
+        let zh = menus::slash_matches(Lang::Zh, "表格");
+        assert_eq!(zh.len(), 1);
+        assert_eq!(zh[0].action, menus::SlashAction::Table);
+
+        let code = menus::slash_matches(Lang::En, "code");
+        assert!(
+            code.iter()
+                .any(|i| i.action == menus::SlashAction::CodeBlock)
+        );
+
+        let trig_tbl = menus::slash_trigger("intro\n/ta", 9..9).expect("query trigger");
+        let applied = menus::apply_slash_text("intro\n/ta", &trig_tbl, menus::SlashAction::Table)
+            .expect("table outcome");
+        assert!(applied.text.contains("| ") && !applied.text.contains("/ta"));
+
+        let trig_h2 = menus::slash_trigger("/h2", 3..3).expect("h2 trigger");
+        let h2 = menus::apply_slash_text("/h2", &trig_h2, menus::SlashAction::Heading(2))
+            .expect("heading outcome");
+        assert_eq!(h2.text, "## ");
+        assert_eq!(h2.selection, 3..3);
+
+        let trig_task = menus::slash_trigger("/todo", 5..5).expect("task trigger");
+        let task = menus::apply_slash_text("/todo", &trig_task, menus::SlashAction::TaskList)
+            .expect("task outcome");
+        assert_eq!(task.text, "- [ ] ");
+        assert_eq!(task.selection, 6..6);
+
+        let trig_img = menus::slash_trigger("/img", 4..4).expect("img trigger");
+        assert!(
+            menus::apply_slash_text("/img", &trig_img, menus::SlashAction::Image).is_none(),
+            "image action delegates to picker"
+        );
+    }
+
+    #[test]
+    fn wrap_selection_and_double_star_preserve_inner_selection() {
+        let first = wrap_selection_text("hello world", 0..5, "*", "*");
+        assert_eq!(first.text, "*hello* world");
+        assert_eq!(first.selection, 1..6);
+        let second = wrap_selection_text(&first.text, first.selection, "*", "*");
+        assert_eq!(second.text, "**hello** world");
+        assert_eq!(second.selection, 2..7);
+    }
+
+    #[test]
+    fn paste_url_as_link_handles_valid_and_rejected_cases() {
+        let linked = paste_url_as_link("click docs now", 6..10, "https://example.com/guide")
+            .expect("should link");
+        assert_eq!(linked.text, "click [docs](https://example.com/guide) now");
+        assert_eq!(linked.selection.start, linked.selection.end);
+        assert!(paste_url_as_link("docs", 0..4, "plain text").is_none());
+        assert!(paste_url_as_link("a\nb", 0..3, "https://example.com").is_none());
+        assert!(
+            paste_url_as_link("https://a.example", 0..17, "https://b.example").is_none(),
+            "do not wrap a URL with another URL"
+        );
+    }
+
+    #[test]
+    fn active_outline_line_tracks_scroll_when_caret_leaves_viewport() {
+        assert_eq!(active_outline_line(5, Some(&(2..12))), 5);
+        assert_eq!(active_outline_line(2, Some(&(10..30))), 10);
+        assert_eq!(active_outline_line(40, Some(&(10..30))), 10);
+        assert_eq!(active_outline_line(7, None), 7);
+    }
+
+    #[test]
+    fn move_tab_reorders_tabs_and_preserves_active_tab() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.tabs = vec![Tab::new(1), Tab::new(2), Tab::new(3)];
+        shell.active = Some(1);
+
+        shell.move_tab(0, 2);
+        let ids: Vec<u64> = shell.tabs.iter().map(|tab| tab.id).collect();
+        assert_eq!(ids, vec![2, 3, 1]);
+        assert_eq!(shell.active, Some(0), "active tab id 2 moved from 1 to 0");
+
+        shell.move_tab(0, 2);
+        let ids: Vec<u64> = shell.tabs.iter().map(|tab| tab.id).collect();
+        assert_eq!(ids, vec![3, 1, 2]);
+        assert_eq!(shell.active, Some(2), "active tab id 2 moved from 0 to 2");
+    }
+
+    #[test]
+    fn wheel_zoom_steps_are_discrete_and_do_not_repeat() {
+        let ctrl = egui::Modifiers::CTRL;
+        let wheel = |unit, y, modifiers| egui::Event::MouseWheel {
+            unit,
+            delta: egui::vec2(0.0, y),
+            modifiers,
+        };
+        let mut accum = 0.0;
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(egui::MouseWheelUnit::Line, 1.0, ctrl)],
+                ctrl,
+                &mut accum
+            ),
+            1
+        );
+        // Empty follow-up frame must not emit smoothed steps.
+        assert_eq!(wheel_zoom_steps(&[], ctrl, &mut accum), 0);
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(egui::MouseWheelUnit::Line, -1.0, ctrl)],
+                ctrl,
+                &mut accum
+            ),
+            -1
+        );
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(
+                    egui::MouseWheelUnit::Line,
+                    1.0,
+                    egui::Modifiers::NONE
+                )],
+                egui::Modifiers::NONE,
+                &mut accum,
+            ),
+            0
+        );
+        // Smooth point deltas accumulate until reaching one step threshold.
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(egui::MouseWheelUnit::Point, 25.0, ctrl)],
+                ctrl,
+                &mut accum
+            ),
+            0
+        );
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(egui::MouseWheelUnit::Point, 20.0, ctrl)],
+                ctrl,
+                &mut accum
+            ),
+            1
+        );
+        // Releasing Ctrl clears any leftover fractional delta.
+        assert_eq!(
+            wheel_zoom_steps(
+                &[wheel(egui::MouseWheelUnit::Point, 20.0, ctrl)],
+                ctrl,
+                &mut accum
+            ),
+            0
+        );
+        assert_eq!(wheel_zoom_steps(&[], egui::Modifiers::NONE, &mut accum), 0);
+        assert_eq!(accum, 0.0);
+    }
+
+    #[test]
     fn palette_lists_every_command_once_with_a_nonempty_label() {
         let mut seen = BTreeSet::new();
         for command in Command::ALL {
@@ -5888,6 +6709,251 @@ mod tests {
         assert!(matches!(events[1], egui::Event::Ime(_)));
     }
 
+    /// One frame with slash key handling + shortcuts + editor + slash popup.
+    fn slash_editor_frame(
+        ctx: &egui::Context,
+        shell: &mut Shell,
+        images: &mut editor::images::Images,
+        events: Vec<egui::Event>,
+        prepare: impl Fn(&egui::Context),
+    ) {
+        let tokens = sodamd_theme::Tokens::light();
+        let mut input = raw_input(events);
+        shell.filter_ime_input(&mut input.events, input.focused);
+        let _ = ctx.run(input, |ctx| {
+            prepare(ctx);
+            shell.handle_slash_keys(ctx);
+            shell.shortcuts(ctx);
+            egui::CentralPanel::default().show(ctx, |ui| {
+                editor::show(
+                    ui,
+                    &mut shell.tabs[0],
+                    &tokens,
+                    16.0,
+                    &editor::Page::default(),
+                    images,
+                );
+            });
+            shell.slash_menu(ctx, &tokens);
+        });
+    }
+
+    #[test]
+    fn ime_ms_pinyin_candidate_arrow_and_enter_commit() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(30, "- ");
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 2..2, false)
+        });
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("nihao".into())),
+            ],
+            |_| {},
+        );
+        assert!(shell.ime_composing);
+        // Selecting candidates with arrows stays inside IME.
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                key_press(egui::Key::ArrowDown),
+                key_press(egui::Key::ArrowUp),
+            ],
+            |_| {},
+        );
+        assert!(shell.ime_composing);
+        // Enter commits the chosen Chinese word without continuing the list.
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                key_press(egui::Key::Enter),
+                ime_event(egui::ImeEvent::Commit("你好".into())),
+                ime_event(egui::ImeEvent::Disabled),
+            ],
+            |_| {},
+        );
+        assert!(!shell.ime_composing);
+        assert_eq!(shell.tabs[0].text, "- 你好");
+        // Plain Enter afterwards resumes normal list continuation.
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![key_press(egui::Key::Enter)],
+            |_| {},
+        );
+        assert_eq!(shell.tabs[0].text, "- 你好\n- ");
+    }
+
+    #[test]
+    fn ime_ms_pinyin_esc_empty_preedit_without_disabled_clears_state() {
+        let ctx = ime_test_ctx();
+        let (mut shell, _) = shell_with_tab(31, "hello");
+        shell.open_palette();
+        palette_frame(&ctx, &mut shell, vec![]);
+        palette_frame(&ctx, &mut shell, vec![]);
+        palette_frame(
+            &ctx,
+            &mut shell,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("pinyin".into())),
+            ],
+        );
+        assert!(shell.ime_composing);
+        // Microsoft Pinyin may emit Preedit("") without a trailing Disabled.
+        palette_frame(
+            &ctx,
+            &mut shell,
+            vec![
+                key_press(egui::Key::Escape),
+                ime_event(egui::ImeEvent::Preedit(String::new())),
+            ],
+        );
+        assert!(shell.palette.open, "first Escape only cancels preedit");
+        assert!(
+            !shell.ime_composing,
+            "empty preedit must clear composing state so future keys are not stuck"
+        );
+        palette_frame(&ctx, &mut shell, vec![key_press(egui::Key::Escape)]);
+        assert!(!shell.palette.open, "next plain Escape closes the palette");
+    }
+
+    #[test]
+    fn ime_continuous_sentence_commit_then_preedit_stays_composing() {
+        let (mut shell, _) = shell_with_tab(32, "");
+        let mut events = vec![
+            ime_event(egui::ImeEvent::Enabled),
+            ime_event(egui::ImeEvent::Commit("你".into())),
+            ime_event(egui::ImeEvent::Preedit("hao".into())),
+            key_press(egui::Key::Enter),
+        ];
+        shell.filter_ime_input(&mut events, true);
+        assert!(shell.ime_composing);
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    pressed: true,
+                    ..
+                }
+            )),
+            "Enter must remain filtered while the next preedit is live"
+        );
+    }
+
+    #[test]
+    fn ime_ms_pinyin_does_not_conflict_with_slash_menu() {
+        let ctx = ime_test_ctx();
+        let (mut shell, id) = shell_with_tab(33, "/");
+        shell.lang = Lang::Zh;
+        let mut images = editor::images::Images::default();
+        slash_editor_frame(&ctx, &mut shell, &mut images, vec![], |ctx| {
+            editor::select_chars(ctx, id, 1..1, false)
+        });
+        slash_editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("biaoge".into())),
+            ],
+            |_| {},
+        );
+        assert!(shell.ime_composing);
+        // Escape with empty preedit cancels IME only, without dismissing the slash menu.
+        slash_editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                key_press(egui::Key::Escape),
+                ime_event(egui::ImeEvent::Preedit(String::new())),
+            ],
+            |_| {},
+        );
+        assert!(!shell.ime_composing);
+        assert!(shell.slash.dismissed.is_none());
+        // Type pinyin again, press Enter to commit Chinese keyword; it must NOT insert yet.
+        slash_editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                ime_event(egui::ImeEvent::Enabled),
+                ime_event(egui::ImeEvent::Preedit("biaoge".into())),
+            ],
+            |_| {},
+        );
+        slash_editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![
+                key_press(egui::Key::ArrowDown),
+                key_press(egui::Key::Enter),
+                ime_event(egui::ImeEvent::Commit("表格".into())),
+                ime_event(egui::ImeEvent::Disabled),
+            ],
+            |_| {},
+        );
+        assert_eq!(shell.tabs[0].text, "/表格");
+        // Now plain Enter inserts the Markdown table matched by "/表格".
+        slash_editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![key_press(egui::Key::Enter)],
+            |_| {},
+        );
+        assert!(
+            shell.tabs[0].text.contains("| ") && !shell.tabs[0].text.contains("/表格"),
+            "expected inserted table, got {:?}",
+            shell.tabs[0].text
+        );
+    }
+
+    #[test]
+    fn selection_toolbar_is_suppressed_during_ime_composition() {
+        let ctx = ime_test_ctx();
+        let (mut shell, _) = shell_with_tab(34, "selected text");
+        let tokens = sodamd_theme::Tokens::light();
+        shell.tabs[0].selection_rect = Some(egui::Rect::from_min_size(
+            egui::pos2(120.0, 160.0),
+            egui::vec2(80.0, 20.0),
+        ));
+        shell.ime_composing = true;
+        let _ = ctx.run(raw_input(vec![]), |ctx| {
+            shell.selection_toolbar(ctx, &tokens);
+        });
+        assert!(
+            ctx.memory(|m| m.area_rect(egui::Id::new("selection format toolbar")))
+                .is_none(),
+            "floating toolbar must stay hidden while IME is composing"
+        );
+
+        shell.ime_composing = false;
+        let _ = ctx.run(raw_input(vec![]), |ctx| {
+            shell.selection_toolbar(ctx, &tokens);
+        });
+        assert!(
+            ctx.memory(|m| m.area_rect(egui::Id::new("selection format toolbar")))
+                .is_some(),
+            "floating toolbar appears once IME composition ends"
+        );
+    }
+
     #[test]
     fn pending_close_survives_earlier_tab_removal_without_panic() {
         let mut shell = Shell::blank(sodamd_config::Preferences::default());
@@ -5981,6 +7047,181 @@ mod tests {
         assert_eq!(disk.as_deref(), Some("updated"));
         assert!(shell.prompt.is_none());
         assert_eq!(shell.tree_delete, Some(path));
+    }
+
+    #[test]
+    fn pending_delete_prompts_for_every_dirty_tab_under_the_folder() {
+        let dir = std::env::temp_dir().join(format!(
+            "sodamd-pending-delete-many-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let first = dir.join("one.md");
+        let second = dir.join("two.md");
+        std::fs::write(&first, "one").expect("seed file");
+        std::fs::write(&second, "two").expect("seed file");
+        let folder = tabs::plain(&dir);
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(first.clone());
+        shell.open_file(second.clone());
+        for tab in &mut shell.tabs {
+            tab.text.push_str(" edited");
+            tab.edited();
+        }
+        shell.prompt = Some(Pending::Delete(folder.clone()));
+        let ctx = egui::Context::default();
+
+        // "Don't save" on the first tab keeps the prompt for the second.
+        shell.tabs[0].discard();
+        shell.resolve_prompt(&ctx);
+        assert!(shell.prompt == Some(Pending::Delete(folder.clone())));
+        assert!(shell.tree_delete.is_none());
+
+        shell.tabs[1].discard();
+        shell.resolve_prompt(&ctx);
+        assert!(shell.prompt.is_none());
+        assert!(shell.tree_delete == Some(folder));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn outline_keeps_a_pending_jump() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut tab = Tab::new(1);
+        tab.text = "# Alpha\n\ntext\n".to_owned();
+        tab.edited();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        shell.sidebar_tab = SidebarTab::Outline;
+        shell.jump = Some(editor::Jump::Line(0));
+
+        let tokens = shell.tokens();
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                shell.outline(ui, &tokens);
+            });
+        });
+        assert!(shell.jump.is_some(), "the pending jump must survive");
+    }
+
+    #[test]
+    fn renaming_the_active_file_refreshes_the_window_title() {
+        let dir = std::env::temp_dir().join(format!("sodamd-rename-title-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        // The tree spells paths the way `tabs::plain` does; Windows can hand
+        // out a short (8.3) temp path that canonicalization expands.
+        let dir = tabs::plain(&dir);
+        let old = dir.join("old.md");
+        std::fs::write(&old, "text").expect("seed file");
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(old.clone());
+        shell.titled = Some(shell.tabs[0].id);
+        shell.apply_tree_edit(
+            TreeEdit::Rename {
+                path: old.clone(),
+                name: "old.md".to_owned(),
+            },
+            "new.md",
+        );
+        assert!(shell.titled.is_none());
+        assert_eq!(shell.tabs[0].name("untitled"), "new.md");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn autosave_reports_a_failing_save_once_until_the_text_changes() {
+        let dir = std::env::temp_dir().join(format!("sodamd-autosave-fail-{}", std::process::id()));
+        let prefs = sodamd_config::Preferences {
+            autosave: true,
+            ..sodamd_config::Preferences::default()
+        };
+        let mut shell = Shell::blank(prefs);
+        let mut tab = Tab::new(1);
+        // The folder does not exist, so every save fails.
+        tab.path = Some(dir.join("missing").join("note.md"));
+        tab.text = "draft".to_owned();
+        tab.edited();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        let due = || std::time::Instant::now() - std::time::Duration::from_secs(3);
+
+        shell.autosave_at = due();
+        shell.autosave();
+        assert!(shell.error.is_some(), "the first failure is reported");
+
+        shell.error = None;
+        shell.autosave_at = due();
+        shell.autosave();
+        assert!(shell.error.is_none(), "the same text is not retried");
+        assert!(shell.tabs[0].is_dirty());
+
+        shell.tabs[0].edited();
+        shell.autosave_at = due();
+        shell.autosave();
+        assert!(shell.error.is_some(), "an edit retries the save");
+    }
+
+    #[test]
+    fn restore_keeps_unopenable_recovered_text_as_a_new_document() {
+        let dir =
+            std::env::temp_dir().join(format!("sodamd-restore-binary-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let binary = dir.join("binary.md");
+        std::fs::write(&binary, b"a\0b").expect("seed binary");
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut open = Tab::new(1);
+        open.text = "keep me".to_owned();
+        shell.tabs.push(open);
+        shell.active = Some(0);
+        shell.next_id = 2;
+
+        shell.restore(tabs::Recovered {
+            id: 7,
+            path: Some(binary.clone()),
+            name: "binary.md".to_owned(),
+            text: "recovered text".to_owned(),
+        });
+        assert!(shell.error.is_some(), "the failed open is reported");
+        assert_eq!(shell.tabs[0].text, "keep me");
+        assert_eq!(shell.tabs.len(), 2);
+        let tab = &shell.tabs[1];
+        assert_eq!(tab.text, "recovered text");
+        assert!(tab.path.is_none());
+        assert!(tab.is_dirty());
+        assert_eq!(shell.active, Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_puts_the_recovered_text_into_its_file() {
+        let dir = std::env::temp_dir().join(format!("sodamd-restore-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("note.md");
+        std::fs::write(&path, "on disk").expect("seed file");
+        let plain = tabs::plain(&path);
+
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.restore(tabs::Recovered {
+            id: 7,
+            path: Some(path.clone()),
+            name: "note.md".to_owned(),
+            text: "recovered".to_owned(),
+        });
+        assert_eq!(shell.tabs.len(), 1);
+        assert_eq!(shell.tabs[0].text, "recovered");
+        assert_eq!(shell.tabs[0].path.as_deref(), Some(plain.as_path()));
+        assert!(shell.tabs[0].is_dirty());
+        assert!(shell.error.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

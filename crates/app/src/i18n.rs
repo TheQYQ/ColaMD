@@ -54,6 +54,12 @@ pub struct Strings {
     pub item_print: &'static str,
     pub print_failed: &'static str,
     pub item_close_tab: &'static str,
+    /// Close action label for the tab context menu.
+    pub item_close_others: &'static str,
+    /// Closes every tab without unsaved changes.
+    pub item_close_saved: &'static str,
+    /// Copies the active tab's file path to the clipboard.
+    pub item_copy_path: &'static str,
     pub item_next_tab: &'static str,
     pub item_prev_tab: &'static str,
 
@@ -62,6 +68,7 @@ pub struct Strings {
     pub item_redo: &'static str,
     pub item_cut: &'static str,
     pub item_copy: &'static str,
+    pub item_paste: &'static str,
     pub item_select_all: &'static str,
     pub item_delete_line: &'static str,
     pub item_jump_top: &'static str,
@@ -88,6 +95,10 @@ pub struct Strings {
     // ── Paragraph and Format menus ────────────────────────────────────
     pub menu_paragraph: &'static str,
     pub menu_format: &'static str,
+    /// Submenu title for inserting Markdown blocks from the editor context menu.
+    pub menu_insert: &'static str,
+    /// Header label of the `/` slash quick-insert popup.
+    pub slash_insert_title: &'static str,
     pub item_heading: &'static str,
     pub item_paragraph: &'static str,
     pub item_heading_up: &'static str,
@@ -97,6 +108,14 @@ pub struct Strings {
     pub item_task_list: &'static str,
     pub item_task_status: &'static str,
     pub item_block_quote: &'static str,
+    /// Action button revealed on code blocks to copy the block body.
+    pub copy_code: &'static str,
+    /// Temporary confirmation label shown after copying a code block.
+    pub copied_code: &'static str,
+    /// Label for fenced code blocks without a language tag.
+    pub code_language_plain: &'static str,
+    /// Tooltip for the clickable code-block language chip.
+    pub code_language_hint: &'static str,
     pub item_code_block: &'static str,
     pub item_math_block: &'static str,
     pub item_horizontal_rule: &'static str,
@@ -244,6 +263,10 @@ pub struct Strings {
     pub character_count_suffix: &'static str,
     /// `1100 without spaces` / `1100 不含空格`.
     pub no_space_count_suffix: &'static str,
+    /// Tooltip for the clickable line-ending badge in the status bar.
+    pub status_toggle_eol_hint: &'static str,
+    /// Tooltip for the clickable zoom percentage badge in the status bar.
+    pub status_reset_zoom_hint: &'static str,
 
     // ── Editor empty state ────────────────────────────────────────────
     pub empty_state_title: &'static str,
@@ -371,6 +394,9 @@ pub static EN: Strings = Strings {
     item_print: "Print...",
     print_failed: "The system could not send this PDF to a printer. Export the PDF and print it from a PDF reader.",
     item_close_tab: "Close Tab",
+    item_close_others: "Close Others",
+    item_close_saved: "Close Saved",
+    item_copy_path: "Copy Path",
     item_next_tab: "Next Tab",
     item_prev_tab: "Previous Tab",
 
@@ -378,6 +404,7 @@ pub static EN: Strings = Strings {
     item_redo: "Redo",
     item_cut: "Cut",
     item_copy: "Copy",
+    item_paste: "Paste",
     item_select_all: "Select All",
     item_delete_line: "Delete Line",
     item_jump_top: "Jump to Top",
@@ -395,6 +422,8 @@ pub static EN: Strings = Strings {
 
     menu_paragraph: "Paragraph",
     menu_format: "Format",
+    menu_insert: "Insert",
+    slash_insert_title: "Insert block",
     item_heading: "Heading",
     item_paragraph: "Paragraph",
     item_heading_up: "Increase Heading Level",
@@ -404,6 +433,10 @@ pub static EN: Strings = Strings {
     item_task_list: "Task List",
     item_task_status: "Task Status",
     item_block_quote: "Block Quote",
+    copy_code: "Copy",
+    copied_code: "Copied",
+    code_language_plain: "Plain Text",
+    code_language_hint: "Click to change language",
     item_code_block: "Code Block",
     item_math_block: "Math Block",
     item_horizontal_rule: "Horizontal Rule",
@@ -519,6 +552,8 @@ pub static EN: Strings = Strings {
     word_count_suffix: "words",
     character_count_suffix: "characters",
     no_space_count_suffix: "without spaces",
+    status_toggle_eol_hint: "Click to switch line ending (LF / CRLF)",
+    status_reset_zoom_hint: "Click to reset zoom (Ctrl+0)",
 
     empty_state_title: "No document open",
 };
@@ -547,6 +582,9 @@ pub static ZH: Strings = Strings {
     item_print: "打印…",
     print_failed: "系统无法将 PDF 发送到打印机。请导出 PDF 后用 PDF 阅读器打印。",
     item_close_tab: "关闭标签页",
+    item_close_others: "关闭其他标签页",
+    item_close_saved: "关闭已保存标签页",
+    item_copy_path: "复制路径",
     item_next_tab: "下一个标签页",
     item_prev_tab: "上一个标签页",
 
@@ -554,6 +592,7 @@ pub static ZH: Strings = Strings {
     item_redo: "重做",
     item_cut: "剪切",
     item_copy: "复制",
+    item_paste: "粘贴",
     item_select_all: "全选",
     item_delete_line: "删除当前行",
     item_jump_top: "跳转到文首",
@@ -571,6 +610,8 @@ pub static ZH: Strings = Strings {
 
     menu_paragraph: "段落",
     menu_format: "格式",
+    menu_insert: "插入",
+    slash_insert_title: "插入块",
     item_heading: "标题",
     item_paragraph: "正文",
     item_heading_up: "提升标题级别",
@@ -580,6 +621,10 @@ pub static ZH: Strings = Strings {
     item_task_list: "任务列表",
     item_task_status: "任务状态",
     item_block_quote: "引用",
+    copy_code: "复制",
+    copied_code: "已复制",
+    code_language_plain: "纯文本",
+    code_language_hint: "点击切换代码语言",
     item_code_block: "代码块",
     item_math_block: "公式块",
     item_horizontal_rule: "水平分割线",
@@ -695,6 +740,8 @@ pub static ZH: Strings = Strings {
     word_count_suffix: "词",
     character_count_suffix: "字符",
     no_space_count_suffix: "不含空格",
+    status_toggle_eol_hint: "点击切换换行符（LF / CRLF）",
+    status_reset_zoom_hint: "点击重置缩放（Ctrl+0）",
 
     empty_state_title: "没有打开的文档",
 };

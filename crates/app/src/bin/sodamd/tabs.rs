@@ -32,6 +32,12 @@ pub struct Tab {
     wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// What the shell shows about the text; refreshed by [`Tab::edited`].
     pub outline: Vec<Heading>,
+    /// Line range currently visible in the editor viewport (updated each frame).
+    pub visible_lines: Option<std::ops::Range<usize>>,
+    /// Screen-space bounding rect of the current non-empty selection, if focused.
+    pub selection_rect: Option<eframe::egui::Rect>,
+    /// Screen-space caret rect while the editor widget has focus.
+    pub caret_rect: Option<eframe::egui::Rect>,
     pub lines: usize,
     pub words: usize,
     pub chars: usize,
@@ -53,6 +59,9 @@ impl Tab {
             watcher: None,
             wake: None,
             outline: Vec::new(),
+            visible_lines: None,
+            selection_rect: None,
+            caret_rect: None,
             lines: 0,
             words: 0,
             chars: 0,

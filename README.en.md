@@ -11,7 +11,9 @@ no GPL dependencies.
 ## Features
 
 - **WYSIWYG Markdown editing**: hidden inline markers, syntax-colored code
-  blocks, grid-based table editing, clickable task-list checkboxes, inline
+  blocks (copy button, clickable language chip), grid-based table editing with
+  a table toolbar, clickable task-list checkboxes, GFM alerts (`> [!NOTE]` and
+  similar), a YAML front matter card, inline
   image previews (local images from the menu, Ctrl+V, or drag-and-drop are
   stored in a sibling `<document>.assets/` folder), cleanup that moves
   unreferenced images into `<document>.assets/.sodamd-trash/` without deleting
@@ -19,10 +21,13 @@ no GPL dependencies.
   (including matrices, `cases`, `aligned`, and similar environments).
 - **Focused writing**: source, focus, typewriter, and read-only modes; undo and
   redo, find and replace, and Enter continuation with hanging indents for
-  lists, tasks, and blockquotes.
-- **Workspaces and navigation**: multiple tabs and windows, a file tree, a
-  document outline, command palette (73 commands), folder search, version
-  history, recent files, and drag-and-drop opening.
+  lists, tasks, and blockquotes; an editor context menu, a floating format
+  strip over the selection, a `/` quick-insert popup at the start of a line,
+  and delimiters that wrap the selection as you type them.
+- **Workspaces and navigation**: drag-to-reorder tabs, multiple windows, a file
+  tree, a document outline that follows scrolling, command palette (75
+  commands), folder search, version history, recent files, and drag-and-drop
+  opening.
 - **Export and printing**: GFM HTML export with local images inlined as data
   URIs; A4 PDF export with embedded Inter, Noto Sans SC, JetBrains Mono, and
   Noto Emoji (selectable, searchable text); on Windows, it can also print
@@ -33,8 +38,11 @@ no GPL dependencies.
   and crash recovery.
 - **Themes and language**: 65 generated CSS color presets plus Light and Dark
   base appearances; zoom the whole interface to 50%–200% with Ctrl+wheel or
-  keyboard shortcuts, and switch the UI between English and Chinese with the
+  keyboard shortcuts; clickable status bar badges switch the line ending and
+  reset the zoom; and the UI switches between English and Chinese with the
   choice remembered. Every font is embedded with the app (OFL).
+- **Desktop window**: a borderless window with its own title bar buttons; on
+  Windows it has native resize borders, Aero Snap, and the system drop shadow.
 - **Windows installer**: packaged with Inno Setup, with an optional desktop
   shortcut and optional `.md` / `.markdown` file associations.
 
@@ -69,8 +77,10 @@ The app is packaged with [Inno Setup](https://jrsoftware.org/isinfo.php)
 The installer script defaults to `{autopf}\SodaMD` (Inno Setup's standard
 administrator installation). The desktop shortcut and Markdown file
 associations are opt-in; associations are written to the current user's
-registry (`HKCU`). The installer targets x64-compatible Windows and uses an
-English-only wizard.
+registry (`HKCU`). The installer targets x64-compatible Windows, and its
+wizard follows the system display language in English, Simplified Chinese, or
+Traditional Chinese. On upgrade it removes the legacy ColaMD executable, its
+shortcuts, and its file-association registry entries.
 
 ## Quality gates
 
@@ -86,7 +96,7 @@ Every change must pass the same four gates locally and in CI
 
 CI additionally runs `--locked` release-mode tests, rustdoc with warnings
 denied (`-D warnings`), the MSRV 1.98 check, unused-dependency checking with
-cargo-machete, workflow linting with actionlint, line coverage (≥ 75%),
+cargo-machete, workflow linting with actionlint, line coverage (≥ 76%),
 `cargo audit` / `cargo deny` dependency and license checks, and a Windows
 installer dry run. The aggregate `CI gate` check is required on `main` and
 requires the branch to be up to date; releases only publish after the same CI
@@ -105,7 +115,7 @@ The repository root is a single Cargo workspace with six crates under
 | Crate | Role |
 |---|---|
 | `sodamd-app` | Application shell and egui editor: windows, menus, tabs, sidebar, shortcuts, theme wiring, Chinese/English UI, PDF export |
-| `sodamd-document` | Block-tree model, undo/redo, outline, version history |
+| `sodamd-document` | Block-tree model (used only by the GFM conformance corpus), outline, version history; undo/redo is handled by the editor's egui `TextEdit` |
 | `sodamd-markdown` | pulldown-cmark parsing/serialization, HTML export, GFM conformance |
 | `sodamd-fs` | Encoding detection, atomic writes, file watching, directory operations |
 | `sodamd-theme` | Design-token `Tokens` and build.rs-generated theme presets |
