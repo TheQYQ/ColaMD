@@ -1877,6 +1877,10 @@ impl Shell {
     }
 
     fn save_to(&mut self, index: usize, path: PathBuf) {
+        if self.tabs.get(index).is_some_and(Tab::unencodable) {
+            self.error = Some((path, strings(self.lang).encoding_unmappable.to_owned()));
+            return;
+        }
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
@@ -2334,6 +2338,11 @@ impl Shell {
             let Some(path) = self.tabs[index].path.clone() else {
                 continue;
             };
+            if self.tabs[index].unencodable() {
+                self.autosave_failed.insert(id, revision);
+                self.error = Some((path, strings(self.lang).encoding_unmappable.to_owned()));
+                continue;
+            }
             let Some(tab) = self.tabs.get_mut(index) else {
                 continue;
             };
@@ -7259,6 +7268,28 @@ mod tests {
         assert!(shell.tabs.iter().all(Tab::is_dirty));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conflict_dialog_requires_an_explicit_choice() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut tab = Tab::new(1);
+        tab.path = Some(PathBuf::from("draft.md"));
+        tab.text = "mine".into();
+        tab.edited();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        shell.conflict = Some(PathBuf::from("draft.md"));
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        style::install(&ctx);
+        let tokens = shell.tokens();
+        dialogs_frame(&ctx, &mut shell, &tokens, vec![key_press(Key::Escape)]);
+        assert_eq!(
+            shell.conflict,
+            Some(PathBuf::from("draft.md")),
+            "Escape must not silently keep the local edits"
+        );
     }
 
     #[test]

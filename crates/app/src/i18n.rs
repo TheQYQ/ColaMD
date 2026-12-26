@@ -241,6 +241,8 @@ pub struct Strings {
     pub discard: &'static str,
     /// Shown instead of an OS message when a file is not text.
     pub not_text: &'static str,
+    /// Shown when the file's encoding cannot represent the edited text.
+    pub encoding_unmappable: &'static str,
     pub close: &'static str,
     pub save: &'static str,
     pub dont_save: &'static str,
@@ -535,6 +537,7 @@ pub static EN: Strings = Strings {
     recovery_unreadable: "The crash-recovery snapshot could not be read. SodaMD has left it untouched and will not overwrite it. Back it up or move it before restarting SodaMD to resume crash recovery.",
     discard: "Discard",
     not_text: "Not a text file",
+    encoding_unmappable: "This text contains characters the file's encoding cannot represent. Save as UTF-8 to keep them.",
     close: "Close",
     save: "Save",
     dont_save: "Don't Save",
@@ -723,6 +726,7 @@ pub static ZH: Strings = Strings {
     recovery_unreadable: "无法读取崩溃恢复快照。SodaMD 已保留该文件，不会覆盖它；请先备份或移走它，再重启 SodaMD，以恢复崩溃保护。",
     discard: "放弃",
     not_text: "不是文本文件",
+    encoding_unmappable: "文本包含当前文件编码无法表示的字符，请改用 UTF-8 保存。",
     close: "关闭",
     save: "保存",
     dont_save: "不保存",

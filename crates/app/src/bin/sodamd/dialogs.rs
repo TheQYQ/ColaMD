@@ -157,7 +157,10 @@ fn error(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bool) 
 }
 
 /// The file changed on disk while its tab held unsaved edits.
-fn conflict(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bool) {
+///
+/// Reload and Keep mine are the only ways out: Escape and the title-bar close
+/// button are ignored so neither can silently pick "keep mine" by accident.
+fn conflict(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, _escape: bool) {
     let s = strings(shell.lang);
     // A failed reload keeps the conflict pending; show its error first so
     // the user can dismiss it before choosing again.
@@ -167,14 +170,13 @@ fn conflict(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
     let Some(path) = shell.conflict.clone() else {
         return;
     };
-    let mut dismiss = escape;
     let (mut reload, mut keep) = (false, false);
-    let shown = overlay_dialog(
+    let _ = overlay_dialog(
         ctx,
         tokens,
         "file conflict",
         s.conflict_title,
-        s.close,
+        "",
         tokens.layout.sidebar_width * 1.7,
         |ui| {
             ui.add(
@@ -197,10 +199,7 @@ fn conflict(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
             });
         },
     );
-    if shown.is_some_and(|(_, closed)| closed) {
-        dismiss = true;
-    }
-    if reload || keep || dismiss {
+    if reload || keep {
         shell.conflict = None;
         if let Some(index) = shell
             .tabs

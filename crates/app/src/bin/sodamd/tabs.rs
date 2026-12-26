@@ -179,8 +179,19 @@ impl Tab {
         self.non_ws_chars = non_ws;
     }
 
+    /// Whether the buffer holds characters the file's encoding cannot write.
+    pub fn unencodable(&self) -> bool {
+        sodamd_fs::unencodable(&self.text, self.encoding)
+    }
+
     /// Writes to `path` and marks the text saved.
     pub fn save(&mut self, path: PathBuf) -> io::Result<()> {
+        if self.unencodable() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the document contains characters this encoding cannot represent",
+            ));
+        }
         let text = if self.crlf {
             std::borrow::Cow::Owned(self.text.replace('\n', "\r\n"))
         } else {
@@ -634,6 +645,23 @@ mod tests {
             index.push_str(&format!("{id}\t{path}\t{name}\n"));
         }
         fs::write(dir.join(RECOVERY_INDEX), index).unwrap();
+    }
+
+    #[test]
+    fn unencodable_save_is_refused_without_writing() {
+        let dir = scratch("encoding");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("gbk.md");
+        let mut tab = Tab::new(1);
+        tab.encoding = encoding_rs::GBK;
+        tab.text = "ok 😀".to_owned();
+        tab.edited();
+        assert!(tab.unencodable());
+        let error = tab.save(path.clone()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(!path.exists());
+        assert!(tab.is_dirty());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -47,6 +47,18 @@ pub fn decode_file(bytes: &[u8]) -> DetectedEncoding {
     }
 }
 
+/// Whether `encoding` cannot represent every character of `text`.
+///
+/// `encoding_rs` silently writes unmappable characters as `&#NNNN;` numeric
+/// references; callers check this first so a save never changes the text's
+/// meaning behind the user's back.
+pub fn unencodable(text: &str, encoding: &'static Encoding) -> bool {
+    if encoding == UTF_8 || encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE {
+        return false;
+    }
+    encoding.encode(text).2
+}
+
 /// Encodes text back to bytes, optionally adding a BOM.
 pub fn encode_text(text: &str, encoding: &'static Encoding, add_bom: bool) -> Vec<u8> {
     if encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE {
@@ -167,6 +179,14 @@ mod tests {
         assert_eq!(result.encoding, encoding_rs::UTF_16BE);
         assert!(result.had_bom);
         assert_eq!(result.text, text);
+    }
+
+    #[test]
+    fn unmappable_characters_are_detected_before_encoding() {
+        assert!(!unencodable("hello 世界", UTF_8));
+        assert!(!unencodable("🚀 世界", encoding_rs::UTF_16LE));
+        assert!(!unencodable("中文", encoding_rs::GBK));
+        assert!(unencodable("🚀", encoding_rs::GBK));
     }
 
     #[test]
