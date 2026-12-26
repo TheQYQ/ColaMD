@@ -115,6 +115,11 @@ and this project adheres to
   refreshes the untitled window title; source-mode round trips drop stale
   segmented pending selections; a failed conflict reload keeps the conflict
   pending and shows the error first.
+- **Conflict and encoding**: the conflict dialog now requires an explicit
+  Reload / Keep mine choice (Escape and the title-bar close button are
+  ignored); saving into a legacy encoding that cannot represent every
+  character is refused with a localized error (`encoding_unmappable`) instead
+  of silently writing `&#NNNN;` references, leaving the tab dirty.
 - **Audit fixes (batch 4, segmented view)**:
   - Tab in the last cell of a table no longer appends a row on a read-only
     page; find jumps in table-bearing documents keep the keyboard in the
