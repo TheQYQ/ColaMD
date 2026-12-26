@@ -146,6 +146,7 @@ Dependencies flow one way: `app` → everything; `markdown` → `document`;
 - [docs/README.md](docs/README.md) — documentation index
 - [docs/HANDOFF.md](docs/HANDOFF.md) — project status, recent changes, known limitations, technical notes
 - [docs/HANDOFF_PROMPT.md](docs/HANDOFF_PROMPT.md) — handoff prompt for a new agent
+- [docs/DOMAIN.md](docs/DOMAIN.md) — domain language, ownership boundaries, and core invariants (DDD-lite reference)
 - [CI/CD strengthening design](docs/plans/2026-12-22-cicd-pipeline-design.md) / [implementation plan](docs/plans/2026-12-22-cicd-pipeline.md) — completed pipeline design and implementation record
 - Performance baselines: [initial debug baseline](docs/benchmarks/2026-12-23-baseline.md) · [release root cause and clean close](docs/benchmarks/2026-12-23-release-profile.md) · [segmented viewport virtualization](docs/benchmarks/2026-12-24-viewport-virtualization.md) — startup time, working set, and close; see [scripts/bench/README.md](scripts/bench/README.md) for measurement scope
 - [AGENTS.md](AGENTS.md) — repository conventions for humans and AI agents
