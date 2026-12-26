@@ -4443,7 +4443,7 @@ mod tests {
         // First frame lays the table out as segmented widgets.
         let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &editable, 0.0, vec![]);
         assert!(super::is_segmented(&ctx, id));
-        let d = tab.text.find('d').expect("d cell") as usize;
+        let d = tab.text.find('d').expect("d cell");
         table_grid::request_selection(&ctx, id, d..d + 1, true);
         let _ = virtual_run(
             &ctx,
@@ -4503,9 +4503,9 @@ mod tests {
         let plain = Page::default();
         let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &plain, 0.0, vec![]);
         assert!(super::is_segmented(&ctx, id));
-        let needle = tab.text.rfind("needle").expect("needle") as usize;
+        let needle = tab.text.rfind("needle").expect("needle");
         let found = super::Found {
-            matches: vec![needle..needle + 6],
+            matches: std::iter::once(needle..needle + 6).collect(),
             current: Some(0),
         };
         // With the find bar open the query field keeps the keyboard.
@@ -4566,7 +4566,7 @@ mod tests {
         let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &rich, 0.0, vec![]);
         assert!(super::is_segmented(&ctx, id));
         let epoch = table_grid::load_state(&ctx, id).epoch;
-        let d = tab.text.find('d').expect("d cell") as usize;
+        let d = tab.text.find('d').expect("d cell");
         table_grid::request_selection(&ctx, id, d..d + 1, true);
         let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &rich, 0.02, vec![]);
         assert_eq!(super::selection(&ctx, id), d..d + 1);
