@@ -1083,7 +1083,10 @@ fn segmented_view(
                 char_index(&tab.text, range.start)..char_index(&tab.text, range.end)
             }
         };
-        table_grid::PendingSelection { range, focus: true }
+        table_grid::PendingSelection {
+            range,
+            focus: page.found.is_none(),
+        }
     });
     if let Some(jump) = jump {
         cache.scroll = Some(VirtualScroll {
@@ -1576,20 +1579,20 @@ fn segment_editor(
         }
     }
     if let Some(found) = &page.found {
-        let matches = found
-            .matches
-            .iter()
-            .filter(|range| global.start <= range.start && range.end <= global.end)
-            .map(|range| {
-                let start = byte_at(original, char_index(&tab.text, range.start) - global_start);
-                let end = byte_at(original, char_index(&tab.text, range.end) - global_start);
-                start..end
-            })
-            .collect();
-        let local_found = Found {
-            matches,
-            current: None,
-        };
+        let mut matches = Vec::new();
+        let mut current = None;
+        for (index, range) in found.matches.iter().enumerate() {
+            if range.start < global.start || range.end > global.end {
+                continue;
+            }
+            if Some(index) == found.current {
+                current = Some(matches.len());
+            }
+            let start = byte_at(original, char_index(&tab.text, range.start) - global_start);
+            let end = byte_at(original, char_index(&tab.text, range.end) - global_start);
+            matches.push(start..end);
+        }
+        let local_found = Found { matches, current };
         paint_matches(ui, output.galley_pos, &output.galley, &local_found, tokens);
     }
     target.as_ref().map(|range| {
@@ -4459,6 +4462,49 @@ mod tests {
             vec![tab_key],
         );
         assert_eq!(tab.text, "| a | b |\n| --- | --- |\n| c | d |\n|  |  |\n");
+    }
+
+    #[test]
+    fn a_find_jump_in_segmented_view_does_not_take_focus() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(121);
+        tab.text = "alpha\n\n| a | b |\n| --- | --- |\n| c | d |\n\nalpha needle\n".to_owned();
+        let id = edit_id(tab.id);
+        let plain = Page::default();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &plain, 0.0, vec![]);
+        assert!(super::is_segmented(&ctx, id));
+        let needle = tab.text.rfind("needle").expect("needle") as usize;
+        let found = super::Found {
+            matches: vec![needle..needle + 6],
+            current: Some(0),
+        };
+        // With the find bar open the query field keeps the keyboard.
+        let searching = Page {
+            jump: Some(Jump::Range(needle..needle + 6)),
+            found: Some(found),
+            ..Page::default()
+        };
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &searching,
+            0.02,
+            vec![],
+        );
+        assert!(!super::has_editor_focus(&ctx, id));
+
+        // Without the find bar the same jump focuses the target segment.
+        let jumping = Page {
+            jump: Some(Jump::Range(needle..needle + 6)),
+            ..Page::default()
+        };
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &jumping, 0.04, vec![]);
+        assert!(super::has_editor_focus(&ctx, id));
     }
 
     #[test]
