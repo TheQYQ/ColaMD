@@ -783,6 +783,7 @@ pub fn links(text: &str) -> Vec<Link> {
 
 /// The link whose clickable label covers `byte`, a byte offset into `text`.
 /// The syntax around the label (brackets, destination) is not part of a link.
+#[cfg(test)]
 pub fn link_at(text: &str, byte: usize) -> Option<Link> {
     link_at_in(&links(text), byte)
 }
@@ -798,6 +799,7 @@ pub fn link_at_in(links: &[Link], byte: usize) -> Option<Link> {
 
 /// [`link_at`] for egui's cursor indices: `char_index` counts `char`s from the
 /// start of `text`, the way `CCursor::index` does.
+#[cfg(test)]
 pub fn link_at_char(text: &str, char_index: usize) -> Option<Link> {
     let byte = text
         .char_indices()

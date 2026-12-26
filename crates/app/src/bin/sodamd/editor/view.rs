@@ -172,6 +172,35 @@ fn document_spans(
     parsed
 }
 
+/// Document shape cached per revision: tables, non-table segments and the
+/// virtual item list. Building them parses/scans the whole buffer, so they
+/// must not be rebuilt on every scroll or cursor frame.
+#[derive(Clone)]
+struct DocumentScan {
+    revision: u64,
+    tables: Arc<Vec<table_model::TableBlock>>,
+    items: Arc<Vec<VirtualItem>>,
+}
+
+fn document_scan(ctx: &egui::Context, id: egui::Id, tab: &Tab) -> Arc<DocumentScan> {
+    let cache_id = id.with("document-scan");
+    if let Some(cached) = ctx.data(|data| data.get_temp::<Arc<DocumentScan>>(cache_id))
+        && cached.revision == tab.revision
+    {
+        return cached;
+    }
+    let tables = table_model::tables(&tab.text);
+    let ranges = segments_without_tables(tab.text.len(), &tables);
+    let items = virtual_items(&tab.text, &ranges, &tables);
+    let scan = Arc::new(DocumentScan {
+        revision: tab.revision,
+        tables: Arc::new(tables),
+        items: Arc::new(items),
+    });
+    ctx.data_mut(|data| data.insert_temp(cache_id, scan.clone()));
+    scan
+}
+
 /// Stores already-parsed spans produced by `TextEdit`'s layouter during a
 /// keystroke frame so `parse_spans` and `syntax::highlight` do not run twice.
 fn store_reparsed_spans(
@@ -404,8 +433,8 @@ fn text_view(
             grid = table_grid::load_state(ui.ctx(), id);
         }
     }
-    let tables = table_model::tables(&tab.text);
-    if !page.source && !tables.is_empty() {
+    let scan = document_scan(ui.ctx(), id, tab);
+    if !page.source && !scan.tables.is_empty() {
         if !grid.segmented {
             // A selection requested before the first segmented frame, or the
             // whole-text caret, moves onto the segment or cell widget that
@@ -426,9 +455,7 @@ fn text_view(
         }
         grid.segmented = true;
         table_grid::store_state(ui.ctx(), id, grid.clone());
-        segmented_view(
-            ui, tab, tokens, font_size, page, images, width, tables, grid,
-        );
+        segmented_view(ui, tab, tokens, font_size, page, images, width, scan, grid);
         return;
     }
     if grid.segmented {
@@ -454,11 +481,11 @@ fn text_view(
     let pictures = if source {
         Pictures::default()
     } else {
-        pictures(
+        pictures_cached(
             ui.ctx(),
             &tab.text,
             tab.path.as_deref(),
-            &spans.spans,
+            &image_cache(ui.ctx(), id, tab, &spans.spans),
             width,
             tokens,
             images,
@@ -468,7 +495,10 @@ fn text_view(
     let formulas = if source {
         Formulas::default()
     } else {
-        formulas(ui, &tab.text, &spans.spans, tokens, font_size, &reveal)
+        formulas_cached(
+            &formula_cache(ui, id, tab, &spans.spans, tokens, font_size),
+            &reveal,
+        )
     };
     let focus = page.focus;
     let mut reserved = pictures.rows.clone();
@@ -1276,23 +1306,21 @@ fn segmented_view(
     page: &Page,
     images: &mut Images,
     width: f32,
-    tables: Vec<table_model::TableBlock>,
+    scan: Arc<DocumentScan>,
     mut grid: GridState,
 ) {
     let id = edit_id(tab.id);
     let spans = document_spans(ui.ctx(), id, tab, false);
-    let ranges = segments_without_tables(tab.text.len(), &tables);
+    let tables = scan.tables.as_slice();
+    let items = scan.items.as_slice();
     let revision = tab.revision;
     let pass = ui.ctx().cumulative_pass_nr();
     let mut replacements: Vec<(Range<usize>, String)> = Vec::new();
     let document_spans = spans;
-    let items = virtual_items(&tab.text, &ranges, &tables);
     let mut cache = ui
         .data(|data| data.get_temp::<VirtualCache>(virtual_cache_id(id)))
         .unwrap_or_default();
-    cache.prepare(
-        &tab.text, &items, &tables, tokens, font_size, width, revision,
-    );
+    cache.prepare(&tab.text, items, tables, tokens, font_size, width, revision);
     let jump = page.jump.as_ref().and_then(|jump| {
         let range = match jump {
             Jump::Line(line) => {
@@ -1303,7 +1331,7 @@ fn segmented_view(
                 char_index(&tab.text, range.start)..char_index(&tab.text, range.end)
             }
         };
-        let range = snap_segmented_range(&tab.text, &tables, range)?;
+        let range = snap_segmented_range(&tab.text, tables, range)?;
         Some(table_grid::PendingSelection {
             range,
             focus: page.found.is_none(),
@@ -1366,6 +1394,16 @@ fn segmented_view(
     let mut caret_rect: Option<Rect> = None;
     let mut caret_char: Option<usize> = None;
     let selection_before = grid.selection.clone().unwrap_or(0..0);
+    let render_key = id.with("segment-render-caches");
+    let mut render_caches = ui
+        .data(|data| data.get_temp::<SegmentRenderCaches>(render_key))
+        .unwrap_or_default();
+    if render_caches.revision != revision {
+        render_caches = SegmentRenderCaches {
+            revision,
+            ..SegmentRenderCaches::default()
+        };
+    }
 
     for (index, item) in items.iter().enumerate() {
         let top = ui.cursor().top();
@@ -1419,6 +1457,8 @@ fn segmented_view(
                     &mut selection_rect,
                     &mut caret_rect,
                     &mut caret_char,
+                    revision,
+                    &mut render_caches,
                 ) {
                     target_rect = Some(rect);
                 }
@@ -1441,6 +1481,7 @@ fn segmented_view(
                     page.lang,
                     page.found.as_ref(),
                     page.focus,
+                    &document_spans.links,
                 );
                 if let Some(action) = output.action {
                     table_action = Some((table.range.start, action));
@@ -1586,6 +1627,7 @@ fn segmented_view(
         cache.scroll = None;
     }
     ui.data_mut(|data| data.insert_temp(virtual_cache_id(id), cache));
+    ui.data_mut(|data| data.insert_temp(render_key, render_caches));
     table_grid::store_state(ui.ctx(), id, grid);
 }
 
@@ -1609,6 +1651,8 @@ fn segment_editor(
     selection_rect: &mut Option<Rect>,
     caret_rect: &mut Option<Rect>,
     caret_char: &mut Option<usize>,
+    revision: u64,
+    render_caches: &mut SegmentRenderCaches,
 ) -> Option<Rect> {
     let original = &tab.text[global.clone()];
     let global_start = char_index(&tab.text, global.start);
@@ -1644,9 +1688,11 @@ fn segment_editor(
         state.clone().store(ui.ctx(), widget_id);
     }
 
-    let local_spans: Vec<_> = all_spans
+    let span_start = all_spans.partition_point(|span| span.range.end <= global.start);
+    let local_spans: Vec<_> = all_spans[span_start..]
         .iter()
-        .filter(|span| span.range.start < global.end && global.start < span.range.end)
+        .take_while(|span| span.range.start < global.end)
+        .filter(|span| global.start < span.range.end)
         .filter_map(|span| {
             Some(markdown::Span {
                 range: span.range.start.saturating_sub(global.start)
@@ -1671,17 +1717,45 @@ fn segment_editor(
     } else {
         original.len()..original.len()
     };
-    let pictures = pictures(
+    let segment_key = (global.start, global.end);
+    let image_cache_entry = render_caches
+        .images
+        .entry(segment_key)
+        .or_insert_with(|| Arc::new(build_image_cache(original, &local_spans, revision)))
+        .clone();
+    let tokens_hash = render_token_hash(tokens);
+    let formula_cache_entry = match render_caches.formulas.get(&segment_key) {
+        Some(cached)
+            if cached.revision == revision
+                && cached.font_size == font_size.to_bits()
+                && cached.tokens_hash == tokens_hash =>
+        {
+            cached.clone()
+        }
+        _ => {
+            let built = Arc::new(build_formula_cache(
+                ui,
+                original,
+                &local_spans,
+                tokens,
+                font_size,
+                revision,
+            ));
+            render_caches.formulas.insert(segment_key, built.clone());
+            built
+        }
+    };
+    let pictures = pictures_cached(
         ui.ctx(),
         original,
         tab.path.as_deref(),
-        &local_spans,
+        &image_cache_entry,
         width,
         tokens,
         images,
         &reveal,
     );
-    let formulas = formulas(ui, original, &local_spans, tokens, font_size, &reveal);
+    let formulas = formulas_cached(&formula_cache_entry, &reveal);
     let focus = page.focus;
     let mut picture_rows = pictures.rows.clone();
     picture_rows.extend(formulas.rows.iter().cloned());
@@ -1889,16 +1963,22 @@ fn segment_editor(
     if !changed_now && let Some(found) = &page.found {
         let mut matches = Vec::new();
         let mut current = None;
-        for (index, range) in found.matches.iter().enumerate() {
+        // Matches are sorted by byte range; skip everything before this
+        // segment instead of walking the whole document for each segment.
+        let first = found
+            .matches
+            .partition_point(|range| range.end <= global.start);
+        for (index, range) in found.matches.iter().enumerate().skip(first) {
+            if range.start >= global.end {
+                break;
+            }
             if range.start < global.start || range.end > global.end {
                 continue;
             }
             if Some(index) == found.current {
                 current = Some(matches.len());
             }
-            let start = byte_at(original, char_index(&tab.text, range.start) - global_start);
-            let end = byte_at(original, char_index(&tab.text, range.end) - global_start);
-            matches.push(start..end);
+            matches.push((range.start - global.start)..(range.end - global.start));
         }
         let local_found = Found { matches, current };
         paint_matches(ui, output.galley_pos, &output.galley, &local_found, tokens);
@@ -2051,6 +2131,10 @@ pub fn clear_state(ctx: &egui::Context, id: egui::Id) {
     ctx.data_mut(|data| {
         data.remove::<TextEditState>(id);
         data.remove::<Arc<CachedSpans>>(id.with("markdown-spans"));
+        data.remove::<Arc<DocumentScan>>(id.with("document-scan"));
+        data.remove::<Arc<ImageCache>>(id.with("image-cache"));
+        data.remove::<Arc<FormulaCache>>(id.with("formula-cache"));
+        data.remove::<SegmentRenderCaches>(id.with("segment-render-caches"));
         data.remove::<VirtualCache>(virtual_cache_id(id));
         data.remove::<usize>(egui::Id::new(("typewriter", id)));
     });
@@ -2394,9 +2478,13 @@ pub(super) fn paint_matches(
     let (control, colors) = (&tokens.control, &tokens.colors);
     let painter = ui.painter();
     let shift = origin.to_vec2();
+    let text = galley.text();
+    let mut cursor = (0usize, 0usize);
     for (index, range) in found.matches.iter().enumerate() {
-        let start = galley.pos_from_ccursor(CCursor::new(char_index(galley.text(), range.start)));
-        let end = galley.pos_from_ccursor(CCursor::new(char_index(galley.text(), range.end)));
+        let start_char = char_at_byte(text, range.start, &mut cursor);
+        let end_char = char_at_byte(text, range.end, &mut cursor);
+        let start = galley.pos_from_ccursor(CCursor::new(start_char));
+        let end = galley.pos_from_ccursor(CCursor::new(end_char));
         let mut band = Rect::from_min_max(start.min, egui::pos2(end.min.x, start.max.y));
         if end.min.y != start.min.y {
             // The match wraps: its band ends at the right edge of the row.
@@ -2418,6 +2506,29 @@ pub(super) fn paint_matches(
             );
         }
     }
+}
+
+/// Byte offset to char offset with a cursor that only walks forward through
+/// sorted ranges, so a frame with many matches scans the text once.
+fn char_at_byte(text: &str, byte: usize, cursor: &mut (usize, usize)) -> usize {
+    let byte = byte.min(text.len());
+    if byte >= cursor.0 && text.is_char_boundary(byte) {
+        cursor.1 += text[cursor.0..byte].chars().count();
+        cursor.0 = byte;
+    } else {
+        cursor.0 = byte;
+        cursor.1 = text[..byte].chars().count();
+    }
+    cursor.1
+}
+
+/// Per-segment image/formula caches for a segmented document, reset whenever
+/// the tab revision changes.
+#[derive(Clone, Default)]
+struct SegmentRenderCaches {
+    revision: u64,
+    images: std::collections::HashMap<(usize, usize), Arc<ImageCache>>,
+    formulas: std::collections::HashMap<(usize, usize), Arc<FormulaCache>>,
 }
 
 /// The tallest an image is drawn; taller pictures scroll with the page.
@@ -2444,18 +2555,69 @@ struct Pictures {
     drawn: Vec<Picture>,
 }
 
-/// Finds the images of a document and loads them. A file that cannot be read
-/// keeps its text: the alt text is then the fallback, and the destination
-/// stays hidden. The line holding the caret, `reveal`, shows its source
-/// instead, so the image can be edited.
-/// The display context travels together through the whole-document and
-/// per-segment call sites; a bundle struct would just rename these fields.
+/// One image position parsed from the document; cached by revision so the
+/// Markdown parser only runs when the text changes.
+#[derive(Clone)]
+struct CachedImage {
+    source: Range<usize>,
+    target: Range<usize>,
+    line: Range<usize>,
+    centered: bool,
+}
+
+struct ImageCache {
+    revision: u64,
+    images: Vec<CachedImage>,
+}
+
+fn build_image_cache(text: &str, spans: &[markdown::Span], revision: u64) -> ImageCache {
+    let mut images = Vec::new();
+    for image in markdown::images(text) {
+        let line = line_at(text, char_index(text, image.source.start));
+        // A line of a code block or front matter is raw text, even when it looks like an image.
+        if spans.iter().any(|span| {
+            (span.style.code_block || span.style.front_matter)
+                && span.range.start < line.end
+                && line.start < span.range.end
+        }) {
+            continue;
+        }
+        let centered = text[line.clone()].trim() == text[image.source.clone()].trim();
+        images.push(CachedImage {
+            source: image.source,
+            target: image.target,
+            line,
+            centered,
+        });
+    }
+    ImageCache { revision, images }
+}
+
+fn image_cache(
+    ctx: &egui::Context,
+    id: egui::Id,
+    tab: &Tab,
+    spans: &[markdown::Span],
+) -> Arc<ImageCache> {
+    let cache_id = id.with("image-cache");
+    if let Some(cached) = ctx.data(|data| data.get_temp::<Arc<ImageCache>>(cache_id))
+        && cached.revision == tab.revision
+    {
+        return cached;
+    }
+    let cache = Arc::new(build_image_cache(&tab.text, spans, tab.revision));
+    ctx.data_mut(|data| data.insert_temp(cache_id, cache.clone()));
+    cache
+}
+
+/// Draws the cached images that are not on the caret line. A file that cannot
+/// be read keeps its text; the destination stays hidden.
 #[allow(clippy::too_many_arguments)]
-fn pictures(
+fn pictures_cached(
     ctx: &egui::Context,
     text: &str,
     document_path: Option<&Path>,
-    spans: &[markdown::Span],
+    cache: &ImageCache,
     width: f32,
     tokens: &Tokens,
     images: &mut Images,
@@ -2466,47 +2628,35 @@ fn pictures(
         .and_then(|path| path.parent())
         .map(Path::to_path_buf);
     let margin = tokens.control.space_md;
-    for image in markdown::images(text) {
-        let line = line_at(text, char_index(text, image.source.start));
-        if line.start <= reveal.end && reveal.start < line.end {
+    for image in &cache.images {
+        if image.line.start <= reveal.end && reveal.start < image.line.end {
             continue;
         }
-        // A line of a code block or front matter is raw text, even when it looks like an image.
-        if spans.iter().any(|span| {
-            (span.style.code_block || span.style.front_matter)
-                && span.range.start < line.end
-                && line.start < span.range.end
-        }) {
-            continue;
-        }
-        let Some(path) = resolve(base.as_deref(), &text[image.target]) else {
+        let Some(path) = resolve(base.as_deref(), &text[image.target.clone()]) else {
             continue;
         };
         let Some(natural) = images.size(ctx, &path) else {
             continue;
         };
         let size = fitted(natural, Vec2::new(width, IMAGE_MAX_HEIGHT));
-        // Alone on its line, the image is centered in the column; inside a
-        // paragraph it sits where its source is.
-        let centered = text[line.clone()].trim() == text[image.source.clone()].trim();
-        let source = if centered {
+        let source = if image.centered {
             pictures.rows.push(layout::Reserve {
-                source: line.clone(),
+                source: image.line.clone(),
                 size: Vec2::new(0.0, size.y + 2.0 * margin),
             });
-            line
+            image.line.clone()
         } else {
             pictures.rows.push(layout::Reserve {
                 source: image.source.clone(),
                 size,
             });
-            image.source
+            image.source.clone()
         };
         pictures.drawn.push(Picture {
             path,
             source,
             size,
-            centered,
+            centered: image.centered,
         });
     }
     pictures
@@ -2582,6 +2732,7 @@ fn draw_pictures(
 }
 
 /// A formula drawn over its hidden source.
+#[derive(Clone)]
 struct Formula {
     source: Range<usize>,
     layout: math::MathLayout,
@@ -2597,22 +2748,45 @@ struct Formulas {
     drawn: Vec<Formula>,
 }
 
-/// Finds the math spans of a document and measures their formulas. The line
-/// holding the caret, `reveal`, shows its source instead, so the formula can
-/// be edited. A display formula whose opening and closing `$$` each own a line
-/// is centered as one formula even when its TeX spans several lines; any other
-/// math spanning several lines keeps its source too.
-fn formulas(
+/// One measured formula ready to be shown or hidden by `reveal`.
+#[derive(Clone)]
+struct PreparedFormula {
+    source: Range<usize>,
+    rows: Vec<layout::Reserve>,
+    drawn: Formula,
+}
+
+struct FormulaCache {
+    revision: u64,
+    font_size: u32,
+    tokens_hash: u64,
+    formulas: Vec<PreparedFormula>,
+}
+
+fn render_token_hash(tokens: &Tokens) -> u64 {
+    let mut hash = typography_hash(tokens);
+    let c = tokens.colors.text;
+    for byte in [c.r, c.g, c.b, c.a] {
+        hash = fnv_bytes(hash, &[byte]);
+    }
+    hash = fnv_bytes(hash, &tokens.control.space_md.to_bits().to_le_bytes());
+    hash
+}
+
+/// Measures every math span of `text` (without applying the caret reveal).
+/// Parsing TeX and laying formulas out is expensive, so the result is cached
+/// per revision, font size and text color.
+fn build_formula_cache(
     ui: &Ui,
     text: &str,
     spans: &[markdown::Span],
     tokens: &Tokens,
     font_size: f32,
-    reveal: &Range<usize>,
-) -> Formulas {
-    let mut formulas = Formulas::default();
+    revision: u64,
+) -> FormulaCache {
     let margin = tokens.control.space_md;
     let color = style::color(tokens.colors.text);
+    let mut formulas = Vec::new();
     for span in spans
         .iter()
         .filter(|span| span.style.math && !span.style.marker)
@@ -2654,9 +2828,6 @@ fn formulas(
         } else {
             first.clone()
         };
-        if source.start <= reveal.end && reveal.start < source.end {
-            continue;
-        }
         // A line of a code block or front matter is raw text, even when it looks like math.
         if spans.iter().any(|other| {
             (other.style.code_block || other.style.front_matter)
@@ -2673,9 +2844,10 @@ fn formulas(
         let Some(layout) = math::layout(ui, tex, size, color) else {
             continue;
         };
-        if centered {
+        let mut rows = Vec::new();
+        let drawn = if centered {
             let height = layout.size.y + 2.0 * margin;
-            formulas.rows.push(layout::Reserve {
+            rows.push(layout::Reserve {
                 source: first.clone(),
                 size: Vec2::new(0.0, height),
             });
@@ -2686,18 +2858,18 @@ fn formulas(
                 let mut at = first.end + 1;
                 while at <= last.end {
                     let line = line_at(text, char_index(text, at));
-                    formulas.rows.push(layout::Reserve {
+                    rows.push(layout::Reserve {
                         source: line.clone(),
                         size: Vec2::ZERO,
                     });
                     at = line.end + 1;
                 }
             }
-            formulas.drawn.push(Formula {
-                source,
+            Formula {
+                source: source.clone(),
                 layout,
                 centered,
-            });
+            }
         } else {
             // image_rows spreads `target - chars` over the gaps of the hidden
             // source, whose glyphs keep their natural advance at 1pt. Asking
@@ -2714,18 +2886,87 @@ fn formulas(
                     .x
             });
             let chars = tex.chars().count() as f32;
-            formulas.rows.push(layout::Reserve {
+            rows.push(layout::Reserve {
                 source: span.range.clone(),
                 size: Vec2::new(layout.size.x + chars - natural, layout.size.y),
             });
-            formulas.drawn.push(Formula {
+            Formula {
                 source: span.range.clone(),
                 layout,
                 centered,
-            });
+            }
+        };
+        formulas.push(PreparedFormula {
+            source,
+            rows,
+            drawn,
+        });
+    }
+    FormulaCache {
+        revision,
+        font_size: font_size.to_bits(),
+        tokens_hash: render_token_hash(tokens),
+        formulas,
+    }
+}
+
+fn formula_cache(
+    ui: &Ui,
+    id: egui::Id,
+    tab: &Tab,
+    spans: &[markdown::Span],
+    tokens: &Tokens,
+    font_size: f32,
+) -> Arc<FormulaCache> {
+    let cache_id = id.with("formula-cache");
+    let tokens_hash = render_token_hash(tokens);
+    if let Some(cached) = ui
+        .ctx()
+        .data(|data| data.get_temp::<Arc<FormulaCache>>(cache_id))
+        && cached.revision == tab.revision
+        && cached.font_size == font_size.to_bits()
+        && cached.tokens_hash == tokens_hash
+    {
+        return cached;
+    }
+    let cache = Arc::new(build_formula_cache(
+        ui,
+        &tab.text,
+        spans,
+        tokens,
+        font_size,
+        tab.revision,
+    ));
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(cache_id, cache.clone()));
+    cache
+}
+
+/// Applies the caret line's reveal rule to cached formulas.
+fn formulas_cached(cache: &FormulaCache, reveal: &Range<usize>) -> Formulas {
+    let mut formulas = Formulas::default();
+    for entry in &cache.formulas {
+        if entry.source.start <= reveal.end && reveal.start < entry.source.end {
+            continue;
         }
+        formulas.rows.extend(entry.rows.iter().cloned());
+        formulas.drawn.push(entry.drawn.clone());
     }
     formulas
+}
+
+/// Test helper: the formulas of `text` with `reveal` applied.
+#[cfg(test)]
+fn formulas(
+    ui: &Ui,
+    text: &str,
+    spans: &[markdown::Span],
+    tokens: &Tokens,
+    font_size: f32,
+    reveal: &Range<usize>,
+) -> Formulas {
+    let cache = build_formula_cache(ui, text, spans, tokens, font_size, 0);
+    formulas_cached(&cache, reveal)
 }
 
 /// Paints each formula over its hidden source: centered in `width` for display
@@ -5255,6 +5496,106 @@ mod tests {
             super::snap_segmented_range(text, &tables, end..end),
             Some(d_end..d_end)
         );
+    }
+
+    #[test]
+    fn char_at_byte_walks_sorted_matches_once() {
+        let text = "中文abc文";
+        let mut cursor = (0, 0);
+        assert_eq!(super::char_at_byte(text, 0, &mut cursor), 0);
+        assert_eq!(super::char_at_byte(text, 3, &mut cursor), 1);
+        assert_eq!(super::char_at_byte(text, 6, &mut cursor), 2);
+        assert_eq!(super::char_at_byte(text, 9, &mut cursor), 5);
+        // An out-of-order jump still resolves correctly.
+        assert_eq!(super::char_at_byte(text, 3, &mut cursor), 1);
+    }
+
+    #[test]
+    fn document_scan_and_render_caches_reuse_until_revision_changes() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(150);
+        tab.text = "intro\n\n![alt](missing.png)\n\n$x^2$\n\nend\n".to_owned();
+        let id = edit_id(tab.id);
+        let page = Page::default();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
+        let scan = ctx
+            .data(|data| {
+                data.get_temp::<std::sync::Arc<super::DocumentScan>>(id.with("document-scan"))
+            })
+            .expect("scan cached");
+        let image = ctx
+            .data(|data| data.get_temp::<std::sync::Arc<super::ImageCache>>(id.with("image-cache")))
+            .expect("image cache");
+        let formula = ctx
+            .data(|data| {
+                data.get_temp::<std::sync::Arc<super::FormulaCache>>(id.with("formula-cache"))
+            })
+            .expect("formula cache");
+        assert_eq!(scan.revision, tab.revision);
+        assert_eq!(image.images.len(), 1);
+        assert_eq!(formula.formulas.len(), 1);
+
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
+        let scan2 = ctx
+            .data(|data| {
+                data.get_temp::<std::sync::Arc<super::DocumentScan>>(id.with("document-scan"))
+            })
+            .expect("scan cached");
+        let image2 = ctx
+            .data(|data| data.get_temp::<std::sync::Arc<super::ImageCache>>(id.with("image-cache")))
+            .expect("image cache");
+        let formula2 = ctx
+            .data(|data| {
+                data.get_temp::<std::sync::Arc<super::FormulaCache>>(id.with("formula-cache"))
+            })
+            .expect("formula cache");
+        assert!(std::sync::Arc::ptr_eq(&scan, &scan2));
+        assert!(std::sync::Arc::ptr_eq(&image, &image2));
+        assert!(std::sync::Arc::ptr_eq(&formula, &formula2));
+
+        tab.text.push_str("more\n");
+        tab.edited();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.04, vec![]);
+        let scan3 = ctx
+            .data(|data| {
+                data.get_temp::<std::sync::Arc<super::DocumentScan>>(id.with("document-scan"))
+            })
+            .expect("scan cached");
+        assert_eq!(scan3.revision, tab.revision);
+        assert!(!std::sync::Arc::ptr_eq(&scan, &scan3));
+    }
+
+    #[test]
+    fn segment_render_cache_tracks_the_tab_revision() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(151);
+        tab.text = "intro $x$\n\n| a | b |\n| --- | --- |\n| c | d |\n".to_owned();
+        let id = edit_id(tab.id);
+        let page = Page::default();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
+        let caches = ctx
+            .data(|data| {
+                data.get_temp::<super::SegmentRenderCaches>(id.with("segment-render-caches"))
+            })
+            .expect("segment caches");
+        assert_eq!(caches.revision, tab.revision);
+        assert!(!caches.formulas.is_empty());
+        tab.text.push_str("\nmore\n");
+        tab.edited();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
+        let caches = ctx
+            .data(|data| {
+                data.get_temp::<super::SegmentRenderCaches>(id.with("segment-render-caches"))
+            })
+            .expect("segment caches");
+        assert_eq!(caches.revision, tab.revision);
+        assert!(!caches.formulas.is_empty());
     }
 
     #[test]

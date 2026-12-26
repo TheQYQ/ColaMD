@@ -527,6 +527,7 @@ pub fn show_table(
     lang: crate::Lang,
     found: Option<&Found>,
     focus_mode: bool,
+    links: &[markdown::Link],
 ) -> TableOutput {
     let mut output = TableOutput::default();
     let columns = block.column_count().max(1);
@@ -637,6 +638,7 @@ pub fn show_table(
                     readonly,
                     found,
                     focus_mode,
+                    links,
                     &mut output,
                 );
                 output.handled |= handled;
@@ -693,6 +695,7 @@ fn show_cell(
     readonly: bool,
     found: Option<&Found>,
     focus_mode: bool,
+    links: &[markdown::Link],
     output: &mut TableOutput,
 ) -> (Rect, bool, Option<Rect>) {
     let widget_id = cell_id(id, state.epoch, location);
@@ -812,7 +815,7 @@ fn show_cell(
                 .cursor_from_pos(pointer - response.galley_pos)
                 .ccursor
                 .index;
-            if let Some(link) = cell_link(source, &map, base_char, local) {
+            if let Some(link) = cell_link(links, encoded, cell.content.start, &map, local) {
                 super::view::show_link_tooltip(
                     ui,
                     response.response.id.with("link-url"),
@@ -837,7 +840,7 @@ fn show_cell(
                 .cursor_from_pos(pointer - response.galley_pos)
                 .ccursor
                 .index;
-            if let Some(link) = cell_link(source, &map, base_char, local) {
+            if let Some(link) = cell_link(links, encoded, cell.content.start, &map, local) {
                 ui.ctx().open_url(egui::OpenUrl::same_tab(link.target));
             }
         }
@@ -851,8 +854,7 @@ fn show_cell(
                 font_size,
             );
             if let Some(found) = found
-                && let Some(local) =
-                    cell_local_found(found, source, &cell.content, &map, &raw, base_char)
+                && let Some(local) = cell_local_found(found, encoded, &cell.content, &map, &raw)
             {
                 paint_matches(ui, response.galley_pos, &response.galley, &local, tokens);
             }
@@ -915,16 +917,22 @@ fn show_cell(
 /// cell's decoded text (egui's cursor space).
 ///
 /// `\|` and `<br>` collapse into one displayed character each, so the decoded
-/// boundary goes back through the cell map before the whole document is
-/// queried. `local` may sit just past the label when the press landed on the
-/// right half of its final glyph, so the boundary before it is tried too.
+/// boundary goes back through the cell map and the cached document link list
+/// is searched by byte offset. `local` may sit just past the label when the
+/// press landed on the right half of its final glyph, so the boundary before
+/// it is tried too.
 fn cell_link(
-    source: &str,
+    links: &[markdown::Link],
+    encoded: &str,
+    content_start: usize,
     map: &CellMap,
-    base_char: usize,
     local: usize,
 ) -> Option<markdown::Link> {
-    let at = |local: usize| markdown::link_at_char(source, base_char + map.source_for_local(local));
+    let at = |local: usize| {
+        let source_char = map.source_for_local(local);
+        let byte = content_start + byte_at(encoded, source_char);
+        markdown::link_at_in(links, byte)
+    };
     at(local)
         .or_else(|| local.checked_sub(1).and_then(at))
         .filter(|link| markdown::openable(&link.target))
@@ -1281,11 +1289,10 @@ fn draw_cell_formulas(
 /// Maps document-byte find matches to byte ranges of a cell's decoded text.
 fn cell_local_found(
     found: &Found,
-    source: &str,
+    encoded: &str,
     content: &Range<usize>,
     map: &CellMap,
     raw: &str,
-    base_char: usize,
 ) -> Option<Found> {
     let mut matches = Vec::new();
     let mut current = None;
@@ -1293,8 +1300,8 @@ fn cell_local_found(
         if range.start < content.start || range.end > content.end {
             continue;
         }
-        let start_char = char_index(source, range.start).saturating_sub(base_char);
-        let end_char = char_index(source, range.end).saturating_sub(base_char);
+        let start_char = char_index(encoded, range.start - content.start);
+        let end_char = char_index(encoded, range.end - content.start);
         let start = byte_at(raw, map.local_for_source(start_char));
         let end = byte_at(raw, map.local_for_source(end_char));
         if start >= end {
@@ -1576,8 +1583,8 @@ mod tests {
         let (raw, map) = decode(encoded);
         let byte = raw.find(at).expect("clicked text is shown in the cell");
         let local = char_index(&raw, byte);
-        let base_char = char_index(source, cell.content.start);
-        cell_link(source, &map, base_char, local).map(|link| link.target)
+        let links = super::super::markdown::links(source);
+        cell_link(&links, encoded, cell.content.start, &map, local).map(|link| link.target)
     }
 
     #[test]
@@ -1651,9 +1658,9 @@ mod tests {
         let encoded = &source[cell.content.clone()];
         let (raw, map) = decode(encoded);
         assert_eq!(raw, "[a|b\nc](https://example.com/a|b \"T\")");
-        let base_char = char_index(source, cell.content.start);
+        let links = super::super::markdown::links(source);
         let local = |at: &str| char_index(&raw, raw.find(at).expect("shown in the cell"));
-        let target = |local: usize| cell_link(source, &map, base_char, local);
+        let target = |local: usize| cell_link(&links, encoded, cell.content.start, &map, local);
 
         // Every displayed label character, including the decoded pipe and
         // line break, maps back into the source label.
@@ -1883,13 +1890,12 @@ mod tests {
         let cell = &tables[0].header.cells[0];
         let encoded = &text[cell.content.clone()];
         let (raw, map) = decode(encoded);
-        let base_char = char_index(text, cell.content.start);
         let at = text.find("\\|").expect("escaped pipe");
         let found = Found {
             matches: std::iter::once(at..at + 2).collect(),
             current: Some(0),
         };
-        let local = cell_local_found(&found, text, &cell.content, &map, &raw, base_char)
+        let local = cell_local_found(&found, encoded, &cell.content, &map, &raw)
             .expect("match inside the cell");
         assert_eq!(&raw[local.matches[0].clone()], "|");
         assert_eq!(local.current, Some(0));
@@ -1898,7 +1904,7 @@ mod tests {
             matches: std::iter::once(0..1).collect(),
             current: Some(0),
         };
-        assert!(cell_local_found(&outside, text, &cell.content, &map, &raw, base_char).is_none());
+        assert!(cell_local_found(&outside, encoded, &cell.content, &map, &raw).is_none());
     }
 
     #[test]
