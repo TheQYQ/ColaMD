@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.1] - 2026-12-26
 
 ### Added
 
@@ -117,9 +117,10 @@ and this project adheres to
   pending and shows the error first.
 - **Conflict and encoding**: the conflict dialog now requires an explicit
   Reload / Keep mine choice (Escape and the title-bar close button are
-  ignored); saving into a legacy encoding that cannot represent every
+  ignored); saving in place into a legacy encoding that cannot represent every
   character is refused with a localized error (`encoding_unmappable`) instead
-  of silently writing `&#NNNN;` references, leaving the tab dirty.
+  of silently writing `&#NNNN;` references, and Save As converts that copy to
+  UTF-8 so the characters survive.
 - **File targets and history**: Save As targeting a path another tab already
   has open is refused with a localized error (`already_open`) instead of
   creating two tabs for one path; renaming a file or folder relocates the
