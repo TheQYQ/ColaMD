@@ -380,6 +380,8 @@ fn text_view(
     let width = ui.available_width();
     let mut grid = table_grid::load_state(ui.ctx(), id);
     if grid.segmented
+        && !page.readonly
+        && !page.source
         && let Some((changed, _)) = table_grid::consume_tab(ui.ctx(), id, &mut tab.text)
         && changed
     {
@@ -4385,6 +4387,78 @@ mod tests {
         assert_eq!(cached.revision, tab.revision);
         assert_eq!(&*cached.text, tab.text.as_str());
         assert_eq!(cached.links.len(), 1);
+    }
+
+    #[test]
+    fn readonly_page_does_not_append_a_table_row_on_tab() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(120);
+        tab.text = "| a | b |\n| --- | --- |\n| c | d |\n".to_owned();
+        let id = edit_id(tab.id);
+        let editable = Page::default();
+        let readonly = Page {
+            readonly: true,
+            ..Page::default()
+        };
+        let tab_key = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // First frame lays the table out as segmented widgets.
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &editable, 0.0, vec![]);
+        assert!(super::is_segmented(&ctx, id));
+        let d = tab.text.find('d').expect("d cell") as usize;
+        table_grid::request_selection(&ctx, id, d..d + 1, true);
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &editable,
+            0.02,
+            vec![],
+        );
+        assert!(super::has_editor_focus(&ctx, id));
+
+        // Read-only: Tab is ignored and the table keeps its three rows.
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &readonly,
+            0.04,
+            vec![tab_key.clone()],
+        );
+        assert_eq!(tab.text, "| a | b |\n| --- | --- |\n| c | d |\n");
+
+        // Editable: the same Tab appends a row from the last cell.
+        table_grid::request_selection(&ctx, id, d..d + 1, true);
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &editable,
+            0.06,
+            vec![],
+        );
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &editable,
+            0.08,
+            vec![tab_key],
+        );
+        assert_eq!(tab.text, "| a | b |\n| --- | --- |\n| c | d |\n|  |  |\n");
     }
 
     #[test]
