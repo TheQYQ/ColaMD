@@ -722,8 +722,16 @@ pub fn table_edit(text: &str, selection: Range<usize>, edit: TableEdit) -> Optio
                 let Some(range) = cells(line).get(column).cloned() else {
                     continue;
                 };
+                let (prefix, _) = table_model::row_content_start(line);
+                let leading_pipe = line[prefix..].trim_start().starts_with('|');
                 // The pipe before the cell goes with it, or the one after.
-                let remove = if range.start > 0 && line.as_bytes()[range.start - 1] == b'|' {
+                // A row without a leading pipe keeps the pipe that follows
+                // when its first column is deleted, so a one-column table
+                // still starts with a pipe instead of losing its only cell
+                // separator (and a list marker stays outside the cells).
+                let remove = if column == 0 && !leading_pipe {
+                    range.clone()
+                } else if range.start > 0 && line.as_bytes()[range.start - 1] == b'|' {
                     range.start - 1..range.end
                 } else if line.as_bytes().get(range.end) == Some(&b'|') {
                     range.start..range.end + 1
@@ -938,7 +946,9 @@ fn pipes(line: &str) -> Vec<usize> {
 /// outside them, while interior empty cells (`||`) are preserved so indices
 /// match GFM column counts.
 fn cells(line: &str) -> Vec<Range<usize>> {
-    let positions = pipes(line);
+    let (prefix, _) = table_model::row_content_start(line);
+    let content = &line[prefix..];
+    let positions = pipes(content);
     if positions.is_empty() {
         return if line.is_empty() {
             Vec::new()
@@ -948,15 +958,15 @@ fn cells(line: &str) -> Vec<Range<usize>> {
     }
     let mut cells = Vec::new();
     let first = positions[0];
-    if !line[..first].trim().is_empty() {
-        cells.push(0..first);
+    if !content[..first].trim().is_empty() {
+        cells.push(prefix..prefix + first);
     }
     for pair in positions.windows(2) {
-        cells.push((pair[0] + 1)..pair[1]);
+        cells.push((prefix + pair[0] + 1)..(prefix + pair[1]));
     }
     let last = *positions.last().unwrap_or(&first);
-    if !line[last + 1..].trim().is_empty() {
-        cells.push((last + 1)..line.len());
+    if !content[last + 1..].trim().is_empty() {
+        cells.push((prefix + last + 1)..(prefix + content.len()));
     }
     cells
 }
@@ -3354,6 +3364,20 @@ mod tests {
             enter_at_end(text).map(|out| out.text),
             Some(format!("{text}\n3. "))
         );
+    }
+
+    #[test]
+    fn deleting_the_first_column_of_a_list_item_table_keeps_the_marker() {
+        let text = "- a | b\n  | --- | --- |\n  | 1 | 2 |\n";
+        let at = char_of(text, text.find('a').unwrap());
+        let out = table_edit(text, at..at, TableEdit::DeleteColumn).expect("table edit");
+        assert!(out.text.starts_with("- "), "{:?}", out.text);
+        let blocks = table_model::tables(&out.text);
+        assert_eq!(blocks.len(), 1, "after delete: {:?}", out.text);
+        let block = &blocks[0];
+        assert_eq!(&out.text[block.header.cells[0].content.clone()], "b");
+        assert_eq!(&out.text[block.delimiter.cells[0].content.clone()], "---");
+        assert_eq!(&out.text[block.body[0].cells[0].content.clone()], "2");
     }
 
     #[test]

@@ -88,23 +88,27 @@ pub fn tables(text: &str) -> Vec<TableBlock> {
     let mut blocks = Vec::new();
     let mut index = 0;
     let mut fence: Option<(u8, usize)> = None;
+    let mut paragraph_open = false;
 
     while index < lines.len() {
         let line = &lines[index];
         let source = &text[line.start..line.end];
+        let (prefix, _) = row_content_start(source);
+        let content = &source[prefix..];
 
-        if let Some((byte, length)) = fence_marker(source) {
+        if let Some((byte, length)) = fence_marker(content) {
             match fence {
                 None => fence = Some((byte, length)),
                 Some((open, width))
                     if byte == open
                         && length >= width
-                        && fence_close_has_only_space(source, length) =>
+                        && fence_close_has_only_space(content, length) =>
                 {
                     fence = None;
                 }
                 Some(_) => {}
             }
+            paragraph_open = false;
             index += 1;
             continue;
         }
@@ -112,24 +116,47 @@ pub fn tables(text: &str) -> Vec<TableBlock> {
             index += 1;
             continue;
         }
+        if content.trim().is_empty() || atx_heading_row(content) {
+            paragraph_open = false;
+            index += 1;
+            continue;
+        }
 
-        let Some(header) = parse_row(text, line) else {
+        let Some(meta) = parse_row_meta(text, line) else {
+            paragraph_open = true;
             index += 1;
             continue;
         };
+        let (header, heavy, list_header, prefix_len) = meta;
         let Some(delimiter_line) = lines.get(index + 1) else {
+            paragraph_open = true;
             index += 1;
             continue;
         };
+        let delimiter_source = &text[delimiter_line.start..delimiter_line.end];
+        if list_header {
+            let indent = delimiter_source
+                .bytes()
+                .take_while(|byte| *byte == b' ')
+                .count();
+            if indent < prefix_len {
+                paragraph_open = true;
+                index += 1;
+                continue;
+            }
+        }
         let Some(delimiter) = parse_row(text, delimiter_line) else {
+            paragraph_open = true;
             index += 1;
             continue;
         };
         let Some(alignments) = delimiter_alignments(text, &delimiter) else {
+            paragraph_open = true;
             index += 1;
             continue;
         };
-        if alignments.len() != header.cells.len() {
+        if alignments.len() != header.cells.len() || (!heavy && paragraph_open) {
+            paragraph_open = true;
             index += 1;
             continue;
         }
@@ -140,7 +167,11 @@ pub fn tables(text: &str) -> Vec<TableBlock> {
         while next < lines.len() {
             let candidate = &lines[next];
             let source = &text[candidate.start..candidate.end];
-            if fence_marker(source).is_some() || starts_block_quote(source) {
+            let (candidate_prefix, candidate_list) = row_content_start(source);
+            if fence_marker(&source[candidate_prefix..]).is_some()
+                || starts_block_quote(source)
+                || candidate_list
+            {
                 break;
             }
             let Some(row) = parse_row(text, candidate) else {
@@ -158,6 +189,7 @@ pub fn tables(text: &str) -> Vec<TableBlock> {
             body,
             alignments,
         });
+        paragraph_open = false;
         index = last + 1;
     }
 
@@ -243,28 +275,79 @@ fn source_lines(text: &str) -> Vec<SourceLine> {
     lines
 }
 
-fn parse_row(text: &str, line: &SourceLine) -> Option<TableRow> {
+/// Byte offset where a row's cell content begins after its leading indentation
+/// (up to three spaces) and list marker, plus whether a list marker was seen.
+pub(super) fn row_content_start(line: &str) -> (usize, bool) {
+    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    if indent > 3 || line.starts_with('\t') {
+        return (0, false);
+    }
+    let after = &line[indent..];
+    if let Some(rest) = strip_list_marker(after) {
+        return (line.len() - rest.len(), true);
+    }
+    (indent, false)
+}
+
+fn strip_list_marker(rest: &str) -> Option<&str> {
+    let bytes = rest.as_bytes();
+    let marker_len = match bytes.first()? {
+        b'-' | b'*' | b'+' => 1,
+        b'0'..=b'9' => {
+            let digits = bytes
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count();
+            if digits == 0 || digits > 9 || !matches!(bytes.get(digits), Some(b'.' | b')')) {
+                return None;
+            }
+            digits + 1
+        }
+        _ => return None,
+    };
+    let after = rest.get(marker_len..)?;
+    let after = after
+        .strip_prefix(' ')
+        .or_else(|| after.strip_prefix('\t'))?;
+    Some(after)
+}
+
+fn atx_heading_row(content: &str) -> bool {
+    let trimmed = content.trim_start_matches([' ', '\t']);
+    let hashes = trimmed.bytes().take_while(|byte| *byte == b'#').count();
+    (1..=6).contains(&hashes)
+        && trimmed[hashes..]
+            .bytes()
+            .next()
+            .is_none_or(|byte| matches!(byte, b' ' | b'\t'))
+}
+
+fn parse_row_meta(text: &str, line: &SourceLine) -> Option<(TableRow, bool, bool, usize)> {
     let source = &text[line.start..line.end];
     let indent = source.bytes().take_while(|byte| *byte == b' ').count();
     if indent >= 4 || source.starts_with('\t') {
         return None;
     }
-
-    let pipes: Vec<usize> = source
+    let (prefix, list_marker) = row_content_start(source);
+    let content = &source[prefix..];
+    if atx_heading_row(content) {
+        return None;
+    }
+    let pipes: Vec<usize> = content
         .char_indices()
-        .filter(|(index, ch)| *ch == '|' && !pipe_is_escaped(source, *index))
+        .filter(|(index, ch)| *ch == '|' && !pipe_is_escaped(content, *index))
         .map(|(index, _)| index)
         .collect();
     if pipes.is_empty() {
         return None;
     }
-
+    let heavy = content.trim_start().starts_with('|');
     let leading_outer = pipes
         .first()
-        .is_some_and(|pipe| source[..*pipe].trim().is_empty());
+        .is_some_and(|pipe| content[..*pipe].trim().is_empty());
     let trailing_outer = pipes
         .last()
-        .is_some_and(|pipe| source[*pipe + 1..].trim().is_empty());
+        .is_some_and(|pipe| content[*pipe + 1..].trim().is_empty());
     if pipes.len() == 1 && leading_outer && trailing_outer {
         return None;
     }
@@ -275,28 +358,38 @@ fn parse_row(text: &str, line: &SourceLine) -> Option<TableRow> {
         pipes.len()
     };
 
+    let base = line.start + prefix;
     let mut cells = Vec::new();
     let mut content_start = if leading_outer {
-        line.start + pipes[0] + 1
+        base + pipes[0] + 1
     } else {
-        line.start
+        base
     };
     for separator in &pipes[first_separator..last_separator] {
-        let end = line.start + *separator;
+        let end = base + *separator;
         cells.push(cell_at(text, content_start, end));
         content_start = end + 1;
     }
     let final_end = if trailing_outer && pipes.len() > first_separator {
-        line.start + pipes[pipes.len() - 1]
+        base + pipes[pipes.len() - 1]
     } else {
         line.end
     };
     cells.push(cell_at(text, content_start, final_end));
 
-    Some(TableRow {
-        range: line.start..line.end,
-        cells,
-    })
+    Some((
+        TableRow {
+            range: line.start..line.end,
+            cells,
+        },
+        heavy,
+        list_marker,
+        prefix,
+    ))
+}
+
+fn parse_row(text: &str, line: &SourceLine) -> Option<TableRow> {
+    parse_row_meta(text, line).map(|(row, _, _, _)| row)
 }
 
 fn cell_at(text: &str, start: usize, end: usize) -> TableCell {
@@ -520,6 +613,37 @@ mod tests {
         }
         assert!(tables("| a | b |\n| ::--- | --- |\n").is_empty());
         assert!(tables("| a | b |\n| ---:: | --- |\n").is_empty());
+    }
+
+    #[test]
+    fn list_item_table_header_keeps_its_marker_outside_cells() {
+        let text = "- a | b\n  | --- | --- |\n  | 1 | 2 |\n";
+        let blocks = tables(text);
+        assert_eq!(blocks.len(), 1);
+        let block = &blocks[0];
+        assert_eq!(cell_values(text, &block.header), ["a", "b"]);
+        assert_eq!(cell_values(text, &block.body[0]), ["1", "2"]);
+        assert_eq!(&text[block.header.cells[0].range.clone()], "a ");
+        assert!(block.header.cells[0].content.start >= "- ".len());
+    }
+
+    #[test]
+    fn list_item_table_needs_an_indented_delimiter() {
+        assert!(tables("- a | b\n| --- | --- |\n| 1 | 2 |\n").is_empty());
+        assert!(!tables("- a | b\n  | --- | --- |\n  | 1 | 2 |\n").is_empty());
+    }
+
+    #[test]
+    fn light_header_does_not_interrupt_a_paragraph_but_heavy_does() {
+        assert!(tables("paragraph\na | b\n--- | ---\n").is_empty());
+        assert_eq!(tables("paragraph\n| a | b |\n| --- | --- |\n").len(), 1);
+        assert_eq!(tables("paragraph\n\na | b\n--- | ---\n").len(), 1);
+    }
+
+    #[test]
+    fn heading_lines_are_never_table_headers() {
+        assert!(tables("# Heading | x\n| --- | --- |\n").is_empty());
+        assert!(tables("- # Heading | x\n  | --- | --- |\n").is_empty());
     }
 
     #[test]
