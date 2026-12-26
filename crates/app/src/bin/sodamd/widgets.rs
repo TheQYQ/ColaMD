@@ -50,19 +50,21 @@ pub(crate) fn search_result_row(
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    if response.hovered() {
+    let hover_t = style::motion(ui.ctx(), response.id, response.hovered(), tokens);
+    if hover_t > 0.0 {
+        let inset = if colors.bg.luminance() < 0.5 {
+            colors.border
+        } else {
+            colors.surface_alt
+        };
         ui.painter().rect_filled(
             rect,
             Rounding::same(control.radius_small),
-            style::inset(tokens),
+            style::fade(inset, hover_t),
         );
     }
     let inner_width = rect.width() - 2.0 * control.space_md;
-    let name_color = style::color(if response.hovered() {
-        colors.accent_text
-    } else {
-        colors.text
-    });
+    let name_color = style::blend(colors.text, colors.accent_text, hover_t);
     let file = row_text(
         ui,
         name,
@@ -129,35 +131,41 @@ pub(crate) fn palette_row(ui: &mut Ui, tokens: &Tokens, label: &str, selected: b
             &label_owned,
         )
     });
-    if selected || response.hovered() {
-        let fill = if selected {
-            colors.accent_soft
-        } else {
-            colors.accent_soft_hover
-        };
-        ui.painter()
-            .rect_filled(rect, control.radius_small, style::color(fill));
-        if selected {
-            let left = rect.left();
-            let bar_rect = egui::Rect::from_min_size(
-                egui::pos2(left, rect.top() + control.space_sm),
-                egui::vec2(
-                    control.border_width * 2.0,
-                    rect.height() - 2.0 * control.space_sm,
-                ),
-            );
-            ui.painter().rect_filled(
-                bar_rect,
-                Rounding::same(control.border_width),
-                style::color(colors.accent),
-            );
-        }
+    let selected_t = style::motion(ui.ctx(), response.id.with("selected"), selected, tokens);
+    let hover_t = style::motion(
+        ui.ctx(),
+        response.id.with("hover"),
+        response.hovered() && !selected,
+        tokens,
+    );
+    if selected_t > 0.0 {
+        ui.painter().rect_filled(
+            rect,
+            control.radius_small,
+            style::fade(colors.accent_soft, selected_t),
+        );
+        let left = rect.left();
+        let bar_rect = egui::Rect::from_min_size(
+            egui::pos2(left, rect.top() + control.space_sm),
+            egui::vec2(
+                control.border_width * 2.0,
+                rect.height() - 2.0 * control.space_sm,
+            ),
+        );
+        ui.painter().rect_filled(
+            bar_rect,
+            Rounding::same(control.border_width),
+            style::fade(colors.accent, selected_t),
+        );
     }
-    let color = if selected {
-        colors.accent_text
-    } else {
-        colors.text
-    };
+    if hover_t > 0.0 {
+        ui.painter().rect_filled(
+            rect,
+            control.radius_small,
+            style::fade(colors.accent_soft_hover, hover_t),
+        );
+    }
+    let color = style::blend(colors.text, colors.accent_text, selected_t);
     let font = if selected {
         FontId::new(typography.ui, FontFamily::Name(fonts::BOLD.into()))
     } else {
@@ -168,7 +176,7 @@ pub(crate) fn palette_row(ui: &mut Ui, tokens: &Tokens, label: &str, selected: b
         Align2::LEFT_CENTER,
         label,
         font,
-        style::color(color),
+        color,
     );
     response
 }
@@ -398,17 +406,25 @@ pub(crate) fn choice_button(
         return response;
     }
     let rounding = Rounding::same(control.radius_small);
-    if selected {
+    let selected_t = style::motion(ui.ctx(), response.id.with("selected"), selected, tokens);
+    let hover_t = style::motion(
+        ui.ctx(),
+        response.id.with("hover"),
+        response.hovered() && !selected,
+        tokens,
+    );
+    if selected_t > 0.0 {
         ui.painter()
-            .rect_filled(rect, rounding, style::color(colors.overlay));
+            .rect_filled(rect, rounding, style::fade(colors.overlay, selected_t));
         ui.painter().rect_stroke(
             rect,
             rounding,
-            Stroke::new(control.border_width, style::color(colors.border)),
+            Stroke::new(control.border_width, style::fade(colors.border, selected_t)),
         );
-    } else if response.hovered() {
+    }
+    if hover_t > 0.0 {
         ui.painter()
-            .rect_filled(rect, rounding, style::color(colors.border));
+            .rect_filled(rect, rounding, style::fade(colors.border, hover_t));
     }
     if response.has_focus() {
         ui.painter().rect_stroke(
@@ -422,17 +438,13 @@ pub(crate) fn choice_button(
     } else {
         FontFamily::Proportional
     };
-    let color = if selected || response.hovered() {
-        colors.text
-    } else {
-        colors.text_secondary
-    };
+    let color = style::blend(colors.text_secondary, colors.text, selected_t.max(hover_t));
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
         label,
         FontId::new(typography.ui, family),
-        style::color(color),
+        color,
     );
     response
 }
@@ -622,22 +634,35 @@ pub(crate) fn row_text(
 pub(crate) fn row_surface(
     painter: &Painter,
     rect: Rect,
-    active: bool,
-    hovered: bool,
+    active_t: f32,
+    hover_t: f32,
     tokens: &Tokens,
 ) {
     let control = &tokens.control;
     let pill = rect.shrink2(egui::vec2(control.space_sm, 1.0));
     let rounding = Rounding::same(control.radius_small);
-    if active {
-        painter.rect_filled(pill, rounding, style::color(tokens.colors.accent_soft));
+    if active_t > 0.0 {
+        painter.rect_filled(
+            pill,
+            rounding,
+            style::fade(tokens.colors.accent_soft, active_t),
+        );
         let bar = Rect::from_min_max(
             egui::pos2(pill.left() + 3.0, pill.top() + 6.0),
             egui::pos2(pill.left() + 5.0, pill.bottom() - 6.0),
         );
-        painter.rect_filled(bar, Rounding::same(1.0), style::color(tokens.colors.accent));
-    } else if hovered {
-        painter.rect_filled(pill, rounding, style::color(tokens.colors.surface_alt));
+        painter.rect_filled(
+            bar,
+            Rounding::same(1.0),
+            style::fade(tokens.colors.accent, active_t),
+        );
+    }
+    if hover_t > 0.0 {
+        painter.rect_filled(
+            pill,
+            rounding,
+            style::fade(tokens.colors.surface_alt, hover_t),
+        );
     }
 }
 
@@ -705,11 +730,14 @@ pub(crate) fn document_tab(
     }
 
     let tab_hovered = response.hovered();
-    let text_color = style::color(if selected || tab_hovered {
-        colors.text
-    } else {
-        colors.text_secondary
-    });
+    let active_t = style::motion(ui.ctx(), response.id.with("active"), selected, tokens);
+    let hover_t = style::motion(
+        ui.ctx(),
+        response.id.with("hover"),
+        tab_hovered && !selected,
+        tokens,
+    );
+    let text_color = style::blend(colors.text_secondary, colors.text, active_t.max(hover_t));
     let text = row_text(
         ui,
         label,
@@ -720,21 +748,26 @@ pub(crate) fn document_tab(
     let tab_rect = rect.shrink2(egui::vec2(control.space_xs * 0.5, control.space_xs));
     let rounding = Rounding::same(control.radius_small);
     let painter = ui.painter();
-    if selected {
-        painter.rect_filled(tab_rect, rounding, style::color(colors.overlay));
+    if hover_t > 0.0 {
+        painter.rect_filled(tab_rect, rounding, style::fade(colors.surface_alt, hover_t));
+    }
+    if active_t > 0.0 {
+        painter.rect_filled(tab_rect, rounding, style::fade(colors.overlay, active_t));
         painter.rect_stroke(
             tab_rect,
             rounding,
-            Stroke::new(control.border_width, style::color(colors.border)),
+            Stroke::new(control.border_width, style::fade(colors.border, active_t)),
         );
         let indicator_w = 24.0_f32.min((tab_rect.width() - 20.0).max(12.0));
         let indicator = Rect::from_center_size(
             egui::pos2(tab_rect.center().x, tab_rect.bottom() - 2.0),
             egui::vec2(indicator_w, 2.0),
         );
-        painter.rect_filled(indicator, Rounding::same(1.0), style::color(colors.accent));
-    } else if tab_hovered {
-        painter.rect_filled(tab_rect, rounding, style::color(colors.surface_alt));
+        painter.rect_filled(
+            indicator,
+            Rounding::same(1.0),
+            style::fade(colors.accent, active_t),
+        );
     }
     let text_pos = egui::pos2(
         tab_rect.left() + left_pad,
@@ -808,15 +841,17 @@ pub(crate) fn icon_button(
     let control = &tokens.control;
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(control.hit_min, control.hit_min), Sense::click());
-    if response.hovered() {
+    let hover_t = style::motion(ui.ctx(), response.id, response.hovered(), tokens);
+    if hover_t > 0.0 {
+        let inset = if tokens.colors.bg.luminance() < 0.5 {
+            tokens.colors.border
+        } else {
+            tokens.colors.surface_alt
+        };
         ui.painter()
-            .rect_filled(rect, control.radius_small, style::inset(tokens));
+            .rect_filled(rect, control.radius_small, style::fade(inset, hover_t));
     }
-    let color = style::color(if response.hovered() {
-        tokens.colors.text
-    } else {
-        tokens.colors.text_secondary
-    });
+    let color = style::blend(tokens.colors.text_secondary, tokens.colors.text, hover_t);
     icon(ui.painter(), rect.center(), color);
     response
 }
@@ -832,35 +867,32 @@ pub(crate) fn window_buttons(ui: &mut Ui, tokens: &Tokens, maximized: bool) {
 
     // The row runs right to left, so the close button is allocated first.
     let (rect, close) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
-    let over_close = close.hovered();
-    if over_close {
+    let over_close = style::motion(ui.ctx(), close.id.with("hover"), close.hovered(), tokens);
+    if over_close > 0.0 {
         ui.painter()
-            .rect_filled(rect, Rounding::ZERO, style::color(colors.error));
+            .rect_filled(rect, Rounding::ZERO, style::fade(colors.error, over_close));
     }
     icons::close_window(
         ui.painter(),
         rect.center(),
-        style::color(if over_close {
-            colors.on_accent
-        } else {
-            colors.text
-        }),
+        style::blend(colors.text, colors.on_accent, over_close),
     );
     if close.clicked() {
         ui.ctx().send_viewport_cmd(ViewportCommand::Close);
     }
 
     let (rect, toggle) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
-    let over_toggle = toggle.hovered();
-    if over_toggle {
-        ui.painter()
-            .rect_filled(rect, Rounding::ZERO, style::color(colors.surface_alt));
+    let over_toggle = style::motion(ui.ctx(), toggle.id.with("hover"), toggle.hovered(), tokens);
+    if over_toggle > 0.0 {
+        ui.painter().rect_filled(
+            rect,
+            Rounding::ZERO,
+            style::fade(colors.surface_alt, over_toggle),
+        );
     }
-    let surface = if over_toggle {
-        colors.surface_alt
-    } else {
-        colors.surface
-    };
+    let surface = colors
+        .surface
+        .mix(colors.surface_alt, over_toggle.clamp(0.0, 1.0));
     if maximized {
         icons::restore(ui.painter(), rect.center(), ink, style::color(surface));
     } else {
@@ -872,9 +904,18 @@ pub(crate) fn window_buttons(ui: &mut Ui, tokens: &Tokens, maximized: bool) {
     }
 
     let (rect, minimize) = ui.allocate_exact_size(egui::vec2(width, height), Sense::click());
-    if minimize.hovered() {
-        ui.painter()
-            .rect_filled(rect, Rounding::ZERO, style::color(colors.surface_alt));
+    let over_minimize = style::motion(
+        ui.ctx(),
+        minimize.id.with("hover"),
+        minimize.hovered(),
+        tokens,
+    );
+    if over_minimize > 0.0 {
+        ui.painter().rect_filled(
+            rect,
+            Rounding::ZERO,
+            style::fade(colors.surface_alt, over_minimize),
+        );
     }
     icons::minimize(ui.painter(), rect.center(), ink);
     if minimize.clicked() {
@@ -899,23 +940,24 @@ pub(crate) fn tree_row(
         return response;
     }
     let hovered = response.hovered();
+    let hover_t = style::motion(
+        ui.ctx(),
+        response.id.with("hover"),
+        hovered && !selected,
+        tokens,
+    );
+    let active_t = style::motion(ui.ctx(), response.id.with("active"), selected, tokens);
     let painter = ui.painter();
-    row_surface(painter, rect, selected, hovered, tokens);
+    row_surface(painter, rect, active_t, hover_t, tokens);
     let base_x = rect.left() + control.space_lg + entry.depth as f32 * control.space_md;
     let cy = rect.center().y;
-    let icon_color = style::color(if selected {
-        colors.accent_text
-    } else if hovered {
-        colors.text
-    } else {
-        colors.text_secondary
-    });
+    let ink = colors
+        .text_secondary
+        .mix(colors.text, hover_t)
+        .mix(colors.accent_text, active_t);
+    let icon_color = style::color(ink);
     let text_left = if entry.dir {
-        let chevron_color = style::color(if hovered {
-            colors.text_secondary
-        } else {
-            colors.text_muted
-        });
+        let chevron_color = style::color(colors.text_muted.mix(colors.text_secondary, hover_t));
         icons::chevron_disclosure(
             painter,
             egui::pos2(base_x, cy),
@@ -957,13 +999,7 @@ pub(crate) fn tree_row(
             &name_owned,
         )
     });
-    let text_color = style::color(if selected {
-        colors.accent_text
-    } else if hovered {
-        colors.text
-    } else {
-        colors.text_secondary
-    });
+    let text_color = style::color(ink);
     let family = if selected {
         FontFamily::Name(fonts::BOLD.into())
     } else {
@@ -1017,8 +1053,15 @@ pub(crate) fn outline_row(
         return response;
     }
     let hovered = response.hovered();
+    let hover_t = style::motion(
+        ui.ctx(),
+        response.id.with("hover"),
+        hovered && !active,
+        tokens,
+    );
+    let active_t = style::motion(ui.ctx(), response.id.with("active"), active, tokens);
     let painter = ui.painter();
-    row_surface(painter, rect, active, hovered, tokens);
+    row_surface(painter, rect, active_t, hover_t, tokens);
     let level = heading.level.max(1);
     // Each level steps further in, so the shape of the document reads.
     let indent = control.space_lg
@@ -1031,41 +1074,31 @@ pub(crate) fn outline_row(
     } else {
         FontFamily::Proportional
     };
-    let (size, color) = if active {
+    let (size, base) = if active {
         (typography.ui, colors.accent_text)
     } else if level == 1 {
         (typography.ui, colors.text)
     } else if level == 2 {
-        (
-            typography.ui,
-            if hovered {
-                colors.text
-            } else {
-                colors.text_secondary
-            },
-        )
+        (typography.ui, colors.text_secondary)
     } else {
-        (
-            typography.caption,
-            if hovered {
-                colors.text
-            } else {
-                colors.text_tertiary
-            },
-        )
+        (typography.caption, colors.text_tertiary)
     };
+    let color = style::color(
+        base.mix(colors.text, hover_t)
+            .mix(colors.accent_text, active_t),
+    );
     let galley = row_text(
         ui,
         heading.title.as_str(),
         FontId::new(size, family),
-        style::color(color),
+        color,
         rect.right() - control.space_lg - text_left,
     );
     let elided = galley.elided;
     painter.galley(
         egui::pos2(text_left, rect.center().y - galley.size().y / 2.0),
         galley,
-        style::color(color),
+        color,
     );
     if elided {
         response.on_hover_text(heading.title.clone())

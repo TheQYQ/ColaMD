@@ -881,11 +881,11 @@ fn toggle_switch(ui: &mut Ui, tokens: &Tokens, label: &str, on: bool) -> egui::R
         return response;
     }
     let track_rect = egui::Rect::from_center_size(rect.center(), track);
-    let color = if on {
-        tokens.colors.accent_fill
-    } else {
-        tokens.colors.border_strong
-    };
+    let on_t = style::motion(ui.ctx(), response.id, on, tokens);
+    let color = tokens
+        .colors
+        .border_strong
+        .mix(tokens.colors.accent_fill, on_t);
     ui.painter().rect_filled(
         track_rect,
         egui::Rounding::same(track.y / 2.0),
@@ -900,7 +900,7 @@ fn toggle_switch(ui: &mut Ui, tokens: &Tokens, label: &str, on: bool) -> egui::R
     }
     let radius = (track.y - control.space_xs) / 2.0;
     let travel = track.x / 2.0 - track.y / 2.0;
-    let x = rect.center().x + if on { travel } else { -travel };
+    let x = rect.center().x + egui::lerp(-travel..=travel, on_t);
     ui.painter().circle_filled(
         egui::pos2(x, rect.center().y),
         radius,

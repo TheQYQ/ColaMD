@@ -1062,12 +1062,19 @@ pub(crate) fn code_block_controls(
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
+        let copied_t = ui.ctx().animate_bool_with_time_and_easing(
+            scope.with(("code-copied-motion", block.range.start)),
+            just_copied,
+            tokens.motion.normal,
+            eframe::egui::emath::easing::cubic_out,
+        );
         let block_hovered = hover_pos.is_some_and(|pos| block_screen.contains(pos));
         let top = origin.y + row.top() + tokens.control.space_xs;
         let mut cursor_right = origin.x + width + pad - inset;
 
-        if block_hovered || just_copied {
-            let label = if just_copied {
+        if block_hovered || copied_t > 0.0 {
+            let showing_copied = just_copied || (!block_hovered && copied_t > 0.0);
+            let label = if showing_copied {
                 copied_label
             } else {
                 copy_label
@@ -1084,25 +1091,27 @@ pub(crate) fn code_block_controls(
             let response = ui
                 .interact(copy_rect, copy_id, eframe::egui::Sense::click())
                 .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
+            let alpha = if block_hovered { 1.0 } else { copied_t };
             let bg = if response.hovered() {
                 style::color(tokens.colors.surface_alt)
             } else {
                 style::color(tokens.colors.inline_code_bg)
             };
-            let fg = if just_copied {
+            let fg = if showing_copied {
                 style::color(tokens.colors.accent_text)
             } else if response.hovered() {
                 style::color(tokens.colors.text)
             } else {
                 style::color(tokens.colors.text_muted)
             };
-            ui.painter().rect_filled(copy_rect, Rounding::same(4.0), bg);
+            ui.painter()
+                .rect_filled(copy_rect, Rounding::same(4.0), style::fade_color(bg, alpha));
             ui.painter().text(
                 copy_rect.center(),
                 Align2::CENTER_CENTER,
                 label,
                 font.clone(),
-                fg,
+                style::fade_color(fg, alpha),
             );
             if response.clicked() {
                 ui.ctx().copy_text(block.code.clone());
