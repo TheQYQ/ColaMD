@@ -10,6 +10,13 @@ and this project adheres to
 
 ### Added
 
+- `docs/DOMAIN.md` domain-language and invariant reference (DDD-lite), wired
+  into `docs/README.md` and both README files.
+- Motion design tokens (`Motion::{fast, normal, slow}` in `sodamd_theme`) and
+  `style::{blend, fade, fade_color, motion}` helpers; egui-driven
+  hover/selected transitions on menus, tabs, tree/outline rows, palette rows,
+  segmented buttons, icon buttons, window controls, the settings switch knob
+  and code-copy feedback, with overlay fade-in using `motion.normal`.
 - Per-process crash recovery snapshots (`recovery-<pid>-<ts>.snapshot`) with
   live-PID skipping so multiple windows never overwrite each other's backups.
 - File-watcher wake callbacks and dirty-only scheduled repaints for idle
@@ -85,6 +92,44 @@ and this project adheres to
 
 ### Fixed
 
+- **Segmented view and tables**: table-toolbar actions keep focus on the
+  resulting cell; Select All targets one widget; task checkboxes toggle in
+  table-bearing documents; `Jump::Line` onto a table row lands on its first
+  cell; code-fence language rewrites adjust the caret; code-block control ids
+  are scoped per tab/segment; edit-frame overlays no longer draw at stale byte
+  offsets; cells report selection/caret rects, find highlights, focus dimming
+  and typewriter scrolling; segmented documents get a document-level delta
+  undo/redo stack shared by Ctrl+Z/Y and the Edit menu.
+- **Outline and table model**: headings inside blockquotes and lists are
+  collected (ATX) and container fences/HTML hide headings; list-item table
+  headers keep their marker outside cells and deleting the first column keeps
+  the marker and a valid one-column table; `tables()` rejects heading headers
+  and light headers interrupting a paragraph and requires indented delimiting
+  for list-item tables.
+- **Tab/prompt state**: "Don't save" no longer clears dirty early (cancelled
+  or failed delete/quit/reload flows keep edits protected); Close Others asks
+  about every dirty tab; a window close request supersedes an open prompt;
+  restoring recovery into an already-open tab resets editor state; new tabs
+  receive the watcher wake callback; pending jumps are tab-scoped and failed
+  folder-search opens do not hijack the active tab; switching language
+  refreshes the untitled window title; source-mode round trips drop stale
+  segmented pending selections; a failed conflict reload keeps the conflict
+  pending and shows the error first.
+- **Conflict and encoding**: the conflict dialog now requires an explicit
+  Reload / Keep mine choice (Escape and the title-bar close button are
+  ignored); saving into a legacy encoding that cannot represent every
+  character is refused with a localized error (`encoding_unmappable`) instead
+  of silently writing `&#NNNN;` references, leaving the tab dirty.
+- **File targets and history**: Save As targeting a path another tab already
+  has open is refused with a localized error (`already_open`) instead of
+  creating two tabs for one path; renaming a file or folder relocates the
+  version history of open tabs to the new path (`VersionHistory::relocate`).
+- **Segmented view rendering caches**: document shape (`tables`, segments and
+  virtual items) is cached per tab revision; image positions and measured TeX
+  formulas are cached per revision/font/theme for both whole pages and visible
+  segments; find-match bands use a linear byte→char cursor and segment/cell
+  lookups bisect or operate on the local slice; cell links reuse the cached
+  document link list; all caches are cleared by `editor::clear_state`.
 - **Audit fixes (batch 4, segmented view)**:
   - Tab in the last cell of a table no longer appends a row on a read-only
     page; find jumps in table-bearing documents keep the keyboard in the

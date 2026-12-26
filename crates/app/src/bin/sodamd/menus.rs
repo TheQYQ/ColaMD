@@ -123,11 +123,17 @@ impl Widget for MenuRow<'_> {
             return response;
         }
         let visuals = ui.visuals().clone();
-        if highlighted {
+        let highlight_t = ui.ctx().animate_bool_with_time_and_easing(
+            response.id.with("menu-motion"),
+            highlighted,
+            ui.style().animation_time,
+            egui::emath::easing::cubic_out,
+        );
+        if highlight_t > 0.0 {
             ui.painter().rect_filled(
                 rect,
                 visuals.widgets.hovered.rounding,
-                visuals.widgets.hovered.weak_bg_fill,
+                style::fade_color(visuals.widgets.hovered.weak_bg_fill, highlight_t),
             );
         }
         let text_color = if enabled {

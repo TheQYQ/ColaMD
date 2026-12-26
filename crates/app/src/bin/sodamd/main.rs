@@ -271,6 +271,11 @@ enum SidebarTab {
 #[derive(Clone, PartialEq, Eq)]
 enum Pending {
     Close(u64),
+    /// Close every tab but `keep`, prompting dirty ones one at a time.
+    CloseOthers {
+        keep: u64,
+        id: u64,
+    },
     Quit,
     /// Open the delete confirmation once this path's unsaved tabs are settled.
     Delete(PathBuf),
@@ -731,6 +736,10 @@ struct Shell {
     /// Where the editor moves the caret to.
     jump: Option<editor::Jump>,
     prompt: Option<Pending>,
+    /// Tabs answered "Don't save" in the current prompt flow. They stay dirty
+    /// (so a cancelled flow still protects their edits) and are skipped while
+    /// the prompt walks through the other tabs.
+    discarded_prompt_tabs: BTreeSet<u64>,
     /// A failed file operation: the path and the error.
     error: Option<(PathBuf, String)>,
     /// A file changed on disk while its tab had unsaved edits.
@@ -886,6 +895,7 @@ impl Shell {
             ime_composing: false,
             jump: None,
             prompt: None,
+            discarded_prompt_tabs: BTreeSet::new(),
             error: None,
             conflict: None,
             pending_conflicts: std::collections::VecDeque::new(),
@@ -1121,15 +1131,25 @@ impl Shell {
         let Some(outcome) = outcome else {
             return;
         };
+        let before_selection = editor::selection(ctx, id);
         let Some(tab) = self.active_tab_mut() else {
             return;
         };
+        let before_text = tab.text.clone();
+        let selection = outcome.selection;
         tab.text = outcome.text;
         tab.edited();
-        editor::select_chars(ctx, id, outcome.selection, true);
+        editor::select_chars(ctx, id, selection.clone(), true);
         editor::text_replaced(ctx, id, None);
         // The edit came from outside the TextEdit; tell its undo history.
-        editor::feed_undo(ctx, id, &tab.text);
+        editor::feed_undo(
+            ctx,
+            id,
+            &before_text,
+            before_selection,
+            &tab.text,
+            selection,
+        );
     }
 
     /// Whether an image may be inserted into the active editor right now.
@@ -1344,11 +1364,13 @@ impl Shell {
         if let Some(outcome) = outcome
             && let Some(tab) = self.active_tab_mut()
         {
+            let before_text = tab.text.clone();
+            let after_selection = outcome.selection;
             tab.text = outcome.text;
             tab.edited();
-            editor::select_chars(ctx, id, outcome.selection, true);
+            editor::select_chars(ctx, id, after_selection.clone(), true);
             editor::text_replaced(ctx, id, None);
-            editor::feed_undo(ctx, id, &tab.text);
+            editor::feed_undo(ctx, id, &before_text, selection, &tab.text, after_selection);
         }
     }
 
@@ -1443,15 +1465,17 @@ impl Shell {
             let selection = editor::selection(ctx, id);
             let source_mode = self.source;
             if let Some(tab) = self.active_tab_mut() {
+                let before_text = tab.text.clone();
                 let outcome = (!source_mode)
                     .then(|| paste_url_as_link(&tab.text, selection.clone(), &normalized))
                     .flatten()
-                    .unwrap_or_else(|| insert_at(&tab.text, selection, &normalized));
+                    .unwrap_or_else(|| insert_at(&tab.text, selection.clone(), &normalized));
+                let after_selection = outcome.selection;
                 tab.text = outcome.text;
                 tab.edited();
-                editor::select_chars(ctx, id, outcome.selection, true);
+                editor::select_chars(ctx, id, after_selection.clone(), true);
                 editor::text_replaced(ctx, id, None);
-                editor::feed_undo(ctx, id, &tab.text);
+                editor::feed_undo(ctx, id, &before_text, selection, &tab.text, after_selection);
             }
             return;
         }
@@ -1479,28 +1503,32 @@ impl Shell {
         let bytes = byte_range(&tab.text, selection.clone());
         ctx.copy_text(tab.text[bytes.clone()].to_owned());
         if cut {
+            let before_text = tab.text.clone();
+            let before_selection = selection.clone();
             tab.text.replace_range(bytes, "");
             tab.edited();
-            editor::select_chars(ctx, id, selection.start..selection.start, true);
+            let after_selection = selection.start..selection.start;
+            editor::select_chars(ctx, id, after_selection.clone(), true);
             editor::text_replaced(ctx, id, None);
             // The cut came from outside the TextEdit; tell its undo history.
-            editor::feed_undo(ctx, id, &tab.text);
+            editor::feed_undo(
+                ctx,
+                id,
+                &before_text,
+                before_selection,
+                &tab.text,
+                after_selection,
+            );
         }
     }
 
     fn select_all(&mut self, ctx: &egui::Context) {
-        let Some(tab) = self.active_tab_mut() else {
+        let Some(tab) = self.active_tab() else {
             return;
         };
-        let id = editor::edit_id(tab.id);
         // In segmented mode the whole document is split across editors, so
         // "all" means the focused cell or text segment.
-        if let Some(range) = editor::active_range(ctx, id) {
-            editor::select_chars(ctx, id, range, true);
-            return;
-        }
-        let chars = tab.text.chars().count();
-        editor::select_chars(ctx, id, 0..chars, true);
+        editor::select_all(ctx, tab);
     }
 
     /// Switches the active tab between LF and CRLF; read-only mode leaves the
@@ -1643,9 +1671,9 @@ impl Shell {
     }
 
     /// Reads a tab's file again, replacing its text.
-    fn reload(&mut self, index: usize, ctx: &egui::Context) {
+    fn reload(&mut self, index: usize, ctx: &egui::Context) -> bool {
         let Some(path) = self.tabs[index].path.clone() else {
-            return;
+            return false;
         };
         let id = self.tabs[index].id;
         match Tab::open_with_wake(id, path.clone(), self.repaint_wake.clone()) {
@@ -1656,8 +1684,12 @@ impl Shell {
                 self.tabs[index] = tab;
                 // The old cursor pointed into text that no longer exists.
                 editor::reset_state(ctx, editor::edit_id(id));
+                true
             }
-            Err(error) => self.error = Some((path, error.to_string())),
+            Err(error) => {
+                self.error = Some((path, error.to_string()));
+                false
+            }
         }
     }
 
@@ -1714,11 +1746,17 @@ impl Shell {
         self.active = Some(index);
         self.editor_menu = None;
         self.slash.dismissed = None;
+        // A pending jump belongs to the tab that queued it.
+        self.jump = None;
         self.focus = true;
     }
 
     fn new_file(&mut self) {
-        self.tabs.push(Tab::new(self.next_id));
+        let mut tab = Tab::new(self.next_id);
+        if let Some(wake) = self.repaint_wake.clone() {
+            tab.set_wake(wake);
+        }
+        self.tabs.push(tab);
         self.next_id += 1;
         self.activate(self.tabs.len() - 1);
     }
@@ -1760,12 +1798,13 @@ impl Shell {
                 self.remove_tab(index);
             }
         }
-        if let Some(dirty_index) = self
+        if let Some(id) = self
             .tabs
             .iter()
-            .position(|tab| tab.id != keep_id && tab.is_dirty())
+            .find(|tab| tab.id != keep_id && tab.is_dirty())
+            .map(|tab| tab.id)
         {
-            self.close_tab(dirty_index);
+            self.prompt = Some(Pending::CloseOthers { keep: keep_id, id });
         }
     }
 
@@ -1806,6 +1845,7 @@ impl Shell {
 
     fn remove_tab(&mut self, index: usize) {
         self.dragging_tab = None;
+        self.jump = None;
         let removed = self.tabs.remove(index);
         self.evicted_tabs.push(removed.id);
         self.autosave_failed.remove(&removed.id);
@@ -1837,10 +1877,26 @@ impl Shell {
     }
 
     fn save_to(&mut self, index: usize, path: PathBuf) {
-        let Some(tab) = self.tabs.get_mut(index) else {
+        let Some(tab) = self.tabs.get(index) else {
             return;
         };
         let id = tab.id;
+        let plain = tabs::plain(&path);
+        if self
+            .tabs
+            .iter()
+            .any(|other| other.id != id && other.path.as_deref() == Some(plain.as_path()))
+        {
+            self.error = Some((path, strings(self.lang).already_open.to_owned()));
+            return;
+        }
+        if tab.unencodable() {
+            self.error = Some((path, strings(self.lang).encoding_unmappable.to_owned()));
+            return;
+        }
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
         if let Err(error) = tab.save(path.clone()) {
             self.error = Some((path, error.to_string()));
             return;
@@ -1990,11 +2046,16 @@ impl Shell {
     /// The dirty tab the prompt asks about, if any is left.
     fn prompted(&self) -> Option<usize> {
         match self.prompt.as_ref()? {
-            Pending::Close(id) => self
+            Pending::Close(id) | Pending::CloseOthers { id, .. } => self
                 .tab_index(*id)
                 .filter(|&index| self.tabs[index].is_dirty()),
-            Pending::Quit => self.tabs.iter().position(Tab::is_dirty),
-            Pending::Delete(path) => self.dirty_under(path).next(),
+            Pending::Quit => self
+                .tabs
+                .iter()
+                .position(|tab| tab.is_dirty() && !self.discarded_prompt_tabs.contains(&tab.id)),
+            Pending::Delete(path) => self
+                .dirty_under(path)
+                .find(|&index| !self.discarded_prompt_tabs.contains(&self.tabs[index].id)),
             Pending::Reload(id) => self
                 .tab_index(*id)
                 .filter(|&index| self.tabs[index].is_dirty()),
@@ -2024,17 +2085,47 @@ impl Shell {
                 if let Some(index) = self.tab_index(id) {
                     self.remove_tab(index);
                 }
+                self.discarded_prompt_tabs.remove(&id);
             }
-            Some(Pending::Quit) => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Some(Pending::CloseOthers { keep, id }) => {
+                if let Some(index) = self.tab_index(id) {
+                    self.remove_tab(index);
+                }
+                if let Some(next) = self
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id != keep && tab.is_dirty())
+                    .map(|tab| tab.id)
+                {
+                    self.prompt = Some(Pending::CloseOthers { keep, id: next });
+                }
+            }
+            Some(Pending::Quit) => {
+                if self
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.is_dirty() && !self.discarded_prompt_tabs.contains(&tab.id))
+                {
+                    self.prompt = Some(Pending::Quit);
+                } else {
+                    self.discarded_prompt_tabs.clear();
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            }
             Some(Pending::Delete(path)) => {
                 // Each unsaved tab under the folder gets its own answer first.
-                if self.has_dirty_under(&path) {
+                let remaining = self
+                    .dirty_under(&path)
+                    .any(|index| !self.discarded_prompt_tabs.contains(&self.tabs[index].id));
+                if remaining {
                     self.prompt = Some(Pending::Delete(path));
                 } else {
+                    self.discarded_prompt_tabs.clear();
                     self.tree_delete = Some(path);
                 }
             }
             Some(Pending::Reload(id)) => {
+                self.discarded_prompt_tabs.clear();
                 if let Some(index) = self.tab_index(id) {
                     self.reload(index, ctx);
                 }
@@ -2098,6 +2189,15 @@ impl Shell {
                             .map(|moved| (index, moved))
                     })
                     .collect();
+                let moved_history: Vec<(PathBuf, PathBuf)> = moving
+                    .iter()
+                    .filter_map(|(index, moved)| {
+                        self.tabs[*index]
+                            .path
+                            .clone()
+                            .map(|old| (old, moved.clone()))
+                    })
+                    .collect();
                 // Windows directory watchers hold a handle inside watched folders,
                 // blocking parent folder renames until dropped.
                 for &(index, _) in &moving {
@@ -2105,6 +2205,9 @@ impl Shell {
                 }
                 match sodamd_fs::rename_path(&path, &to) {
                     Ok(()) => {
+                        for (old, new) in moved_history {
+                            let _ = self.history.relocate(&old, &new);
+                        }
                         for (index, moved) in moving {
                             self.tabs[index].moved_to(moved);
                         }
@@ -2185,7 +2288,11 @@ impl Shell {
         }
         if self.tabs.iter().any(Tab::is_dirty) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            if self.prompt.is_none() {
+            // A window-close request outranks a close/delete/reload prompt:
+            // remember the quit intent so the window closes once the dirty
+            // tabs are settled instead of letting them cancel it.
+            if !matches!(self.prompt, Some(Pending::Quit)) {
+                self.discarded_prompt_tabs.clear();
                 self.prompt = Some(Pending::Quit);
             }
         }
@@ -2255,6 +2362,11 @@ impl Shell {
             let Some(path) = self.tabs[index].path.clone() else {
                 continue;
             };
+            if self.tabs[index].unencodable() {
+                self.autosave_failed.insert(id, revision);
+                self.error = Some((path, strings(self.lang).encoding_unmappable.to_owned()));
+                continue;
+            }
             let Some(tab) = self.tabs.get_mut(index) else {
                 continue;
             };
@@ -2329,6 +2441,8 @@ impl Shell {
     fn set_lang(&mut self, lang: Lang) {
         self.lang = lang;
         self.prefs.lang = if lang == Lang::Zh { "zh" } else { "en" }.to_owned();
+        // The untitled name in the window title is localized; refresh it.
+        self.titled = None;
         self.persist();
     }
 
@@ -2466,6 +2580,25 @@ impl Shell {
             return;
         }
         let cmd = Modifiers::COMMAND;
+        // Segmented widgets own document-level history; consuming the keys
+        // here routes Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z through that stack instead
+        // of letting egui undo only the focused cell.
+        if !self.readonly
+            && self.active_tab().is_some_and(|tab| {
+                let id = editor::edit_id(tab.id);
+                editor::is_segmented(ctx, id) && editor::has_editor_focus(ctx, id)
+            })
+        {
+            let redo = ctx.input_mut(|input| {
+                input.consume_key(cmd, Key::Y) || input.consume_key(cmd | Modifiers::SHIFT, Key::Z)
+            });
+            let undo = !redo && ctx.input_mut(|input| input.consume_key(cmd, Key::Z));
+            if redo {
+                self.history(ctx, true);
+            } else if undo {
+                self.history(ctx, false);
+            }
+        }
         // Most specific first: `consume_key` ignores extra Shift and Alt.
         let (
             save_as,
@@ -2645,15 +2778,24 @@ impl Shell {
         if !(backward || forward) {
             return;
         }
-        if segmented
-            && !self.readonly
-            && let Some(changed) = editor::navigate_table(ctx, id, &mut tab.text, backward)
-        {
-            if changed {
-                tab.edited();
-                editor::feed_undo(ctx, id, &tab.text);
+        if segmented && !self.readonly {
+            let before_text = tab.text.clone();
+            let before_selection = editor::selection(ctx, id);
+            if let Some(changed) = editor::navigate_table(ctx, id, &mut tab.text, backward) {
+                if changed {
+                    let after_selection = editor::selection(ctx, id);
+                    tab.edited();
+                    editor::feed_undo(
+                        ctx,
+                        id,
+                        &before_text,
+                        before_selection,
+                        &tab.text,
+                        after_selection,
+                    );
+                }
+                return;
             }
-            return;
         }
         let selection = editor::selection(ctx, id);
         let table = commands::in_table(&tab.text, selection);
@@ -2702,17 +2844,19 @@ impl Shell {
             return;
         }
         let selection = editor::selection(ctx, id);
-        let Some(outcome) = commands::continue_block(&tab.text, selection) else {
+        let Some(outcome) = commands::continue_block(&tab.text, selection.clone()) else {
             return;
         };
         if !ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter)) {
             return;
         }
+        let before_text = tab.text.clone();
+        let after_selection = outcome.selection;
         tab.text = outcome.text;
         tab.edited();
-        editor::select_chars(ctx, id, outcome.selection, true);
+        editor::select_chars(ctx, id, after_selection.clone(), true);
         // The edit came from outside the TextEdit; tell its undo history.
-        editor::feed_undo(ctx, id, &tab.text);
+        editor::feed_undo(ctx, id, &before_text, selection, &tab.text, after_selection);
     }
 
     fn open_palette(&mut self) {
@@ -2875,7 +3019,7 @@ impl Shell {
         self.find.open = false;
         self.find.focus = false;
         if let Some(tab) = self.active_tab() {
-            editor::focus(ctx, editor::edit_id(tab.id));
+            editor::focus(ctx, tab);
         }
     }
 
@@ -3417,7 +3561,7 @@ impl Shell {
         if let Some(tab) = tab {
             // Find matches jump while the query field keeps the keyboard.
             if jump.is_some() && !self.find.open {
-                editor::focus(ui.ctx(), editor::edit_id(tab.id));
+                editor::focus(ui.ctx(), tab);
             }
             let page = editor::Page {
                 jump,
@@ -3705,12 +3849,23 @@ impl Shell {
                     None => return,
                 }
             };
+            let id = editor::edit_id(tab.id);
+            let before_text = tab.text.clone();
+            let before_selection = editor::selection(ctx, id);
             if editor::find::replace(&mut tab.text, &ranges, &self.find.replace) == 0 {
                 return;
             }
             tab.edited();
-            editor::text_replaced(ctx, editor::edit_id(tab.id), None);
-            editor::feed_undo(ctx, editor::edit_id(tab.id), &tab.text);
+            editor::text_replaced(ctx, id, None);
+            let after_selection = editor::selection(ctx, id);
+            editor::feed_undo(
+                ctx,
+                id,
+                &before_text,
+                before_selection,
+                &tab.text,
+                after_selection,
+            );
         }
         if every {
             self.find.current = 0;
@@ -4031,7 +4186,7 @@ impl Shell {
 
     /// Reopens a buffer from the recovery folder: in its file when that still
     /// exists, as a new document otherwise.
-    fn restore(&mut self, entry: tabs::Recovered) {
+    fn restore(&mut self, entry: tabs::Recovered, ctx: &egui::Context) {
         if let Some(path) = entry.path.filter(|path| path.is_file()) {
             let plain = tabs::plain(&path);
             self.open_file(path);
@@ -4044,10 +4199,17 @@ impl Shell {
             {
                 tab.text = entry.text;
                 tab.edited();
+                let id = tab.id;
+                // The old cursor, selection and undo history belong to the
+                // pre-recovery buffer.
+                editor::reset_state(ctx, editor::edit_id(id));
                 return;
             }
         }
         let mut tab = Tab::new(self.next_id);
+        if let Some(wake) = self.repaint_wake.clone() {
+            tab.set_wake(wake);
+        }
         self.next_id += 1;
         tab.text = entry.text;
         tab.edited();
@@ -4196,7 +4358,7 @@ impl Shell {
         self.palette.open = false;
         self.palette.focus = false;
         if let Some(tab) = self.active_tab() {
-            editor::focus(ctx, editor::edit_id(tab.id));
+            editor::focus(ctx, tab);
         }
     }
 
@@ -4660,8 +4822,7 @@ impl eframe::App for Shell {
         self.paste_image(ctx);
         if self.focus && ctx.input(|input| input.focused) {
             if let Some(tab) = self.active_tab() {
-                let id = editor::edit_id(tab.id);
-                editor::focus(ctx, id);
+                editor::focus(ctx, tab);
             }
             self.focus = false;
         }
@@ -5765,7 +5926,43 @@ mod tests {
         shell.close_other_tabs(4);
         let ids: Vec<u64> = shell.tabs.iter().map(|tab| tab.id).collect();
         assert_eq!(ids, vec![3, 4], "dirty other tab is not dropped");
-        assert!(matches!(shell.prompt, Some(Pending::Close(3))));
+        assert!(matches!(
+            shell.prompt,
+            Some(Pending::CloseOthers { keep: 4, id: 3 })
+        ));
+    }
+
+    #[test]
+    fn close_others_prompts_every_dirty_tab() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut t0 = Tab::new(1);
+        t0.text = "keep".into();
+        let mut t1 = Tab::new(2);
+        t1.text = "dirty one".into();
+        t1.edited();
+        let mut t2 = Tab::new(3);
+        t2.text = "dirty two".into();
+        t2.edited();
+        shell.tabs = vec![t0, t1, t2];
+        shell.active = Some(0);
+        let ctx = egui::Context::default();
+
+        shell.close_other_tabs(1);
+        assert!(matches!(
+            shell.prompt,
+            Some(Pending::CloseOthers { keep: 1, id: 2 })
+        ));
+        shell.resolve_prompt(&ctx);
+        assert!(matches!(
+            shell.prompt,
+            Some(Pending::CloseOthers { keep: 1, id: 3 })
+        ));
+        shell.resolve_prompt(&ctx);
+        assert!(shell.prompt.is_none());
+        assert_eq!(
+            shell.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(),
+            vec![1]
+        );
     }
 
     #[test]
@@ -6970,7 +7167,6 @@ mod tests {
         // Closing tab 0 while the prompt for tab 1 is open shifts tab 1 down.
         shell.remove_tab(0);
         assert_eq!(shell.prompted(), Some(0));
-        shell.tabs[0].discard();
         shell.resolve_prompt(&ctx);
         assert!(shell.tabs.is_empty());
 
@@ -7076,18 +7272,63 @@ mod tests {
         shell.prompt = Some(Pending::Delete(folder.clone()));
         let ctx = egui::Context::default();
 
-        // "Don't save" on the first tab keeps the prompt for the second.
-        shell.tabs[0].discard();
+        // "Don't save" on the first tab keeps the prompt for the second and
+        // leaves the first tab dirty until the delete actually happens.
+        let first_id = shell.tabs[0].id;
+        shell.discarded_prompt_tabs.insert(first_id);
         shell.resolve_prompt(&ctx);
         assert!(shell.prompt == Some(Pending::Delete(folder.clone())));
         assert!(shell.tree_delete.is_none());
+        assert!(
+            shell.tabs[0].is_dirty(),
+            "cancelling later keeps edits dirty"
+        );
 
-        shell.tabs[1].discard();
+        let second_id = shell.tabs[1].id;
+        shell.discarded_prompt_tabs.insert(second_id);
         shell.resolve_prompt(&ctx);
         assert!(shell.prompt.is_none());
         assert!(shell.tree_delete == Some(folder));
+        assert!(shell.tabs.iter().all(Tab::is_dirty));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conflict_dialog_requires_an_explicit_choice() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut tab = Tab::new(1);
+        tab.path = Some(PathBuf::from("draft.md"));
+        tab.text = "mine".into();
+        tab.edited();
+        shell.tabs.push(tab);
+        shell.active = Some(0);
+        shell.conflict = Some(PathBuf::from("draft.md"));
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        style::install(&ctx);
+        let tokens = shell.tokens();
+        dialogs_frame(&ctx, &mut shell, &tokens, vec![key_press(Key::Escape)]);
+        assert_eq!(
+            shell.conflict,
+            Some(PathBuf::from("draft.md")),
+            "Escape must not silently keep the local edits"
+        );
+    }
+
+    #[test]
+    fn switching_tabs_drops_a_pending_jump_and_language_refreshes_title() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.tabs = vec![Tab::new(1), Tab::new(2)];
+        shell.active = Some(0);
+        shell.jump = Some(editor::Jump::Range(0..1));
+        shell.activate(1);
+        assert!(shell.jump.is_none(), "a jump belongs to its tab");
+
+        let id = shell.tabs[0].id;
+        shell.titled = Some(id);
+        shell.set_lang(crate::i18n::Lang::Zh);
+        assert!(shell.titled.is_none(), "localized title refreshes");
     }
 
     #[test]
@@ -7110,6 +7351,36 @@ mod tests {
             });
         });
         assert!(shell.jump.is_some(), "the pending jump must survive");
+    }
+
+    #[test]
+    fn save_as_refuses_a_path_another_tab_already_has_open() {
+        let dir =
+            std::env::temp_dir().join(format!("sodamd-save-duplicate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let first = dir.join("first.md");
+        std::fs::write(&first, "original").expect("seed");
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(first.clone());
+        shell.new_file();
+        if let Some(tab) = shell.tabs.get_mut(1) {
+            tab.text = "second".into();
+            tab.edited();
+        }
+        shell.save_to(1, first.clone());
+        assert!(shell.error.is_some(), "saving onto an open path is refused");
+        assert_eq!(shell.tabs[1].text, "second");
+        assert!(shell.tabs[1].is_dirty());
+        assert!(
+            shell
+                .tabs
+                .get(1)
+                .and_then(|tab| tab.path.as_ref())
+                .is_none()
+        );
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "original");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -7184,12 +7455,16 @@ mod tests {
         shell.active = Some(0);
         shell.next_id = 2;
 
-        shell.restore(tabs::Recovered {
-            id: 7,
-            path: Some(binary.clone()),
-            name: "binary.md".to_owned(),
-            text: "recovered text".to_owned(),
-        });
+        let ctx = egui::Context::default();
+        shell.restore(
+            tabs::Recovered {
+                id: 7,
+                path: Some(binary.clone()),
+                name: "binary.md".to_owned(),
+                text: "recovered text".to_owned(),
+            },
+            &ctx,
+        );
         assert!(shell.error.is_some(), "the failed open is reported");
         assert_eq!(shell.tabs[0].text, "keep me");
         assert_eq!(shell.tabs.len(), 2);
@@ -7210,18 +7485,77 @@ mod tests {
         let plain = tabs::plain(&path);
 
         let mut shell = Shell::blank(sodamd_config::Preferences::default());
-        shell.restore(tabs::Recovered {
-            id: 7,
-            path: Some(path.clone()),
-            name: "note.md".to_owned(),
-            text: "recovered".to_owned(),
-        });
+        let ctx = egui::Context::default();
+        // The session may already have the file open with a caret and state.
+        shell.open_file(path.clone());
+        let id = editor::edit_id(shell.tabs[0].id);
+        editor::select_chars(&ctx, id, 2..2, true);
+        assert_eq!(editor::selection(&ctx, id), 2..2);
+        shell.restore(
+            tabs::Recovered {
+                id: 7,
+                path: Some(path.clone()),
+                name: "note.md".to_owned(),
+                text: "recovered".to_owned(),
+            },
+            &ctx,
+        );
         assert_eq!(shell.tabs.len(), 1);
         assert_eq!(shell.tabs[0].text, "recovered");
         assert_eq!(shell.tabs[0].path.as_deref(), Some(plain.as_path()));
         assert!(shell.tabs[0].is_dirty());
         assert!(shell.error.is_none());
+        assert_eq!(editor::selection(&ctx, id), 0..0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn segmented_external_rewrite_is_undoable_from_the_keyboard() {
+        let ctx = egui::Context::default();
+        fonts::install(&ctx);
+        let original = "| a | b |\n| --- | --- |\n| c | d |\n";
+        let (mut shell, id) = shell_with_tab(141, original);
+        let mut images = editor::images::Images::default();
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |_| {});
+        let c_char = original.chars().position(|ch| ch == 'c').unwrap();
+        editor::select_chars(&ctx, id, c_char..c_char + 1, true);
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |_| {});
+        assert_eq!(editor::selection(&ctx, id), c_char..c_char + 1);
+
+        shell.apply_command(&ctx, TextCommand::Wrap("**", "**"));
+        assert!(
+            shell.tabs[0].text.contains("**c**"),
+            "{}",
+            shell.tabs[0].text
+        );
+        let changed = shell.tabs[0].text.clone();
+        assert!(changed != original);
+        // The rewritten cell gets focus on the next drawn frame.
+        editor_frame(&ctx, &mut shell, &mut images, vec![], |_| {});
+
+        let ctrl = |key: egui::Key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![ctrl(egui::Key::Z)],
+            |_| {},
+        );
+        assert_eq!(shell.tabs[0].text, original);
+        editor_frame(
+            &ctx,
+            &mut shell,
+            &mut images,
+            vec![ctrl(egui::Key::Y)],
+            |_| {},
+        );
+        assert_eq!(shell.tabs[0].text, changed);
     }
 
     #[test]

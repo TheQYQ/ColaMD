@@ -29,7 +29,12 @@ pub fn outline(text: &str) -> Vec<Heading> {
     let mut i = front_matter_end(&lines);
 
     while i < lines.len() {
-        let line = lines[i];
+        let raw = lines[i];
+        // Container prefixes (`>`, list markers) hide the block start from the
+        // line scanner, so heading, fence, HTML and table checks run on the
+        // content after them. Paragraph/setext tracking stays on the raw line
+        // so `- item\n---` is still not a setext heading.
+        let line = strip_container_prefix(raw);
 
         if let Some(open) = fence {
             if open.closes(line) {
@@ -50,7 +55,7 @@ pub fn outline(text: &str) -> Vec<Heading> {
             continue;
         }
         if in_table {
-            if is_table_body_row(line) {
+            if is_table_body_row(raw) {
                 i += 1;
                 continue;
             }
@@ -91,9 +96,9 @@ pub fn outline(text: &str) -> Vec<Heading> {
             continue;
         }
         if paragraph_start.is_none()
-            && is_table_row(line)
+            && is_table_row(raw)
             && lines.get(i + 1).is_some_and(|next| {
-                is_table_delimiter(next) && table_cells(next).len() == table_cells(line).len()
+                is_table_delimiter(next) && table_cells(next).len() == table_cells(raw).len()
             })
         {
             // A GFM table starts at its header row, which cannot interrupt a
@@ -104,12 +109,12 @@ pub fn outline(text: &str) -> Vec<Heading> {
             i += 2;
             continue;
         }
-        if ends_paragraph(line, paragraph_start.is_some()) {
+        if ends_paragraph(raw, paragraph_start.is_some()) {
             paragraph_start = None;
             i += 1;
             continue;
         }
-        if can_be_setext_text(line) {
+        if can_be_setext_text(raw) {
             let start = paragraph_start.unwrap_or(i);
             if let Some((level, title)) = setext_heading(&lines, start, i) {
                 headings.push(Heading {
@@ -430,6 +435,51 @@ fn setext_underline_level(line: &str) -> Option<u8> {
     } else {
         None
     }
+}
+
+/// Strips leading blockquote and list-item container markers from `line`,
+/// returning the block content inside them.
+fn strip_container_prefix(mut line: &str) -> &str {
+    loop {
+        let spaces = line.bytes().take_while(|b| *b == b' ').count();
+        if spaces > 3 {
+            return line;
+        }
+        let rest = &line[spaces..];
+        if let Some(after) = rest.strip_prefix('>') {
+            line = after
+                .strip_prefix(' ')
+                .or_else(|| after.strip_prefix('\t'))
+                .unwrap_or(after);
+            continue;
+        }
+        if let Some(after) = strip_list_marker(rest) {
+            line = after;
+            continue;
+        }
+        return line;
+    }
+}
+
+/// Strips a bullet or ordered list marker plus one following space/tab.
+fn strip_list_marker(rest: &str) -> Option<&str> {
+    let bytes = rest.as_bytes();
+    let marker_len = match bytes.first()? {
+        b'-' | b'*' | b'+' => 1,
+        b'0'..=b'9' => {
+            let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+            if digits == 0 || digits > 9 || !matches!(bytes.get(digits), Some(b'.' | b')')) {
+                return None;
+            }
+            digits + 1
+        }
+        _ => return None,
+    };
+    let after = rest.get(marker_len..)?;
+    let after = after
+        .strip_prefix(' ')
+        .or_else(|| after.strip_prefix('\t'))?;
+    Some(after)
 }
 
 /// Whether a line can be the text of a setext heading. List items,
@@ -896,6 +946,63 @@ mod tests {
         assert_eq!(
             outline(text),
             vec![heading(1, "Title", 0), heading(2, "Sub", 3)]
+        );
+    }
+
+    #[test]
+    fn headings_inside_blockquotes_and_lists_are_found() {
+        let text = concat!(
+            "> # Quoted\n",
+            "\n",
+            "- # In list\n",
+            "\n",
+            "1. ## Ordered\n",
+            "\n",
+            "> - ### Nested\n",
+            "\n",
+            "  - #### Indented nested\n",
+            "\n",
+            "> * ##### Starred\n"
+        );
+        assert_eq!(
+            outline(text),
+            vec![
+                heading(1, "Quoted", 0),
+                heading(1, "In list", 2),
+                heading(2, "Ordered", 4),
+                heading(3, "Nested", 6),
+                heading(4, "Indented nested", 8),
+                heading(5, "Starred", 10),
+            ]
+        );
+    }
+
+    #[test]
+    fn containers_hide_fenced_code_and_html_headings() {
+        let text = concat!(
+            "> ```\n",
+            "> # hidden fence\n",
+            "> ```\n",
+            "> # shown quote heading\n",
+            "\n",
+            "- ```md\n",
+            "  # hidden list fence\n",
+            "  ```\n",
+            "  # shown list heading\n",
+            "\n",
+            "> <div>\n",
+            "> # hidden html\n",
+            "> </div>\n",
+            ">\n",
+            "> # shown after html\n"
+        );
+        assert_eq!(
+            outline(text),
+            vec![
+                heading(1, "shown quote heading", 3),
+                heading(1, "shown list heading", 8),
+                heading(1, "shown after html", 14),
+            ]
         );
     }
 

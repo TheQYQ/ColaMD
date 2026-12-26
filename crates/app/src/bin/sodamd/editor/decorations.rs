@@ -968,12 +968,24 @@ const CODE_LANGUAGES: &[&str] = &[
     "markdown",
 ];
 
+/// The result of rewriting a fenced code block's opening line.
+pub(crate) struct FenceRewrite {
+    /// The whole text after the rewrite.
+    pub text: String,
+    /// The rewritten opening line without its line ending.
+    pub line: Range<usize>,
+    /// Character count of the old opening line.
+    pub old_chars: usize,
+    /// Character count of the new opening line.
+    pub new_chars: usize,
+}
+
 /// Rewrites the language tag on a fenced code block's opening line.
 pub(crate) fn rewrite_fence_language(
     text: &str,
     block_start: usize,
     new_lang: &str,
-) -> Option<String> {
+) -> Option<FenceRewrite> {
     if block_start > text.len() || !text.is_char_boundary(block_start) {
         return None;
     }
@@ -997,9 +1009,16 @@ pub(crate) fn rewrite_fence_language(
     let indent = &line[..indent_len];
     let fence: String = std::iter::repeat_n(fence_ch, fence_len).collect();
     let replacement = format!("{indent}{fence}{}", new_lang.trim());
+    let old_chars = line.chars().count();
+    let new_chars = replacement.chars().count();
     let mut out = text.to_owned();
     out.replace_range(block_start..line_end, &replacement);
-    Some(out)
+    Some(FenceRewrite {
+        text: out,
+        line: block_start..line_end,
+        old_chars,
+        new_chars,
+    })
 }
 
 /// Draws top-right controls on each fenced code block: a clickable language
@@ -1007,6 +1026,7 @@ pub(crate) fn rewrite_fence_language(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn code_block_controls(
     ui: &mut Ui,
+    scope: eframe::egui::Id,
     origin: Pos2,
     galley: &Galley,
     spans: &[Span],
@@ -1033,7 +1053,7 @@ pub(crate) fn code_block_controls(
             continue;
         };
         let block_screen = row.translate(origin.to_vec2()).expand2(vec2(pad, 0.0));
-        let copied_id = ui.id().with(("code-copied", block.range.start));
+        let copied_id = scope.with(("code-copied", block.range.start));
         let just_copied = ui
             .ctx()
             .data(|data| data.get_temp::<f64>(copied_id))
@@ -1042,12 +1062,19 @@ pub(crate) fn code_block_controls(
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
+        let copied_t = ui.ctx().animate_bool_with_time_and_easing(
+            scope.with(("code-copied-motion", block.range.start)),
+            just_copied,
+            tokens.motion.normal,
+            eframe::egui::emath::easing::cubic_out,
+        );
         let block_hovered = hover_pos.is_some_and(|pos| block_screen.contains(pos));
         let top = origin.y + row.top() + tokens.control.space_xs;
         let mut cursor_right = origin.x + width + pad - inset;
 
-        if block_hovered || just_copied {
-            let label = if just_copied {
+        if block_hovered || copied_t > 0.0 {
+            let showing_copied = just_copied || (!block_hovered && copied_t > 0.0);
+            let label = if showing_copied {
                 copied_label
             } else {
                 copy_label
@@ -1060,29 +1087,31 @@ pub(crate) fn code_block_controls(
             let chip_size = vec2(text_size.x + padding * 2.0, text_size.y + padding * 2.0);
             let copy_rect =
                 Rect::from_min_size(Pos2::new(cursor_right - chip_size.x, top), chip_size);
-            let copy_id = ui.id().with(("code-copy", block.range.start));
+            let copy_id = scope.with(("code-copy", block.range.start));
             let response = ui
                 .interact(copy_rect, copy_id, eframe::egui::Sense::click())
                 .on_hover_cursor(eframe::egui::CursorIcon::PointingHand);
+            let alpha = if block_hovered { 1.0 } else { copied_t };
             let bg = if response.hovered() {
                 style::color(tokens.colors.surface_alt)
             } else {
                 style::color(tokens.colors.inline_code_bg)
             };
-            let fg = if just_copied {
+            let fg = if showing_copied {
                 style::color(tokens.colors.accent_text)
             } else if response.hovered() {
                 style::color(tokens.colors.text)
             } else {
                 style::color(tokens.colors.text_muted)
             };
-            ui.painter().rect_filled(copy_rect, Rounding::same(4.0), bg);
+            ui.painter()
+                .rect_filled(copy_rect, Rounding::same(4.0), style::fade_color(bg, alpha));
             ui.painter().text(
                 copy_rect.center(),
                 Align2::CENTER_CENTER,
                 label,
                 font.clone(),
-                fg,
+                style::fade_color(fg, alpha),
             );
             if response.clicked() {
                 ui.ctx().copy_text(block.code.clone());
@@ -1120,8 +1149,8 @@ pub(crate) fn code_block_controls(
                     color,
                 );
             } else {
-                let lang_id = ui.id().with(("code-lang", block.range.start));
-                let popup_id = ui.id().with(("code-lang-popup", block.range.start));
+                let lang_id = scope.with(("code-lang", block.range.start));
+                let popup_id = scope.with(("code-lang-popup", block.range.start));
                 let lang_resp = ui
                     .interact(chip, lang_id, eframe::egui::Sense::click())
                     .on_hover_cursor(eframe::egui::CursorIcon::PointingHand)
@@ -1817,18 +1846,18 @@ mod tests {
     #[test]
     fn rewrite_fence_language_updates_adds_and_clears_language() {
         let tagged = "```rust\nfn main() {}\n```\n";
+        let rewritten = rewrite_fence_language(tagged, 0, "python").expect("rewrite");
+        assert_eq!(rewritten.text, "```python\nfn main() {}\n```\n");
+        assert_eq!(rewritten.line, 0..7);
+        assert_eq!((rewritten.old_chars, rewritten.new_chars), (7, 9));
         assert_eq!(
-            rewrite_fence_language(tagged, 0, "python").as_deref(),
-            Some("```python\nfn main() {}\n```\n")
-        );
-        assert_eq!(
-            rewrite_fence_language(tagged, 0, "").as_deref(),
-            Some("```\nfn main() {}\n```\n")
+            rewrite_fence_language(tagged, 0, "").map(|rewrite| rewrite.text),
+            Some("```\nfn main() {}\n```\n".to_owned())
         );
         let untagged = "  ~~~\nhi\n  ~~~\n";
         assert_eq!(
-            rewrite_fence_language(untagged, 0, "bash").as_deref(),
-            Some("  ~~~bash\nhi\n  ~~~\n")
+            rewrite_fence_language(untagged, 0, "bash").map(|rewrite| rewrite.text),
+            Some("  ~~~bash\nhi\n  ~~~\n".to_owned())
         );
     }
 

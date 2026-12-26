@@ -7,7 +7,7 @@ pub mod media;
 pub mod tree_ops;
 pub mod watcher;
 
-pub use encoding::{DetectedEncoding, decode_file, encode_text};
+pub use encoding::{DetectedEncoding, decode_file, encode_text, unencodable};
 pub use io::{atomic_write, read_text_file};
 pub use media::{
     IMAGE_EXTENSIONS, Quarantine, assets_dir, import_image, is_image_file, list_images,

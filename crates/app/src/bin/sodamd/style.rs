@@ -15,6 +15,38 @@ pub fn color(c: Rgba8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
 }
 
+/// A token color blended toward another, for hover and selection fades.
+pub fn blend(from: Rgba8, to: Rgba8, t: f32) -> Color32 {
+    color(from.mix(to, t.clamp(0.0, 1.0)))
+}
+
+/// A token color with its alpha scaled by an animation progress.
+pub fn fade(c: Rgba8, t: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(
+        c.r,
+        c.g,
+        c.b,
+        (c.a as f32 * t.clamp(0.0, 1.0)).round() as u8,
+    )
+}
+
+/// An egui color with its alpha scaled by an animation progress.
+pub fn fade_color(c: Color32, t: f32) -> Color32 {
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    Color32::from_rgba_unmultiplied(r, g, b, (a as f32 * t.clamp(0.0, 1.0)).round() as u8)
+}
+
+/// A smooth 0..1 hover/focus transition driven by egui's animation manager.
+/// The id must be stable for the widget across frames.
+pub fn motion(ctx: &egui::Context, id: egui::Id, active: bool, tokens: &Tokens) -> f32 {
+    ctx.animate_bool_with_time_and_easing(
+        id.with("motion"),
+        active,
+        tokens.motion.fast,
+        egui::emath::easing::cubic_out,
+    )
+}
+
 /// The one action a dialog or page is about. It carries the brand accent, so
 /// the app's colour is where the user acts, not only where something is
 /// selected; the darker `error` keeps the alert meaning to itself.
@@ -189,6 +221,8 @@ pub fn style(tokens: &Tokens) -> Style {
     style.spacing.interact_size = egui::vec2(k.hit_min, k.menu_item_height);
     style.spacing.menu_margin = Margin::same(6.0);
     style.spacing.window_margin = Margin::same(k.space_lg);
+    // Area fade-in and built-in widget animations share the motion token.
+    style.animation_time = tokens.motion.normal;
     // A thin floating bar in the text color instead of egui's solid gray one.
     style.spacing.scroll = egui::style::ScrollStyle {
         floating: true,

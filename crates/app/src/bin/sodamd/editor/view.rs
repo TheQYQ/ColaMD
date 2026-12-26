@@ -172,6 +172,35 @@ fn document_spans(
     parsed
 }
 
+/// Document shape cached per revision: tables, non-table segments and the
+/// virtual item list. Building them parses/scans the whole buffer, so they
+/// must not be rebuilt on every scroll or cursor frame.
+#[derive(Clone)]
+struct DocumentScan {
+    revision: u64,
+    tables: Arc<Vec<table_model::TableBlock>>,
+    items: Arc<Vec<VirtualItem>>,
+}
+
+fn document_scan(ctx: &egui::Context, id: egui::Id, tab: &Tab) -> Arc<DocumentScan> {
+    let cache_id = id.with("document-scan");
+    if let Some(cached) = ctx.data(|data| data.get_temp::<Arc<DocumentScan>>(cache_id))
+        && cached.revision == tab.revision
+    {
+        return cached;
+    }
+    let tables = table_model::tables(&tab.text);
+    let ranges = segments_without_tables(tab.text.len(), &tables);
+    let items = virtual_items(&tab.text, &ranges, &tables);
+    let scan = Arc::new(DocumentScan {
+        revision: tab.revision,
+        tables: Arc::new(tables),
+        items: Arc::new(items),
+    });
+    ctx.data_mut(|data| data.insert_temp(cache_id, scan.clone()));
+    scan
+}
+
 /// Stores already-parsed spans produced by `TextEdit`'s layouter during a
 /// keystroke frame so `parse_spans` and `syntax::highlight` do not run twice.
 fn store_reparsed_spans(
@@ -382,13 +411,30 @@ fn text_view(
     if grid.segmented
         && !page.readonly
         && !page.source
-        && let Some((changed, _)) = table_grid::consume_tab(ui.ctx(), id, &mut tab.text)
-        && changed
+        && ui.input(|input| input.key_pressed(eframe::egui::Key::Tab))
     {
-        tab.edited();
+        let before_text = tab.text.clone();
+        let before_selection = grid.selection.clone().unwrap_or(0..0);
+        if let Some((changed, _)) = table_grid::consume_tab(ui.ctx(), id, &mut tab.text)
+            && changed
+        {
+            let after_selection = table_grid::load_state(ui.ctx(), id)
+                .selection
+                .unwrap_or_else(|| before_selection.clone());
+            tab.edited();
+            feed_undo(
+                ui.ctx(),
+                id,
+                &before_text,
+                before_selection,
+                &tab.text,
+                after_selection,
+            );
+            grid = table_grid::load_state(ui.ctx(), id);
+        }
     }
-    let tables = table_model::tables(&tab.text);
-    if !page.source && !tables.is_empty() {
+    let scan = document_scan(ui.ctx(), id, tab);
+    if !page.source && !scan.tables.is_empty() {
         if !grid.segmented {
             // A selection requested before the first segmented frame, or the
             // whole-text caret, moves onto the segment or cell widget that
@@ -409,9 +455,7 @@ fn text_view(
         }
         grid.segmented = true;
         table_grid::store_state(ui.ctx(), id, grid.clone());
-        segmented_view(
-            ui, tab, tokens, font_size, page, images, width, tables, grid,
-        );
+        segmented_view(ui, tab, tokens, font_size, page, images, width, scan, grid);
         return;
     }
     if grid.segmented {
@@ -423,6 +467,9 @@ fn text_view(
         }
         table_grid::invalidate(ui.ctx(), id, None);
         grid = table_grid::load_state(ui.ctx(), id);
+        // A pending pick from the segmented widgets must not outrank the
+        // caret in the plain page after a source-mode round trip.
+        grid.pending = None;
     }
     grid.segmented = false;
     table_grid::store_state(ui.ctx(), id, grid);
@@ -434,11 +481,11 @@ fn text_view(
     let pictures = if source {
         Pictures::default()
     } else {
-        pictures(
+        pictures_cached(
             ui.ctx(),
             &tab.text,
             tab.path.as_deref(),
-            &spans.spans,
+            &image_cache(ui.ctx(), id, tab, &spans.spans),
             width,
             tokens,
             images,
@@ -448,7 +495,10 @@ fn text_view(
     let formulas = if source {
         Formulas::default()
     } else {
-        formulas(ui, &tab.text, &spans.spans, tokens, font_size, &reveal)
+        formulas_cached(
+            &formula_cache(ui, id, tab, &spans.spans, tokens, font_size),
+            &reveal,
+        )
     };
     let focus = page.focus;
     let mut reserved = pictures.rows.clone();
@@ -542,8 +592,9 @@ fn text_view(
         .layouter(&mut layouter)
         .show(ui);
     drop(layouter);
+    let changed = !page.readonly && view.response.changed();
     let mut spans = spans;
-    if !page.readonly && view.response.changed() {
+    if changed {
         tab.edited();
         // Reuse the spans the layouter already computed on this keystroke frame.
         spans = match reparsed {
@@ -579,80 +630,70 @@ fn text_view(
     } else {
         ui.data_mut(|data| data.remove::<usize>(seen));
     }
-    draw_pictures(
-        ui,
-        &view.galley,
-        view.galley_pos,
-        &pictures.drawn,
-        width,
-        tokens,
-        images,
-    );
-    draw_formulas(
-        ui,
-        &view.galley,
-        view.galley_pos,
-        &formulas.drawn,
-        width,
-        tokens,
-        font_size,
-    );
-    if !source {
-        let s = crate::strings(page.lang);
-        if let Some((block_start, new_lang)) = decorations::code_block_controls(
+    if !changed {
+        draw_pictures(
             ui,
-            view.galley_pos,
             &view.galley,
-            &spans.spans,
+            view.galley_pos,
+            &pictures.drawn,
             width,
             tokens,
-            s.copy_code,
-            s.copied_code,
-            s.code_language_plain,
-            s.code_language_hint,
-            page.readonly,
-        ) && let Some(updated) =
-            decorations::rewrite_fence_language(&tab.text, block_start, &new_lang)
-        {
-            tab.text = updated;
-            tab.edited();
-            feed_undo(ui.ctx(), id, &tab.text);
+            images,
+        );
+        draw_formulas(
+            ui,
+            &view.galley,
+            view.galley_pos,
+            &formulas.drawn,
+            width,
+            tokens,
+            font_size,
+        );
+        if !source {
+            let s = crate::strings(page.lang);
+            if let Some((block_start, new_lang)) = decorations::code_block_controls(
+                ui,
+                id,
+                view.galley_pos,
+                &view.galley,
+                &spans.spans,
+                width,
+                tokens,
+                s.copy_code,
+                s.copied_code,
+                s.code_language_plain,
+                s.code_language_hint,
+                page.readonly,
+            ) && let Some(rewrite) =
+                decorations::rewrite_fence_language(&tab.text, block_start, &new_lang)
+            {
+                let old_line = char_index(&tab.text, rewrite.line.start)
+                    ..char_index(&tab.text, rewrite.line.end);
+                let selection = char_selection(ui.ctx(), id);
+                let adjusted = adjust_range_for_rewrite(
+                    selection.clone(),
+                    old_line,
+                    rewrite.old_chars,
+                    rewrite.new_chars,
+                );
+                let before_text = tab.text.clone();
+                tab.text = rewrite.text;
+                tab.edited();
+                store_page_cursor(ui.ctx(), id, adjusted.clone());
+                feed_undo(ui.ctx(), id, &before_text, selection, &tab.text, adjusted);
+            }
         }
     }
     let clip = ui.clip_rect();
-    tab.caret_rect = if view.response.has_focus()
-        && let Some(cr) = view.cursor_range
-    {
-        Some(
-            view.galley
-                .pos_from_ccursor(cr.primary.ccursor)
-                .translate(view.galley_pos.to_vec2()),
-        )
-    } else {
-        None
-    };
-    tab.selection_rect = if view.response.has_focus()
-        && let Some(cr) = view.cursor_range
-    {
-        let (lo, hi) = if cr.primary.ccursor.index <= cr.secondary.ccursor.index {
-            (cr.primary, cr.secondary)
-        } else {
-            (cr.secondary, cr.primary)
-        };
-        if lo.ccursor.index < hi.ccursor.index {
-            let rect = view
-                .galley
-                .pos_from_ccursor(lo.ccursor)
-                .union(view.galley.pos_from_ccursor(hi.ccursor))
-                .translate(view.galley_pos.to_vec2())
-                .intersect(clip);
-            (rect.is_positive()).then_some(rect)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let (caret, selection, _) = edit_cursor_rects(
+        view.response.has_focus(),
+        view.cursor_range,
+        &view.galley,
+        view.galley_pos,
+        clip,
+    );
+    tab.caret_rect = caret;
+    tab.selection_rect = selection;
     let top_char = view
         .galley
         .cursor_from_pos(egui::vec2(0.0, (clip.top() - view.galley_pos.y).max(0.0)))
@@ -672,31 +713,25 @@ fn text_view(
     // A task item's box is chrome, not text: a click on it flips the source
     // instead of only placing the caret.
     if view.response.clicked()
-        && let Some(pointer) = ui.ctx().pointer_interact_pos()
+        && !page.readonly
+        && !changed
+        && let Some(range) =
+            clicked_task_box(ui, &view.galley, view.galley_pos, &spans.spans, &tab.text)
     {
-        let at = byte_at(
+        let before_text = tab.text.clone();
+        let before_selection = char_selection(ui.ctx(), id);
+        let checked = &tab.text[range.clone()] != "[ ]";
+        tab.text
+            .replace_range(range, if checked { "[ ]" } else { "[x]" });
+        tab.edited();
+        feed_undo(
+            ui.ctx(),
+            id,
+            &before_text,
+            before_selection.clone(),
             &tab.text,
-            view.galley
-                .cursor_from_pos(pointer - view.galley_pos)
-                .ccursor
-                .index,
+            before_selection,
         );
-        if !page.readonly
-            && let Some(span) = spans
-                .spans
-                .iter()
-                .find(|span| span.style.task.is_some() && span.range.contains(&at))
-            && let Some(checked) = tab
-                .text
-                .get(span.range.end - 3..span.range.end)
-                .and_then(|box_| matches!(box_, "[ ]" | "[x]" | "[X]").then_some(box_ != "[ ]"))
-        {
-            let range = span.range.end - 3..span.range.end;
-            tab.text
-                .replace_range(range, if checked { "[ ]" } else { "[x]" });
-            tab.edited();
-            feed_undo(ui.ctx(), id, &tab.text);
-        }
     }
     if let Some((start, _)) = target {
         // pos_from_ccursor is in galley space; scroll_to_rect wants screen space.
@@ -729,6 +764,200 @@ fn segments_without_tables(
         out.push(at..text_len);
     }
     out
+}
+
+/// Character ranges of every editable widget in a segmented document:
+/// segments between tables and table cell contents, in document order.
+fn widget_ranges(text: &str, tables: &[table_model::TableBlock]) -> Vec<Range<usize>> {
+    let mut ranges: Vec<Range<usize>> = segments_without_tables(text.len(), tables)
+        .into_iter()
+        .map(|range| char_index(text, range.start)..char_index(text, range.end))
+        .collect();
+    for table in tables {
+        for (_, _, cell) in table.editable_cells() {
+            ranges.push(char_index(text, cell.content.start)..char_index(text, cell.content.end));
+        }
+    }
+    ranges.sort_by_key(|range| range.start);
+    ranges
+}
+
+/// The editable cell a table byte position belongs to, snapping positions on
+/// pipes, the delimiter row or the table's final line ending.
+fn table_cell_at_byte(
+    text: &str,
+    tables: &[table_model::TableBlock],
+    byte: usize,
+) -> Option<Range<usize>> {
+    for table in tables {
+        if byte < table.range.start || byte > table.range.end {
+            continue;
+        }
+        let row = if table.header.range.contains(&byte) || table.delimiter.range.contains(&byte) {
+            &table.header
+        } else if let Some(row) = table.body.iter().find(|row| row.range.contains(&byte)) {
+            row
+        } else {
+            table.body.last().unwrap_or(&table.header)
+        };
+        let at_end = byte >= row.range.end;
+        let cell = if at_end {
+            row.cells.last()
+        } else {
+            row.cells.first()
+        };
+        if let Some(cell) = cell {
+            let at = char_index(text, cell.content.start);
+            let end = char_index(text, cell.content.end);
+            return Some(if at_end { end..end } else { at..at });
+        }
+    }
+    None
+}
+
+/// Clamps a document-char range to one editable widget of a segmented view.
+/// Positions outside every widget (table pipes, blank gaps, the document
+/// edge) snap to the table cell or nearest widget a caret can live in.
+fn snap_segmented_range(
+    text: &str,
+    tables: &[table_model::TableBlock],
+    range: Range<usize>,
+) -> Option<Range<usize>> {
+    let widgets = widget_ranges(text, tables);
+    if widgets.is_empty() {
+        return None;
+    }
+    if widgets
+        .iter()
+        .any(|widget| widget.start <= range.start && range.end <= widget.end)
+    {
+        return Some(range);
+    }
+    let anchor = range.start.min(text.chars().count());
+    if let Some(widget) = widgets
+        .iter()
+        .find(|widget| widget.start <= anchor && anchor <= widget.end)
+    {
+        let start = anchor.max(widget.start);
+        let end = range.end.max(start).min(widget.end);
+        return Some(start..end);
+    }
+    let byte = byte_at(text, anchor);
+    if let Some(cell) = table_cell_at_byte(text, tables, byte) {
+        return Some(cell.start..cell.start);
+    }
+    widgets
+        .iter()
+        .min_by_key(|widget| {
+            if anchor < widget.start {
+                widget.start - anchor
+            } else {
+                anchor - widget.end
+            }
+        })
+        .map(|widget| {
+            let at = anchor.clamp(widget.start, widget.end);
+            at..at
+        })
+}
+
+/// The widget a focus/select-all request should target in segmented mode.
+fn segmented_target_widget(
+    text: &str,
+    tables: &[table_model::TableBlock],
+    state: &table_grid::GridState,
+) -> Option<Range<usize>> {
+    let widgets = widget_ranges(text, tables);
+    let anchor = state
+        .active_range
+        .as_ref()
+        .map(|range| range.start)
+        .or_else(|| state.selection.as_ref().map(|range| range.start));
+    anchor
+        .and_then(|anchor| {
+            widgets
+                .iter()
+                .find(|widget| widget.start <= anchor && anchor <= widget.end)
+                .cloned()
+        })
+        .or_else(|| widgets.first().cloned())
+}
+
+/// Adjusts a document-char range across a rewrite of `old_line` (chars) that
+/// changes its character length from `old_chars` to `new_chars`.
+fn adjust_range_for_rewrite(
+    range: Range<usize>,
+    old_line: Range<usize>,
+    old_chars: usize,
+    new_chars: usize,
+) -> Range<usize> {
+    let delta = new_chars as isize - old_chars as isize;
+    let adjust = |index: usize| -> usize {
+        if index < old_line.start {
+            index
+        } else if index >= old_line.end {
+            (index as isize + delta).max(0) as usize
+        } else {
+            old_line.start + (index - old_line.start).min(new_chars)
+        }
+    };
+    adjust(range.start)..adjust(range.end)
+}
+
+/// Caret and clipped selection rectangles of a focused `TextEdit`, and the
+/// widget-local cursor index backing typewriter tracking.
+pub(super) fn edit_cursor_rects(
+    focused: bool,
+    cursor_range: Option<eframe::egui::text_selection::CursorRange>,
+    galley: &Galley,
+    galley_pos: Pos2,
+    clip: Rect,
+) -> (Option<Rect>, Option<Rect>, Option<usize>) {
+    if !focused {
+        return (None, None, None);
+    }
+    let Some(cr) = cursor_range else {
+        return (None, None, None);
+    };
+    let caret = galley
+        .pos_from_ccursor(cr.primary.ccursor)
+        .translate(galley_pos.to_vec2());
+    let (lo, hi) = if cr.primary.ccursor.index <= cr.secondary.ccursor.index {
+        (cr.primary, cr.secondary)
+    } else {
+        (cr.secondary, cr.primary)
+    };
+    let selection = if lo.ccursor.index < hi.ccursor.index {
+        let rect = galley
+            .pos_from_ccursor(lo.ccursor)
+            .union(galley.pos_from_ccursor(hi.ccursor))
+            .translate(galley_pos.to_vec2())
+            .intersect(clip);
+        rect.is_positive().then_some(rect)
+    } else {
+        None
+    };
+    (Some(caret), selection, Some(cr.primary.ccursor.index))
+}
+
+/// The `[ ]`/`[x]` byte range of a task box clicked in `galley`.
+fn clicked_task_box(
+    ui: &Ui,
+    galley: &Galley,
+    galley_pos: Pos2,
+    spans: &[markdown::Span],
+    text: &str,
+) -> Option<Range<usize>> {
+    let pointer = ui.ctx().pointer_interact_pos()?;
+    let at = byte_at(
+        text,
+        galley.cursor_from_pos(pointer - galley_pos).ccursor.index,
+    );
+    let span = spans
+        .iter()
+        .find(|span| span.style.task.is_some() && span.range.contains(&at))?;
+    let range = span.range.end.checked_sub(3)?..span.range.end;
+    matches!(text.get(range.clone())?, "[ ]" | "[x]" | "[X]").then_some(range)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1077,24 +1306,22 @@ fn segmented_view(
     page: &Page,
     images: &mut Images,
     width: f32,
-    tables: Vec<table_model::TableBlock>,
+    scan: Arc<DocumentScan>,
     mut grid: GridState,
 ) {
     let id = edit_id(tab.id);
     let spans = document_spans(ui.ctx(), id, tab, false);
-    let ranges = segments_without_tables(tab.text.len(), &tables);
+    let tables = scan.tables.as_slice();
+    let items = scan.items.as_slice();
     let revision = tab.revision;
     let pass = ui.ctx().cumulative_pass_nr();
     let mut replacements: Vec<(Range<usize>, String)> = Vec::new();
     let document_spans = spans;
-    let items = virtual_items(&tab.text, &ranges, &tables);
     let mut cache = ui
         .data(|data| data.get_temp::<VirtualCache>(virtual_cache_id(id)))
         .unwrap_or_default();
-    cache.prepare(
-        &tab.text, &items, &tables, tokens, font_size, width, revision,
-    );
-    let jump = page.jump.as_ref().map(|jump| {
+    cache.prepare(&tab.text, items, tables, tokens, font_size, width, revision);
+    let jump = page.jump.as_ref().and_then(|jump| {
         let range = match jump {
             Jump::Line(line) => {
                 let start = line_start(&tab.text, *line);
@@ -1104,10 +1331,11 @@ fn segmented_view(
                 char_index(&tab.text, range.start)..char_index(&tab.text, range.end)
             }
         };
-        table_grid::PendingSelection {
+        let range = snap_segmented_range(&tab.text, tables, range)?;
+        Some(table_grid::PendingSelection {
             range,
             focus: page.found.is_none(),
-        }
+        })
     });
     if let Some(jump) = jump {
         cache.scroll = Some(VirtualScroll {
@@ -1164,6 +1392,18 @@ fn segmented_view(
     let mut visible_range: Option<(usize, usize)> = None;
     let mut selection_rect: Option<Rect> = None;
     let mut caret_rect: Option<Rect> = None;
+    let mut caret_char: Option<usize> = None;
+    let selection_before = grid.selection.clone().unwrap_or(0..0);
+    let render_key = id.with("segment-render-caches");
+    let mut render_caches = ui
+        .data(|data| data.get_temp::<SegmentRenderCaches>(render_key))
+        .unwrap_or_default();
+    if render_caches.revision != revision {
+        render_caches = SegmentRenderCaches {
+            revision,
+            ..SegmentRenderCaches::default()
+        };
+    }
 
     for (index, item) in items.iter().enumerate() {
         let top = ui.cursor().top();
@@ -1216,6 +1456,9 @@ fn segmented_view(
                     &mut replacements,
                     &mut selection_rect,
                     &mut caret_rect,
+                    &mut caret_char,
+                    revision,
+                    &mut render_caches,
                 ) {
                     target_rect = Some(rect);
                 }
@@ -1236,10 +1479,16 @@ fn segmented_view(
                     pending.as_ref(),
                     page.readonly,
                     page.lang,
+                    page.found.as_ref(),
+                    page.focus,
+                    &document_spans.links,
                 );
                 if let Some(action) = output.action {
                     table_action = Some((table.range.start, action));
                 }
+                selection_rect = selection_rect.or(output.selection_rect);
+                caret_rect = caret_rect.or(output.caret_rect);
+                caret_char = caret_char.or(output.caret_char);
                 for edit in output.edits {
                     replacements.push((edit.range, edit.encoded));
                 }
@@ -1263,6 +1512,19 @@ fn segmented_view(
     }
 
     let edited = !replacements.is_empty();
+    if edited {
+        let after_selection = grid
+            .selection
+            .clone()
+            .unwrap_or_else(|| selection_before.clone());
+        table_grid::record_replacements(
+            &mut grid,
+            &tab.text,
+            &replacements,
+            selection_before.clone(),
+            after_selection,
+        );
+    }
     replacements.sort_by(|a, b| b.0.start.cmp(&a.0.start).then(b.0.end.cmp(&a.0.end)));
     for (range, text) in replacements {
         if tab.text.get(range.clone()).is_some() {
@@ -1272,33 +1534,51 @@ fn segmented_view(
     if tab.revision == revision && edited {
         tab.edited();
     }
+    // A pending selection belongs to this frame's widgets; clear it before a
+    // toolbar action may request a fresh one through `invalidate`.
+    grid.pending = None;
     if let Some((table_start, action)) = table_action {
+        table_grid::store_state(ui.ctx(), id, grid.clone());
         let fallback = char_index(&tab.text, table_start);
         let sel = grid.selection.clone().unwrap_or(fallback..fallback);
         let outcome = match action {
-            table_grid::TableToolbarAction::AddRow => {
-                crate::commands::table_edit(&tab.text, sel, crate::commands::TableEdit::RowBelow)
-            }
-            table_grid::TableToolbarAction::DeleteRow => {
-                crate::commands::table_edit(&tab.text, sel, crate::commands::TableEdit::DeleteRow)
-            }
-            table_grid::TableToolbarAction::AddColumn => {
-                crate::commands::table_edit(&tab.text, sel, crate::commands::TableEdit::ColumnAfter)
-            }
+            table_grid::TableToolbarAction::AddRow => crate::commands::table_edit(
+                &tab.text,
+                sel.clone(),
+                crate::commands::TableEdit::RowBelow,
+            ),
+            table_grid::TableToolbarAction::DeleteRow => crate::commands::table_edit(
+                &tab.text,
+                sel.clone(),
+                crate::commands::TableEdit::DeleteRow,
+            ),
+            table_grid::TableToolbarAction::AddColumn => crate::commands::table_edit(
+                &tab.text,
+                sel.clone(),
+                crate::commands::TableEdit::ColumnAfter,
+            ),
             table_grid::TableToolbarAction::DeleteColumn => crate::commands::table_edit(
                 &tab.text,
-                sel,
+                sel.clone(),
                 crate::commands::TableEdit::DeleteColumn,
             ),
             table_grid::TableToolbarAction::Align(align) => {
-                crate::commands::align_column(&tab.text, sel, align)
+                crate::commands::align_column(&tab.text, sel.clone(), align)
             }
         };
         if let Some(outcome) = outcome {
+            let before_text = tab.text.clone();
             tab.text = outcome.text;
             tab.edited();
-            table_grid::invalidate(ui.ctx(), id, Some(outcome.selection));
-            feed_undo(ui.ctx(), id, &tab.text);
+            table_grid::invalidate(ui.ctx(), id, Some(outcome.selection.clone()));
+            feed_undo(
+                ui.ctx(),
+                id,
+                &before_text,
+                sel,
+                &tab.text,
+                outcome.selection,
+            );
             grid = table_grid::load_state(ui.ctx(), id);
         }
     }
@@ -1309,6 +1589,18 @@ fn segmented_view(
     });
     tab.selection_rect = selection_rect;
     tab.caret_rect = caret_rect;
+    if page.typewriter {
+        let seen = egui::Id::new(("typewriter", id));
+        if let (Some(rect), Some(at)) = (caret_rect, caret_char) {
+            let last: Option<usize> = ui.data(|data| data.get_temp(seen));
+            if last != Some(at) {
+                ui.data_mut(|data| data.insert_temp(seen, at));
+                ui.scroll_to_rect(rect, Some(Align::Center));
+            }
+        }
+    } else {
+        ui.data_mut(|data| data.remove::<usize>(egui::Id::new(("typewriter", id))));
+    }
     let mut keep_scrolling = false;
     if let Some(rect) = target_rect
         && let Some(scroll) = cache.scroll.as_mut()
@@ -1335,7 +1627,7 @@ fn segmented_view(
         cache.scroll = None;
     }
     ui.data_mut(|data| data.insert_temp(virtual_cache_id(id), cache));
-    grid.pending = None;
+    ui.data_mut(|data| data.insert_temp(render_key, render_caches));
     table_grid::store_state(ui.ctx(), id, grid);
 }
 
@@ -1358,6 +1650,9 @@ fn segment_editor(
     replacements: &mut Vec<(Range<usize>, String)>,
     selection_rect: &mut Option<Rect>,
     caret_rect: &mut Option<Rect>,
+    caret_char: &mut Option<usize>,
+    revision: u64,
+    render_caches: &mut SegmentRenderCaches,
 ) -> Option<Rect> {
     let original = &tab.text[global.clone()];
     let global_start = char_index(&tab.text, global.start);
@@ -1393,9 +1688,11 @@ fn segment_editor(
         state.clone().store(ui.ctx(), widget_id);
     }
 
-    let local_spans: Vec<_> = all_spans
+    let span_start = all_spans.partition_point(|span| span.range.end <= global.start);
+    let local_spans: Vec<_> = all_spans[span_start..]
         .iter()
-        .filter(|span| span.range.start < global.end && global.start < span.range.end)
+        .take_while(|span| span.range.start < global.end)
+        .filter(|span| global.start < span.range.end)
         .filter_map(|span| {
             Some(markdown::Span {
                 range: span.range.start.saturating_sub(global.start)
@@ -1420,17 +1717,45 @@ fn segment_editor(
     } else {
         original.len()..original.len()
     };
-    let pictures = pictures(
+    let segment_key = (global.start, global.end);
+    let image_cache_entry = render_caches
+        .images
+        .entry(segment_key)
+        .or_insert_with(|| Arc::new(build_image_cache(original, &local_spans, revision)))
+        .clone();
+    let tokens_hash = render_token_hash(tokens);
+    let formula_cache_entry = match render_caches.formulas.get(&segment_key) {
+        Some(cached)
+            if cached.revision == revision
+                && cached.font_size == font_size.to_bits()
+                && cached.tokens_hash == tokens_hash =>
+        {
+            cached.clone()
+        }
+        _ => {
+            let built = Arc::new(build_formula_cache(
+                ui,
+                original,
+                &local_spans,
+                tokens,
+                font_size,
+                revision,
+            ));
+            render_caches.formulas.insert(segment_key, built.clone());
+            built
+        }
+    };
+    let pictures = pictures_cached(
         ui.ctx(),
         original,
         tab.path.as_deref(),
-        &local_spans,
+        &image_cache_entry,
         width,
         tokens,
         images,
         &reveal,
     );
-    let formulas = formulas(ui, original, &local_spans, tokens, font_size, &reveal);
+    let formulas = formulas_cached(&formula_cache_entry, &reveal);
     let focus = page.focus;
     let mut picture_rows = pictures.rows.clone();
     picture_rows.extend(formulas.rows.iter().cloned());
@@ -1506,112 +1831,154 @@ fn segment_editor(
         .lock_focus(true)
         .layouter(&mut layouter)
         .show(ui);
+    let edited = !page.readonly && output.response.changed();
     // A segment widget counts characters in its own text: map the clicked
     // character back into the document before resolving the link there.
-    open_clicked_link(
-        ui,
-        &output.response,
-        &output.galley,
-        output.galley_pos,
-        |index| hovered_link_span(&tab.text, all_links, Some(global), index),
-    );
-
-    draw_pictures(
-        ui,
-        &output.galley,
-        output.galley_pos,
-        &pictures.drawn,
-        width,
-        tokens,
-        images,
-    );
-    draw_formulas(
-        ui,
-        &output.galley,
-        output.galley_pos,
-        &formulas.drawn,
-        width,
-        tokens,
-        font_size,
-    );
+    if !edited {
+        open_clicked_link(
+            ui,
+            &output.response,
+            &output.galley,
+            output.galley_pos,
+            |index| hovered_link_span(&tab.text, all_links, Some(global), index),
+        );
+        draw_pictures(
+            ui,
+            &output.galley,
+            output.galley_pos,
+            &pictures.drawn,
+            width,
+            tokens,
+            images,
+        );
+        draw_formulas(
+            ui,
+            &output.galley,
+            output.galley_pos,
+            &formulas.drawn,
+            width,
+            tokens,
+            font_size,
+        );
+    }
     let s = crate::strings(page.lang);
-    let picked_lang = decorations::code_block_controls(
-        ui,
-        output.galley_pos,
-        &output.galley,
-        &local_spans,
-        width,
-        tokens,
-        s.copy_code,
-        s.copied_code,
-        s.code_language_plain,
-        s.code_language_hint,
-        page.readonly,
-    );
-    let edited = !page.readonly && output.response.changed();
+    let picked_lang = if edited {
+        None
+    } else {
+        decorations::code_block_controls(
+            ui,
+            widget_id,
+            output.galley_pos,
+            &output.galley,
+            &local_spans,
+            width,
+            tokens,
+            s.copy_code,
+            s.copied_code,
+            s.code_language_plain,
+            s.code_language_hint,
+            page.readonly,
+        )
+    };
+    let task_box = (!edited && !page.readonly && output.response.clicked())
+        .then(|| {
+            clicked_task_box(
+                ui,
+                &output.galley,
+                output.galley_pos,
+                &local_spans,
+                original,
+            )
+        })
+        .flatten();
+    let mut changed_now = edited || task_box.is_some();
+    let mut rewrote_fence = false;
     if edited {
         replacements.push((global.clone(), local.clone()));
-    } else if let Some((local_start, new_lang)) = picked_lang
-        && let Some(updated) = decorations::rewrite_fence_language(original, local_start, &new_lang)
-    {
+    } else if let Some(range) = task_box {
+        let checked = &original[range.clone()] != "[ ]";
+        let mut updated = original.to_owned();
+        updated.replace_range(range, if checked { "[ ]" } else { "[x]" });
         replacements.push((global.clone(), updated));
-    }
-    if output.response.has_focus()
-        && let Some(cr) = output.cursor_range
+    } else if let Some((local_start, new_lang)) = picked_lang
+        && let Some(rewrite) = decorations::rewrite_fence_language(original, local_start, &new_lang)
     {
-        *caret_rect = Some(
-            output
-                .galley
-                .pos_from_ccursor(cr.primary.ccursor)
-                .translate(output.galley_pos.to_vec2()),
-        );
-        let (lo, hi) = if cr.primary.ccursor.index <= cr.secondary.ccursor.index {
-            (cr.primary, cr.secondary)
-        } else {
-            (cr.secondary, cr.primary)
-        };
-        if lo.ccursor.index < hi.ccursor.index {
-            let rect = output
-                .galley
-                .pos_from_ccursor(lo.ccursor)
-                .union(output.galley.pos_from_ccursor(hi.ccursor))
-                .translate(output.galley_pos.to_vec2())
-                .intersect(ui.clip_rect());
-            if rect.is_positive() {
-                *selection_rect = Some(rect);
-            }
+        changed_now = true;
+        rewrote_fence = true;
+        let old_line =
+            char_index(original, rewrite.line.start)..char_index(original, rewrite.line.end);
+        if let Some(selection) = output
+            .cursor_range
+            .map(|cursor| cursor.as_sorted_char_range())
+        {
+            let adjusted =
+                adjust_range_for_rewrite(selection, old_line, rewrite.old_chars, rewrite.new_chars);
+            table_grid::store_cursor(ui.ctx(), widget_id, adjusted.clone());
+            grid.selection = Some(global_start + adjusted.start..global_start + adjusted.end);
         }
-    }
-    if output.response.has_focus() {
-        grid.active_segment = Some(index);
-        grid.active_cell = None;
-        let end_char = global_start + local.chars().count();
+        let end_char = global_start + rewrite.text.chars().count();
         grid.active_range = Some(global_start..end_char);
         grid.history = Some(table_grid::HistoryAnchor {
             widget: widget_id,
             range: global_start..end_char,
-            text: local.clone(),
+            text: rewrite.text.clone(),
         });
-        if let Some(range) = output
-            .cursor_range
-            .map(|cursor| cursor.as_sorted_char_range())
-        {
-            grid.selection = Some(global_start + range.start..global_start + range.end);
+        replacements.push((global.clone(), rewrite.text));
+    }
+    let (caret, selection, cursor_index) = edit_cursor_rects(
+        output.response.has_focus(),
+        output.cursor_range,
+        &output.galley,
+        output.galley_pos,
+        ui.clip_rect(),
+    );
+    if let Some(caret) = caret {
+        *caret_rect = Some(caret);
+    }
+    if let Some(selection) = selection {
+        *selection_rect = Some(selection);
+    }
+    if let Some(local_cursor) = cursor_index {
+        *caret_char = Some(global_start + local_cursor);
+    }
+    if output.response.has_focus() {
+        grid.active_segment = Some(index);
+        grid.active_cell = None;
+        if !rewrote_fence {
+            let end_char = global_start + local.chars().count();
+            grid.active_range = Some(global_start..end_char);
+            grid.history = Some(table_grid::HistoryAnchor {
+                widget: widget_id,
+                range: global_start..end_char,
+                text: local.clone(),
+            });
+            if let Some(range) = output
+                .cursor_range
+                .map(|cursor| cursor.as_sorted_char_range())
+            {
+                grid.selection = Some(global_start + range.start..global_start + range.end);
+            }
         }
     }
-    if let Some(found) = &page.found {
+    if !changed_now && let Some(found) = &page.found {
         let mut matches = Vec::new();
         let mut current = None;
-        for (index, range) in found.matches.iter().enumerate() {
+        // Matches are sorted by byte range; skip everything before this
+        // segment instead of walking the whole document for each segment.
+        let first = found
+            .matches
+            .partition_point(|range| range.end <= global.start);
+        for (index, range) in found.matches.iter().enumerate().skip(first) {
+            if range.start >= global.end {
+                break;
+            }
             if range.start < global.start || range.end > global.end {
                 continue;
             }
             if Some(index) == found.current {
                 current = Some(matches.len());
             }
-            let start = byte_at(original, char_index(&tab.text, range.start) - global_start);
-            let end = byte_at(original, char_index(&tab.text, range.end) - global_start);
-            matches.push(start..end);
+            matches.push((range.start - global.start)..(range.end - global.start));
         }
         let local_found = Found { matches, current };
         paint_matches(ui, output.galley_pos, &output.galley, &local_found, tokens);
@@ -1676,11 +2043,6 @@ pub fn byte_in_code_or_front_matter(text: &str, byte: usize) -> bool {
     open_fence.is_some()
 }
 
-/// Document char range of the focused widget in segmented mode.
-pub fn active_range(ctx: &egui::Context, id: egui::Id) -> Option<Range<usize>> {
-    table_grid::load_state(ctx, id).active_range
-}
-
 /// Current selection in whole-document character offsets.
 pub fn selection(ctx: &egui::Context, id: egui::Id) -> Range<usize> {
     let state = table_grid::load_state(ctx, id);
@@ -1700,12 +2062,55 @@ pub fn select_chars(ctx: &egui::Context, id: egui::Id, range: Range<usize>, focu
 }
 
 /// Focuses the active cell/segment rather than the hidden whole-text widget.
-pub fn focus(ctx: &egui::Context, id: egui::Id) {
-    if table_grid::load_state(ctx, id).segmented {
-        table_grid::focus_editor(ctx, id);
-    } else {
+pub fn focus(ctx: &egui::Context, tab: &Tab) {
+    let id = edit_id(tab.id);
+    let state = table_grid::load_state(ctx, id);
+    if !state.segmented {
         ctx.memory_mut(|memory| memory.request_focus(id));
+        return;
     }
+    let tables = table_model::tables(&tab.text);
+    let widgets = widget_ranges(&tab.text, &tables);
+    let target = state
+        .selection
+        .clone()
+        .filter(|range| {
+            widgets
+                .iter()
+                .any(|widget| widget.start <= range.start && range.end <= widget.end)
+        })
+        .or_else(|| {
+            let anchor = state
+                .active_range
+                .as_ref()
+                .map(|range| range.start)
+                .unwrap_or(0);
+            let widget = widgets
+                .iter()
+                .find(|widget| widget.start <= anchor && anchor <= widget.end)
+                .or_else(|| widgets.first())?;
+            let at = anchor.clamp(widget.start, widget.end);
+            Some(at..at)
+        });
+    if let Some(range) = target {
+        table_grid::request_selection(ctx, id, range, true);
+    }
+}
+
+/// Selects the whole active widget in segmented mode, or the whole document
+/// otherwise.
+pub fn select_all(ctx: &egui::Context, tab: &Tab) {
+    let id = edit_id(tab.id);
+    let state = table_grid::load_state(ctx, id);
+    if state.segmented {
+        let tables = table_model::tables(&tab.text);
+        if let Some(range) = segmented_target_widget(&tab.text, &tables, &state) {
+            table_grid::request_selection(ctx, id, range, true);
+        }
+        return;
+    }
+    let chars = tab.text.chars().count();
+    select_chars(ctx, id, 0..chars, true);
 }
 
 /// Invalidates per-cell cursor state after a whole-text replacement.
@@ -1726,6 +2131,10 @@ pub fn clear_state(ctx: &egui::Context, id: egui::Id) {
     ctx.data_mut(|data| {
         data.remove::<TextEditState>(id);
         data.remove::<Arc<CachedSpans>>(id.with("markdown-spans"));
+        data.remove::<Arc<DocumentScan>>(id.with("document-scan"));
+        data.remove::<Arc<ImageCache>>(id.with("image-cache"));
+        data.remove::<Arc<FormulaCache>>(id.with("formula-cache"));
+        data.remove::<SegmentRenderCaches>(id.with("segment-render-caches"));
         data.remove::<VirtualCache>(virtual_cache_id(id));
         data.remove::<usize>(egui::Id::new(("typewriter", id)));
     });
@@ -1793,14 +2202,40 @@ fn store_page_cursor(ctx: &egui::Context, id: egui::Id, selection: Range<usize>)
 
 /// Records an edit made outside the TextEdit in its undo history, so undoing
 /// it steps back over the changed text instead of a stale state.
-pub fn feed_undo(ctx: &egui::Context, id: egui::Id, text: &str) {
+///
+/// Whole-page documents keep egui's undoer on the page widget; segmented
+/// documents record a document-level delta because their widget states are
+/// rebuilt whenever the epoch advances.
+pub fn feed_undo(
+    ctx: &egui::Context,
+    id: egui::Id,
+    before_text: &str,
+    before_selection: Range<usize>,
+    after_text: &str,
+    after_selection: Range<usize>,
+) {
+    let mut grid = table_grid::load_state(ctx, id);
+    if grid.segmented {
+        table_grid::record_text_change(
+            &mut grid,
+            before_text,
+            before_selection,
+            after_text,
+            after_selection,
+        );
+        table_grid::store_state(ctx, id, grid);
+        return;
+    }
     let mut state = TextEditState::load(ctx, id).unwrap_or_default();
     let range = state
         .cursor
         .char_range()
         .unwrap_or_else(|| CCursorRange::one(CCursor::new(0)));
     let mut undoer = state.undoer();
-    undoer.feed_state(ctx.input(|input| input.time), &(range, text.to_owned()));
+    undoer.feed_state(
+        ctx.input(|input| input.time),
+        &(range, after_text.to_owned()),
+    );
     state.set_undoer(undoer);
     state.store(ctx, id);
 }
@@ -1880,6 +2315,13 @@ pub fn history_key(ctx: &egui::Context, id: egui::Id) -> u64 {
 
 /// Whether the page's undo and redo histories are non-empty right now.
 pub fn history_available(ctx: &egui::Context, id: egui::Id, text: &str) -> (bool, bool) {
+    let grid = table_grid::load_state(ctx, id);
+    if grid.segmented {
+        let document = table_grid::document_history_available(ctx, id);
+        if document.0 || document.1 {
+            return document;
+        }
+    }
     let Some(edit) = history_edit(ctx, id, text) else {
         return (false, false);
     };
@@ -1889,9 +2331,25 @@ pub fn history_available(ctx: &egui::Context, id: egui::Id, text: &str) -> (bool
     (undoer.has_undo(&current), undoer.has_redo(&current))
 }
 
-/// Steps the page's focused widget through its own undo or redo history and
-/// writes the restored text back into `text`. Returns whether text changed.
+/// Steps the page's focused widget (or the segmented document) through its
+/// undo or redo history and writes the restored text back into `text`.
+/// Returns whether text changed.
 pub fn history_step(ctx: &egui::Context, id: egui::Id, text: &mut String, redo: bool) -> bool {
+    let grid = table_grid::load_state(ctx, id);
+    if grid.segmented {
+        let available = if redo {
+            !grid.redo.is_empty()
+        } else {
+            !grid.undo.is_empty()
+        };
+        if available {
+            let Some(selection) = table_grid::step_document_history(ctx, id, text, redo) else {
+                return false;
+            };
+            table_grid::invalidate(ctx, id, Some(selection));
+            return true;
+        }
+    }
     let Some(edit) = history_edit(ctx, id, text) else {
         return false;
     };
@@ -2010,13 +2468,23 @@ pub(super) fn char_index(text: &str, byte: usize) -> usize {
 
 /// Paints the find bar's matches behind the text: a soft band for every
 /// match, a stronger band with a ring for the current one.
-fn paint_matches(ui: &Ui, origin: Pos2, galley: &Galley, found: &Found, tokens: &Tokens) {
+pub(super) fn paint_matches(
+    ui: &Ui,
+    origin: Pos2,
+    galley: &Galley,
+    found: &Found,
+    tokens: &Tokens,
+) {
     let (control, colors) = (&tokens.control, &tokens.colors);
     let painter = ui.painter();
     let shift = origin.to_vec2();
+    let text = galley.text();
+    let mut cursor = (0usize, 0usize);
     for (index, range) in found.matches.iter().enumerate() {
-        let start = galley.pos_from_ccursor(CCursor::new(char_index(galley.text(), range.start)));
-        let end = galley.pos_from_ccursor(CCursor::new(char_index(galley.text(), range.end)));
+        let start_char = char_at_byte(text, range.start, &mut cursor);
+        let end_char = char_at_byte(text, range.end, &mut cursor);
+        let start = galley.pos_from_ccursor(CCursor::new(start_char));
+        let end = galley.pos_from_ccursor(CCursor::new(end_char));
         let mut band = Rect::from_min_max(start.min, egui::pos2(end.min.x, start.max.y));
         if end.min.y != start.min.y {
             // The match wraps: its band ends at the right edge of the row.
@@ -2038,6 +2506,29 @@ fn paint_matches(ui: &Ui, origin: Pos2, galley: &Galley, found: &Found, tokens: 
             );
         }
     }
+}
+
+/// Byte offset to char offset with a cursor that only walks forward through
+/// sorted ranges, so a frame with many matches scans the text once.
+fn char_at_byte(text: &str, byte: usize, cursor: &mut (usize, usize)) -> usize {
+    let byte = byte.min(text.len());
+    if byte >= cursor.0 && text.is_char_boundary(byte) {
+        cursor.1 += text[cursor.0..byte].chars().count();
+        cursor.0 = byte;
+    } else {
+        cursor.0 = byte;
+        cursor.1 = text[..byte].chars().count();
+    }
+    cursor.1
+}
+
+/// Per-segment image/formula caches for a segmented document, reset whenever
+/// the tab revision changes.
+#[derive(Clone, Default)]
+struct SegmentRenderCaches {
+    revision: u64,
+    images: std::collections::HashMap<(usize, usize), Arc<ImageCache>>,
+    formulas: std::collections::HashMap<(usize, usize), Arc<FormulaCache>>,
 }
 
 /// The tallest an image is drawn; taller pictures scroll with the page.
@@ -2064,18 +2555,69 @@ struct Pictures {
     drawn: Vec<Picture>,
 }
 
-/// Finds the images of a document and loads them. A file that cannot be read
-/// keeps its text: the alt text is then the fallback, and the destination
-/// stays hidden. The line holding the caret, `reveal`, shows its source
-/// instead, so the image can be edited.
-/// The display context travels together through the whole-document and
-/// per-segment call sites; a bundle struct would just rename these fields.
+/// One image position parsed from the document; cached by revision so the
+/// Markdown parser only runs when the text changes.
+#[derive(Clone)]
+struct CachedImage {
+    source: Range<usize>,
+    target: Range<usize>,
+    line: Range<usize>,
+    centered: bool,
+}
+
+struct ImageCache {
+    revision: u64,
+    images: Vec<CachedImage>,
+}
+
+fn build_image_cache(text: &str, spans: &[markdown::Span], revision: u64) -> ImageCache {
+    let mut images = Vec::new();
+    for image in markdown::images(text) {
+        let line = line_at(text, char_index(text, image.source.start));
+        // A line of a code block or front matter is raw text, even when it looks like an image.
+        if spans.iter().any(|span| {
+            (span.style.code_block || span.style.front_matter)
+                && span.range.start < line.end
+                && line.start < span.range.end
+        }) {
+            continue;
+        }
+        let centered = text[line.clone()].trim() == text[image.source.clone()].trim();
+        images.push(CachedImage {
+            source: image.source,
+            target: image.target,
+            line,
+            centered,
+        });
+    }
+    ImageCache { revision, images }
+}
+
+fn image_cache(
+    ctx: &egui::Context,
+    id: egui::Id,
+    tab: &Tab,
+    spans: &[markdown::Span],
+) -> Arc<ImageCache> {
+    let cache_id = id.with("image-cache");
+    if let Some(cached) = ctx.data(|data| data.get_temp::<Arc<ImageCache>>(cache_id))
+        && cached.revision == tab.revision
+    {
+        return cached;
+    }
+    let cache = Arc::new(build_image_cache(&tab.text, spans, tab.revision));
+    ctx.data_mut(|data| data.insert_temp(cache_id, cache.clone()));
+    cache
+}
+
+/// Draws the cached images that are not on the caret line. A file that cannot
+/// be read keeps its text; the destination stays hidden.
 #[allow(clippy::too_many_arguments)]
-fn pictures(
+fn pictures_cached(
     ctx: &egui::Context,
     text: &str,
     document_path: Option<&Path>,
-    spans: &[markdown::Span],
+    cache: &ImageCache,
     width: f32,
     tokens: &Tokens,
     images: &mut Images,
@@ -2086,47 +2628,35 @@ fn pictures(
         .and_then(|path| path.parent())
         .map(Path::to_path_buf);
     let margin = tokens.control.space_md;
-    for image in markdown::images(text) {
-        let line = line_at(text, char_index(text, image.source.start));
-        if line.start <= reveal.end && reveal.start < line.end {
+    for image in &cache.images {
+        if image.line.start <= reveal.end && reveal.start < image.line.end {
             continue;
         }
-        // A line of a code block or front matter is raw text, even when it looks like an image.
-        if spans.iter().any(|span| {
-            (span.style.code_block || span.style.front_matter)
-                && span.range.start < line.end
-                && line.start < span.range.end
-        }) {
-            continue;
-        }
-        let Some(path) = resolve(base.as_deref(), &text[image.target]) else {
+        let Some(path) = resolve(base.as_deref(), &text[image.target.clone()]) else {
             continue;
         };
         let Some(natural) = images.size(ctx, &path) else {
             continue;
         };
         let size = fitted(natural, Vec2::new(width, IMAGE_MAX_HEIGHT));
-        // Alone on its line, the image is centered in the column; inside a
-        // paragraph it sits where its source is.
-        let centered = text[line.clone()].trim() == text[image.source.clone()].trim();
-        let source = if centered {
+        let source = if image.centered {
             pictures.rows.push(layout::Reserve {
-                source: line.clone(),
+                source: image.line.clone(),
                 size: Vec2::new(0.0, size.y + 2.0 * margin),
             });
-            line
+            image.line.clone()
         } else {
             pictures.rows.push(layout::Reserve {
                 source: image.source.clone(),
                 size,
             });
-            image.source
+            image.source.clone()
         };
         pictures.drawn.push(Picture {
             path,
             source,
             size,
-            centered,
+            centered: image.centered,
         });
     }
     pictures
@@ -2202,6 +2732,7 @@ fn draw_pictures(
 }
 
 /// A formula drawn over its hidden source.
+#[derive(Clone)]
 struct Formula {
     source: Range<usize>,
     layout: math::MathLayout,
@@ -2217,22 +2748,45 @@ struct Formulas {
     drawn: Vec<Formula>,
 }
 
-/// Finds the math spans of a document and measures their formulas. The line
-/// holding the caret, `reveal`, shows its source instead, so the formula can
-/// be edited. A display formula whose opening and closing `$$` each own a line
-/// is centered as one formula even when its TeX spans several lines; any other
-/// math spanning several lines keeps its source too.
-fn formulas(
+/// One measured formula ready to be shown or hidden by `reveal`.
+#[derive(Clone)]
+struct PreparedFormula {
+    source: Range<usize>,
+    rows: Vec<layout::Reserve>,
+    drawn: Formula,
+}
+
+struct FormulaCache {
+    revision: u64,
+    font_size: u32,
+    tokens_hash: u64,
+    formulas: Vec<PreparedFormula>,
+}
+
+fn render_token_hash(tokens: &Tokens) -> u64 {
+    let mut hash = typography_hash(tokens);
+    let c = tokens.colors.text;
+    for byte in [c.r, c.g, c.b, c.a] {
+        hash = fnv_bytes(hash, &[byte]);
+    }
+    hash = fnv_bytes(hash, &tokens.control.space_md.to_bits().to_le_bytes());
+    hash
+}
+
+/// Measures every math span of `text` (without applying the caret reveal).
+/// Parsing TeX and laying formulas out is expensive, so the result is cached
+/// per revision, font size and text color.
+fn build_formula_cache(
     ui: &Ui,
     text: &str,
     spans: &[markdown::Span],
     tokens: &Tokens,
     font_size: f32,
-    reveal: &Range<usize>,
-) -> Formulas {
-    let mut formulas = Formulas::default();
+    revision: u64,
+) -> FormulaCache {
     let margin = tokens.control.space_md;
     let color = style::color(tokens.colors.text);
+    let mut formulas = Vec::new();
     for span in spans
         .iter()
         .filter(|span| span.style.math && !span.style.marker)
@@ -2274,9 +2828,6 @@ fn formulas(
         } else {
             first.clone()
         };
-        if source.start <= reveal.end && reveal.start < source.end {
-            continue;
-        }
         // A line of a code block or front matter is raw text, even when it looks like math.
         if spans.iter().any(|other| {
             (other.style.code_block || other.style.front_matter)
@@ -2293,9 +2844,10 @@ fn formulas(
         let Some(layout) = math::layout(ui, tex, size, color) else {
             continue;
         };
-        if centered {
+        let mut rows = Vec::new();
+        let drawn = if centered {
             let height = layout.size.y + 2.0 * margin;
-            formulas.rows.push(layout::Reserve {
+            rows.push(layout::Reserve {
                 source: first.clone(),
                 size: Vec2::new(0.0, height),
             });
@@ -2306,18 +2858,18 @@ fn formulas(
                 let mut at = first.end + 1;
                 while at <= last.end {
                     let line = line_at(text, char_index(text, at));
-                    formulas.rows.push(layout::Reserve {
+                    rows.push(layout::Reserve {
                         source: line.clone(),
                         size: Vec2::ZERO,
                     });
                     at = line.end + 1;
                 }
             }
-            formulas.drawn.push(Formula {
-                source,
+            Formula {
+                source: source.clone(),
                 layout,
                 centered,
-            });
+            }
         } else {
             // image_rows spreads `target - chars` over the gaps of the hidden
             // source, whose glyphs keep their natural advance at 1pt. Asking
@@ -2334,18 +2886,87 @@ fn formulas(
                     .x
             });
             let chars = tex.chars().count() as f32;
-            formulas.rows.push(layout::Reserve {
+            rows.push(layout::Reserve {
                 source: span.range.clone(),
                 size: Vec2::new(layout.size.x + chars - natural, layout.size.y),
             });
-            formulas.drawn.push(Formula {
+            Formula {
                 source: span.range.clone(),
                 layout,
                 centered,
-            });
+            }
+        };
+        formulas.push(PreparedFormula {
+            source,
+            rows,
+            drawn,
+        });
+    }
+    FormulaCache {
+        revision,
+        font_size: font_size.to_bits(),
+        tokens_hash: render_token_hash(tokens),
+        formulas,
+    }
+}
+
+fn formula_cache(
+    ui: &Ui,
+    id: egui::Id,
+    tab: &Tab,
+    spans: &[markdown::Span],
+    tokens: &Tokens,
+    font_size: f32,
+) -> Arc<FormulaCache> {
+    let cache_id = id.with("formula-cache");
+    let tokens_hash = render_token_hash(tokens);
+    if let Some(cached) = ui
+        .ctx()
+        .data(|data| data.get_temp::<Arc<FormulaCache>>(cache_id))
+        && cached.revision == tab.revision
+        && cached.font_size == font_size.to_bits()
+        && cached.tokens_hash == tokens_hash
+    {
+        return cached;
+    }
+    let cache = Arc::new(build_formula_cache(
+        ui,
+        &tab.text,
+        spans,
+        tokens,
+        font_size,
+        tab.revision,
+    ));
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(cache_id, cache.clone()));
+    cache
+}
+
+/// Applies the caret line's reveal rule to cached formulas.
+fn formulas_cached(cache: &FormulaCache, reveal: &Range<usize>) -> Formulas {
+    let mut formulas = Formulas::default();
+    for entry in &cache.formulas {
+        if entry.source.start <= reveal.end && reveal.start < entry.source.end {
+            continue;
         }
+        formulas.rows.extend(entry.rows.iter().cloned());
+        formulas.drawn.push(entry.drawn.clone());
     }
     formulas
+}
+
+/// Test helper: the formulas of `text` with `reveal` applied.
+#[cfg(test)]
+fn formulas(
+    ui: &Ui,
+    text: &str,
+    spans: &[markdown::Span],
+    tokens: &Tokens,
+    font_size: f32,
+    reveal: &Range<usize>,
+) -> Formulas {
+    let cache = build_formula_cache(ui, text, spans, tokens, font_size, 0);
+    formulas_cached(&cache, reveal)
 }
 
 /// Paints each formula over its hidden source: centered in `width` for display
@@ -4391,7 +5012,7 @@ mod tests {
                     &mut images,
                 );
             });
-            super::focus(ctx, edit_id(tab.id));
+            super::focus(ctx, &tab);
         });
         let before_rev = tab.revision;
         let _ = ctx.run(raw, |ctx| {
@@ -4548,7 +5169,7 @@ mod tests {
         assert!(super::is_segmented(&ctx, id));
         assert!(!super::has_editor_focus(&ctx, id));
 
-        super::focus(&ctx, id);
+        super::focus(&ctx, &tab);
         let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
         assert!(super::has_editor_focus(&ctx, id));
     }
@@ -4581,7 +5202,400 @@ mod tests {
         assert!(state.epoch > epoch, "the segmented widgets were retired");
         assert!(state.active_range.is_none());
         assert!(state.tracked.is_empty());
+        assert!(state.pending.is_none());
         assert_eq!(super::selection(&ctx, id), d..d + 1);
+    }
+
+    #[test]
+    fn segmented_jump_to_a_table_line_lands_on_its_first_cell() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        for (line, cell_marker) in [(0usize, 'a'), (2, 'c')] {
+            let mut tab = crate::tabs::Tab::new(130 + line as u64);
+            tab.text = "| a | b |\n| --- | --- |\n| c | d |\n\nafter\n".to_owned();
+            let id = edit_id(tab.id);
+            let expected = char_index(&tab.text, tab.text.find(cell_marker).unwrap());
+            let page = Page {
+                jump: Some(Jump::Line(line)),
+                ..Page::default()
+            };
+            let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
+            assert!(super::is_segmented(&ctx, id));
+            assert_eq!(super::selection(&ctx, id), expected..expected);
+            assert!(super::has_editor_focus(&ctx, id));
+        }
+
+        let mut tab = crate::tabs::Tab::new(133);
+        tab.text = "| a | b |\n| --- | --- |\n| c | d |\n".to_owned();
+        let end = tab.text.chars().count();
+        let last = char_index(&tab.text, tab.text.find('d').unwrap() + 1);
+        let page = Page {
+            jump: Some(Jump::Range(end..end)),
+            ..Page::default()
+        };
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
+        assert_eq!(super::selection(&ctx, edit_id(tab.id)), last..last);
+    }
+
+    #[test]
+    fn select_all_in_segmented_view_targets_one_widget() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(134);
+        tab.text = "intro\n\n| a | b |\n| --- | --- |\n| c | d |\n".to_owned();
+        let id = edit_id(tab.id);
+        let page = Page::default();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
+        assert!(super::is_segmented(&ctx, id));
+
+        // With a focused cell, Select All selects that cell's content.
+        let d = tab.text.find('d').unwrap();
+        let d_char = char_index(&tab.text, d);
+        table_grid::request_selection(&ctx, id, d_char..d_char, true);
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
+        super::select_all(&ctx, &tab);
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.04, vec![]);
+        assert_eq!(super::selection(&ctx, id), d_char..d_char + 1);
+        assert!(super::has_editor_focus(&ctx, id));
+
+        // Without any focus, Select All picks the first editable cell.
+        let mut fresh = crate::tabs::Tab::new(135);
+        fresh.text = "| a | b |\n| --- | --- |\n| c | d |\n".to_owned();
+        let fresh_id = edit_id(fresh.id);
+        let _ = virtual_run(&ctx, &mut fresh, &tokens, &mut images, &page, 0.06, vec![]);
+        let a = char_index(&fresh.text, fresh.text.find('a').unwrap());
+        super::select_all(&ctx, &fresh);
+        let _ = virtual_run(&ctx, &mut fresh, &tokens, &mut images, &page, 0.08, vec![]);
+        assert_eq!(super::selection(&ctx, fresh_id), a..a + 1);
+        assert!(super::has_editor_focus(&ctx, fresh_id));
+    }
+
+    #[test]
+    fn focus_in_a_table_first_document_lands_on_a_cell() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(136);
+        tab.text = "| a | b |\n| --- | --- |\n| c | d |\n".to_owned();
+        let id = edit_id(tab.id);
+        let page = Page::default();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
+        assert!(!super::has_editor_focus(&ctx, id));
+        super::focus(&ctx, &tab);
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
+        let a = char_index(&tab.text, tab.text.find('a').unwrap());
+        assert_eq!(super::selection(&ctx, id), a..a);
+        assert!(super::has_editor_focus(&ctx, id));
+    }
+
+    #[test]
+    fn task_box_click_toggles_in_a_segmented_document() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(137);
+        tab.text = "intro\n\n| a | b |\n| --- | --- |\n| c | d |\n\n- [ ] task\n".to_owned();
+        let id = edit_id(tab.id);
+        let page = Page::default();
+        let first = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
+        assert!(super::is_segmented(&ctx, id));
+        let marker = virtual_marker(&first, "[ ]").expect("the task box is drawn");
+        let pos = marker + egui::vec2(3.0, 6.0);
+        let button = |pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &page,
+            0.02,
+            vec![egui::Event::PointerMoved(pos), button(true)],
+        );
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &page,
+            0.04,
+            vec![button(false)],
+        );
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.06, vec![]);
+        assert!(tab.text.contains("- [x] task"), "{}", tab.text);
+        assert!(tab.text.contains("| a | b |"), "{}", tab.text);
+    }
+
+    /// The screen-space center of the first painted text containing `needle`.
+    fn painted_text_center(output: &egui::FullOutput, needle: &str) -> Option<egui::Pos2> {
+        let mut found = None;
+        for_each_painted_shape(output, |shape| {
+            if found.is_none()
+                && let egui::Shape::Text(text) = shape
+                && text.galley.text().contains(needle)
+            {
+                found = Some(text.pos + text.galley.rect.center().to_vec2());
+            }
+        });
+        found
+    }
+
+    #[test]
+    fn table_toolbar_action_keeps_focus_on_the_result_cell() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(139);
+        tab.text = "| a | b |\n| --- | --- |\n| c | d |\n".to_owned();
+        let id = edit_id(tab.id);
+        let page = Page::default();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
+        let c = char_index(&tab.text, tab.text.find('c').unwrap());
+        table_grid::request_selection(&ctx, id, c..c, true);
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
+        assert!(super::has_editor_focus(&ctx, id));
+        let focused = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.04, vec![]);
+        let label = crate::strings(crate::Lang::En).item_table_row;
+        let pos = painted_text_center(&focused, label).expect("table toolbar row is painted");
+        let expected =
+            crate::commands::table_edit(&tab.text, c..c, crate::commands::TableEdit::RowBelow)
+                .expect("the toolbar action changes the table");
+        let button = |pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &page,
+            0.06,
+            vec![egui::Event::PointerMoved(pos), button(true)],
+        );
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &page,
+            0.08,
+            vec![button(false)],
+        );
+        for at in [0.10, 0.12] {
+            let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, at, vec![]);
+        }
+        assert_eq!(tab.text, expected.text);
+        let row_start = tab.text.rfind("|  |  |").expect("inserted row");
+        let content_start = char_index(&tab.text, row_start + 3);
+        assert_eq!(super::selection(&ctx, id), content_start..content_start);
+        assert!(super::has_editor_focus(&ctx, id));
+    }
+
+    #[test]
+    fn cell_selection_and_caret_rects_reach_the_page() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(138);
+        tab.text = "| a | b |\n| --- | --- |\n| c | d |\n".to_owned();
+        let id = edit_id(tab.id);
+        let page = Page::default();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
+        let d = char_index(&tab.text, tab.text.find('d').unwrap());
+        table_grid::request_selection(&ctx, id, d..d + 1, true);
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
+        assert!(tab.selection_rect.is_some(), "cell selection rect");
+        assert!(tab.caret_rect.is_some(), "cell caret rect");
+    }
+
+    #[test]
+    fn segmented_typing_undoes_and_redoes_through_document_history() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let original = "intro\n\n| a | b |\n| --- | --- |\n| c | d |\n".to_owned();
+        let mut tab = crate::tabs::Tab::new(140);
+        tab.text = original.clone();
+        let id = edit_id(tab.id);
+        let start = Page {
+            jump: Some(Jump::Range(0..0)),
+            ..Page::default()
+        };
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &start, 0.0, vec![]);
+        let _ = virtual_run(
+            &ctx,
+            &mut tab,
+            &tokens,
+            &mut images,
+            &Page::default(),
+            0.02,
+            vec![egui::Event::Text("x".to_owned())],
+        );
+        assert!(tab.text.starts_with("xintro"), "{}", tab.text);
+        assert_eq!(
+            table_grid::document_history_available(&ctx, id),
+            (true, false)
+        );
+
+        assert!(super::history_step(&ctx, id, &mut tab.text, false));
+        assert_eq!(tab.text, original);
+        assert_eq!(super::selection(&ctx, id), 0..0);
+        assert_eq!(
+            table_grid::document_history_available(&ctx, id),
+            (false, true)
+        );
+
+        assert!(super::history_step(&ctx, id, &mut tab.text, true));
+        assert!(tab.text.starts_with("xintro"), "{}", tab.text);
+        assert_eq!(super::selection(&ctx, id), 1..1);
+        assert_eq!(
+            table_grid::document_history_available(&ctx, id),
+            (true, false)
+        );
+    }
+
+    #[test]
+    fn rewrite_adjusts_caret_across_the_changed_fence_line() {
+        let old_line = 6..13;
+        assert_eq!(
+            super::adjust_range_for_rewrite(15..15, old_line.clone(), 7, 9),
+            17..17
+        );
+        assert_eq!(
+            super::adjust_range_for_rewrite(8..8, old_line.clone(), 7, 9),
+            8..8
+        );
+        assert_eq!(super::adjust_range_for_rewrite(5..5, old_line, 7, 9), 5..5);
+    }
+
+    #[test]
+    fn snap_segmented_range_handles_table_pipes_and_the_document_end() {
+        let text = "| a | b |\n| --- | --- |\n| c | d |\n";
+        let tables = table_model::tables(text);
+        let a = char_index(text, text.find('a').unwrap());
+        assert_eq!(super::snap_segmented_range(text, &tables, 0..0), Some(a..a));
+        let end = text.chars().count();
+        let d_end = char_index(text, text.find('d').unwrap() + 1);
+        assert_eq!(
+            super::snap_segmented_range(text, &tables, end..end),
+            Some(d_end..d_end)
+        );
+    }
+
+    #[test]
+    fn char_at_byte_walks_sorted_matches_once() {
+        let text = "中文abc文";
+        let mut cursor = (0, 0);
+        assert_eq!(super::char_at_byte(text, 0, &mut cursor), 0);
+        assert_eq!(super::char_at_byte(text, 3, &mut cursor), 1);
+        assert_eq!(super::char_at_byte(text, 6, &mut cursor), 2);
+        assert_eq!(super::char_at_byte(text, 9, &mut cursor), 5);
+        // An out-of-order jump still resolves correctly.
+        assert_eq!(super::char_at_byte(text, 3, &mut cursor), 1);
+    }
+
+    #[test]
+    fn document_scan_and_render_caches_reuse_until_revision_changes() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(150);
+        tab.text = "intro\n\n![alt](missing.png)\n\n$x^2$\n\nend\n".to_owned();
+        let id = edit_id(tab.id);
+        let page = Page::default();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
+        let scan = ctx
+            .data(|data| {
+                data.get_temp::<std::sync::Arc<super::DocumentScan>>(id.with("document-scan"))
+            })
+            .expect("scan cached");
+        let image = ctx
+            .data(|data| data.get_temp::<std::sync::Arc<super::ImageCache>>(id.with("image-cache")))
+            .expect("image cache");
+        let formula = ctx
+            .data(|data| {
+                data.get_temp::<std::sync::Arc<super::FormulaCache>>(id.with("formula-cache"))
+            })
+            .expect("formula cache");
+        assert_eq!(scan.revision, tab.revision);
+        assert_eq!(image.images.len(), 1);
+        assert_eq!(formula.formulas.len(), 1);
+
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
+        let scan2 = ctx
+            .data(|data| {
+                data.get_temp::<std::sync::Arc<super::DocumentScan>>(id.with("document-scan"))
+            })
+            .expect("scan cached");
+        let image2 = ctx
+            .data(|data| data.get_temp::<std::sync::Arc<super::ImageCache>>(id.with("image-cache")))
+            .expect("image cache");
+        let formula2 = ctx
+            .data(|data| {
+                data.get_temp::<std::sync::Arc<super::FormulaCache>>(id.with("formula-cache"))
+            })
+            .expect("formula cache");
+        assert!(std::sync::Arc::ptr_eq(&scan, &scan2));
+        assert!(std::sync::Arc::ptr_eq(&image, &image2));
+        assert!(std::sync::Arc::ptr_eq(&formula, &formula2));
+
+        tab.text.push_str("more\n");
+        tab.edited();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.04, vec![]);
+        let scan3 = ctx
+            .data(|data| {
+                data.get_temp::<std::sync::Arc<super::DocumentScan>>(id.with("document-scan"))
+            })
+            .expect("scan cached");
+        assert_eq!(scan3.revision, tab.revision);
+        assert!(!std::sync::Arc::ptr_eq(&scan, &scan3));
+    }
+
+    #[test]
+    fn segment_render_cache_tracks_the_tab_revision() {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        let tokens = Tokens::light();
+        let mut images = Images::default();
+        let mut tab = crate::tabs::Tab::new(151);
+        tab.text = "intro $x$\n\n| a | b |\n| --- | --- |\n| c | d |\n".to_owned();
+        let id = edit_id(tab.id);
+        let page = Page::default();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.0, vec![]);
+        let caches = ctx
+            .data(|data| {
+                data.get_temp::<super::SegmentRenderCaches>(id.with("segment-render-caches"))
+            })
+            .expect("segment caches");
+        assert_eq!(caches.revision, tab.revision);
+        assert!(!caches.formulas.is_empty());
+        tab.text.push_str("\nmore\n");
+        tab.edited();
+        let _ = virtual_run(&ctx, &mut tab, &tokens, &mut images, &page, 0.02, vec![]);
+        let caches = ctx
+            .data(|data| {
+                data.get_temp::<super::SegmentRenderCaches>(id.with("segment-render-caches"))
+            })
+            .expect("segment caches");
+        assert_eq!(caches.revision, tab.revision);
+        assert!(!caches.formulas.is_empty());
     }
 
     #[test]

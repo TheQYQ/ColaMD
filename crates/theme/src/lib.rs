@@ -627,6 +627,25 @@ impl Control {
     };
 }
 
+/// Motion durations in seconds shared by animated controls and overlays.
+#[derive(Debug, Clone, Copy)]
+pub struct Motion {
+    /// Hover, press and small feedback transitions.
+    pub fast: f32,
+    /// Menus, popups and overlay surfaces.
+    pub normal: f32,
+    /// Larger layout or status transitions.
+    pub slow: f32,
+}
+
+impl Motion {
+    pub const DEFAULT: Self = Self {
+        fast: 0.08,
+        normal: 0.14,
+        slow: 0.24,
+    };
+}
+
 /// Design tokens for one appearance: every color, size and spacing the app
 /// draws comes from here, so no widget carries a literal of its own.
 #[derive(Debug, Clone, Copy)]
@@ -636,6 +655,7 @@ pub struct Tokens {
     pub typography: Typography,
     pub layout: Layout,
     pub control: Control,
+    pub motion: Motion,
 }
 
 impl Tokens {
@@ -647,6 +667,7 @@ impl Tokens {
             typography: Typography::DEFAULT,
             layout: Layout::DEFAULT,
             control: Control::DEFAULT,
+            motion: Motion::DEFAULT,
         }
     }
 
@@ -657,6 +678,7 @@ impl Tokens {
             typography: Typography::DEFAULT,
             layout: Layout::DEFAULT,
             control: Control::DEFAULT,
+            motion: Motion::DEFAULT,
         }
     }
 
@@ -987,6 +1009,13 @@ mod token_tests {
         for surface in surfaces(&Tokens::dark()) {
             assert!(surface.luminance() < 0.03, "{surface:?} is not dark");
         }
+    }
+
+    #[test]
+    fn motion_tokens_are_positive_and_ordered() {
+        let m = Tokens::light().motion;
+        assert!(m.fast > 0.0 && m.fast < m.normal && m.normal < m.slow);
+        assert!(m.slow <= 0.5, "animations stay brief");
     }
 
     #[test]

@@ -12,8 +12,8 @@ use super::widgets::{
     segmented, text_input, version_row,
 };
 use super::{
-    Decision, FONT_SIZE_RANGE, Shell, TREE_INPUT_ID, TreeEdit, editor, fonts, icons, size, style,
-    time_ago,
+    Decision, FONT_SIZE_RANGE, Pending, Shell, TREE_INPUT_ID, TreeEdit, editor, fonts, icons, size,
+    style, tabs, time_ago,
 };
 use crate::i18n::{Lang, strings};
 
@@ -84,10 +84,24 @@ fn unsaved_prompt(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, _esca
         decision = Some(Decision::Cancel);
     }
     match decision {
-        Some(Decision::Cancel) => shell.prompt = None,
+        Some(Decision::Cancel) => {
+            shell.prompt = None;
+            shell.discarded_prompt_tabs.clear();
+        }
         Some(Decision::Discard) => {
-            shell.tabs[index].discard();
-            shell.resolve_prompt(ctx);
+            let id = shell.tabs[index].id;
+            match shell.prompt {
+                Some(Pending::Close(_))
+                | Some(Pending::CloseOthers { .. })
+                | Some(Pending::Reload(_)) => shell.resolve_prompt(ctx),
+                Some(Pending::Quit) | Some(Pending::Delete(_)) => {
+                    // Keep the tab dirty: if the remaining flow is cancelled
+                    // or fails, its edits must still be treated as unsaved.
+                    shell.discarded_prompt_tabs.insert(id);
+                    shell.resolve_prompt(ctx);
+                }
+                None => {}
+            }
         }
         Some(Decision::Save) => shell.save_prompted(ctx, index),
         None => {}
@@ -143,19 +157,26 @@ fn error(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bool) 
 }
 
 /// The file changed on disk while its tab held unsaved edits.
-fn conflict(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: bool) {
+///
+/// Reload and Keep mine are the only ways out: Escape and the title-bar close
+/// button are ignored so neither can silently pick "keep mine" by accident.
+fn conflict(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, _escape: bool) {
     let s = strings(shell.lang);
+    // A failed reload keeps the conflict pending; show its error first so
+    // the user can dismiss it before choosing again.
+    if shell.error.is_some() {
+        return;
+    }
     let Some(path) = shell.conflict.clone() else {
         return;
     };
-    let mut dismiss = escape;
     let (mut reload, mut keep) = (false, false);
-    let shown = overlay_dialog(
+    let _ = overlay_dialog(
         ctx,
         tokens,
         "file conflict",
         s.conflict_title,
-        s.close,
+        "",
         tokens.layout.sidebar_width * 1.7,
         |ui| {
             ui.add(
@@ -178,10 +199,7 @@ fn conflict(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
             });
         },
     );
-    if shown.is_some_and(|(_, closed)| closed) {
-        dismiss = true;
-    }
-    if reload || keep || dismiss {
+    if reload || keep {
         shell.conflict = None;
         if let Some(index) = shell
             .tabs
@@ -189,7 +207,12 @@ fn conflict(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: boo
             .position(|tab| tab.path.as_deref() == Some(path.as_path()))
         {
             if reload {
-                shell.reload(index, ctx);
+                if !shell.reload(index, ctx) {
+                    // Keep the conflict so autosave stays blocked and the
+                    // user can retry after the error is dismissed.
+                    shell.conflict = Some(path);
+                    return;
+                }
             } else {
                 // Keep the edits; watch for the next change.
                 shell.tabs[index].rearm();
@@ -574,6 +597,7 @@ fn tree_delete(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens, escape: 
         shell.delete_tree_path(path);
     } else if cancel {
         shell.tree_delete = None;
+        shell.discarded_prompt_tabs.clear();
     }
 }
 
@@ -698,7 +722,7 @@ pub fn recovery(shell: &mut Shell, ctx: &egui::Context, tokens: &Tokens) {
     );
     if restore {
         for entry in std::mem::take(&mut shell.recovered) {
-            shell.restore(entry);
+            shell.restore(entry, ctx);
         }
         super::tabs::clear_recovered(
             &super::recovery_root(),
@@ -856,11 +880,11 @@ fn toggle_switch(ui: &mut Ui, tokens: &Tokens, label: &str, on: bool) -> egui::R
         return response;
     }
     let track_rect = egui::Rect::from_center_size(rect.center(), track);
-    let color = if on {
-        tokens.colors.accent_fill
-    } else {
-        tokens.colors.border_strong
-    };
+    let on_t = style::motion(ui.ctx(), response.id, on, tokens);
+    let color = tokens
+        .colors
+        .border_strong
+        .mix(tokens.colors.accent_fill, on_t);
     ui.painter().rect_filled(
         track_rect,
         egui::Rounding::same(track.y / 2.0),
@@ -875,7 +899,7 @@ fn toggle_switch(ui: &mut Ui, tokens: &Tokens, label: &str, on: bool) -> egui::R
     }
     let radius = (track.y - control.space_xs) / 2.0;
     let travel = track.x / 2.0 - track.y / 2.0;
-    let x = rect.center().x + if on { travel } else { -travel };
+    let x = rect.center().x + egui::lerp(-travel..=travel, on_t);
     ui.painter().circle_filled(
         egui::pos2(x, rect.center().y),
         radius,
@@ -1014,8 +1038,11 @@ impl Shell {
         }
         if let Some((path, line)) = opened {
             self.search.open = false;
-            self.open_file(path);
-            self.jump = Some(editor::Jump::Line(line));
+            self.open_file(path.clone());
+            let plain = tabs::plain(&path);
+            if self.active_tab().and_then(|tab| tab.path.as_deref()) == Some(plain.as_path()) {
+                self.jump = Some(editor::Jump::Line(line));
+            }
         }
     }
 
