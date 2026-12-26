@@ -225,11 +225,6 @@ impl Tab {
             None => FileWatcher::new(path).ok(),
         });
     }
-
-    /// Marks the text as not needing a save, for "don't save".
-    pub fn discard(&mut self) {
-        self.dirty = false;
-    }
 }
 
 fn file_name(path: &Path) -> Option<String> {

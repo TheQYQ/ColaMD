@@ -271,6 +271,11 @@ enum SidebarTab {
 #[derive(Clone, PartialEq, Eq)]
 enum Pending {
     Close(u64),
+    /// Close every tab but `keep`, prompting dirty ones one at a time.
+    CloseOthers {
+        keep: u64,
+        id: u64,
+    },
     Quit,
     /// Open the delete confirmation once this path's unsaved tabs are settled.
     Delete(PathBuf),
@@ -731,6 +736,10 @@ struct Shell {
     /// Where the editor moves the caret to.
     jump: Option<editor::Jump>,
     prompt: Option<Pending>,
+    /// Tabs answered "Don't save" in the current prompt flow. They stay dirty
+    /// (so a cancelled flow still protects their edits) and are skipped while
+    /// the prompt walks through the other tabs.
+    discarded_prompt_tabs: BTreeSet<u64>,
     /// A failed file operation: the path and the error.
     error: Option<(PathBuf, String)>,
     /// A file changed on disk while its tab had unsaved edits.
@@ -886,6 +895,7 @@ impl Shell {
             ime_composing: false,
             jump: None,
             prompt: None,
+            discarded_prompt_tabs: BTreeSet::new(),
             error: None,
             conflict: None,
             pending_conflicts: std::collections::VecDeque::new(),
@@ -1661,9 +1671,9 @@ impl Shell {
     }
 
     /// Reads a tab's file again, replacing its text.
-    fn reload(&mut self, index: usize, ctx: &egui::Context) {
+    fn reload(&mut self, index: usize, ctx: &egui::Context) -> bool {
         let Some(path) = self.tabs[index].path.clone() else {
-            return;
+            return false;
         };
         let id = self.tabs[index].id;
         match Tab::open_with_wake(id, path.clone(), self.repaint_wake.clone()) {
@@ -1674,8 +1684,12 @@ impl Shell {
                 self.tabs[index] = tab;
                 // The old cursor pointed into text that no longer exists.
                 editor::reset_state(ctx, editor::edit_id(id));
+                true
             }
-            Err(error) => self.error = Some((path, error.to_string())),
+            Err(error) => {
+                self.error = Some((path, error.to_string()));
+                false
+            }
         }
     }
 
@@ -1732,11 +1746,17 @@ impl Shell {
         self.active = Some(index);
         self.editor_menu = None;
         self.slash.dismissed = None;
+        // A pending jump belongs to the tab that queued it.
+        self.jump = None;
         self.focus = true;
     }
 
     fn new_file(&mut self) {
-        self.tabs.push(Tab::new(self.next_id));
+        let mut tab = Tab::new(self.next_id);
+        if let Some(wake) = self.repaint_wake.clone() {
+            tab.set_wake(wake);
+        }
+        self.tabs.push(tab);
         self.next_id += 1;
         self.activate(self.tabs.len() - 1);
     }
@@ -1778,12 +1798,13 @@ impl Shell {
                 self.remove_tab(index);
             }
         }
-        if let Some(dirty_index) = self
+        if let Some(id) = self
             .tabs
             .iter()
-            .position(|tab| tab.id != keep_id && tab.is_dirty())
+            .find(|tab| tab.id != keep_id && tab.is_dirty())
+            .map(|tab| tab.id)
         {
-            self.close_tab(dirty_index);
+            self.prompt = Some(Pending::CloseOthers { keep: keep_id, id });
         }
     }
 
@@ -1824,6 +1845,7 @@ impl Shell {
 
     fn remove_tab(&mut self, index: usize) {
         self.dragging_tab = None;
+        self.jump = None;
         let removed = self.tabs.remove(index);
         self.evicted_tabs.push(removed.id);
         self.autosave_failed.remove(&removed.id);
@@ -2008,11 +2030,16 @@ impl Shell {
     /// The dirty tab the prompt asks about, if any is left.
     fn prompted(&self) -> Option<usize> {
         match self.prompt.as_ref()? {
-            Pending::Close(id) => self
+            Pending::Close(id) | Pending::CloseOthers { id, .. } => self
                 .tab_index(*id)
                 .filter(|&index| self.tabs[index].is_dirty()),
-            Pending::Quit => self.tabs.iter().position(Tab::is_dirty),
-            Pending::Delete(path) => self.dirty_under(path).next(),
+            Pending::Quit => self
+                .tabs
+                .iter()
+                .position(|tab| tab.is_dirty() && !self.discarded_prompt_tabs.contains(&tab.id)),
+            Pending::Delete(path) => self
+                .dirty_under(path)
+                .find(|&index| !self.discarded_prompt_tabs.contains(&self.tabs[index].id)),
             Pending::Reload(id) => self
                 .tab_index(*id)
                 .filter(|&index| self.tabs[index].is_dirty()),
@@ -2042,17 +2069,47 @@ impl Shell {
                 if let Some(index) = self.tab_index(id) {
                     self.remove_tab(index);
                 }
+                self.discarded_prompt_tabs.remove(&id);
             }
-            Some(Pending::Quit) => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Some(Pending::CloseOthers { keep, id }) => {
+                if let Some(index) = self.tab_index(id) {
+                    self.remove_tab(index);
+                }
+                if let Some(next) = self
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id != keep && tab.is_dirty())
+                    .map(|tab| tab.id)
+                {
+                    self.prompt = Some(Pending::CloseOthers { keep, id: next });
+                }
+            }
+            Some(Pending::Quit) => {
+                if self
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.is_dirty() && !self.discarded_prompt_tabs.contains(&tab.id))
+                {
+                    self.prompt = Some(Pending::Quit);
+                } else {
+                    self.discarded_prompt_tabs.clear();
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            }
             Some(Pending::Delete(path)) => {
                 // Each unsaved tab under the folder gets its own answer first.
-                if self.has_dirty_under(&path) {
+                let remaining = self
+                    .dirty_under(&path)
+                    .any(|index| !self.discarded_prompt_tabs.contains(&self.tabs[index].id));
+                if remaining {
                     self.prompt = Some(Pending::Delete(path));
                 } else {
+                    self.discarded_prompt_tabs.clear();
                     self.tree_delete = Some(path);
                 }
             }
             Some(Pending::Reload(id)) => {
+                self.discarded_prompt_tabs.clear();
                 if let Some(index) = self.tab_index(id) {
                     self.reload(index, ctx);
                 }
@@ -2203,7 +2260,11 @@ impl Shell {
         }
         if self.tabs.iter().any(Tab::is_dirty) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            if self.prompt.is_none() {
+            // A window-close request outranks a close/delete/reload prompt:
+            // remember the quit intent so the window closes once the dirty
+            // tabs are settled instead of letting them cancel it.
+            if !matches!(self.prompt, Some(Pending::Quit)) {
+                self.discarded_prompt_tabs.clear();
                 self.prompt = Some(Pending::Quit);
             }
         }
@@ -2347,6 +2408,8 @@ impl Shell {
     fn set_lang(&mut self, lang: Lang) {
         self.lang = lang;
         self.prefs.lang = if lang == Lang::Zh { "zh" } else { "en" }.to_owned();
+        // The untitled name in the window title is localized; refresh it.
+        self.titled = None;
         self.persist();
     }
 
@@ -4090,7 +4153,7 @@ impl Shell {
 
     /// Reopens a buffer from the recovery folder: in its file when that still
     /// exists, as a new document otherwise.
-    fn restore(&mut self, entry: tabs::Recovered) {
+    fn restore(&mut self, entry: tabs::Recovered, ctx: &egui::Context) {
         if let Some(path) = entry.path.filter(|path| path.is_file()) {
             let plain = tabs::plain(&path);
             self.open_file(path);
@@ -4103,10 +4166,17 @@ impl Shell {
             {
                 tab.text = entry.text;
                 tab.edited();
+                let id = tab.id;
+                // The old cursor, selection and undo history belong to the
+                // pre-recovery buffer.
+                editor::reset_state(ctx, editor::edit_id(id));
                 return;
             }
         }
         let mut tab = Tab::new(self.next_id);
+        if let Some(wake) = self.repaint_wake.clone() {
+            tab.set_wake(wake);
+        }
         self.next_id += 1;
         tab.text = entry.text;
         tab.edited();
@@ -5823,7 +5893,43 @@ mod tests {
         shell.close_other_tabs(4);
         let ids: Vec<u64> = shell.tabs.iter().map(|tab| tab.id).collect();
         assert_eq!(ids, vec![3, 4], "dirty other tab is not dropped");
-        assert!(matches!(shell.prompt, Some(Pending::Close(3))));
+        assert!(matches!(
+            shell.prompt,
+            Some(Pending::CloseOthers { keep: 4, id: 3 })
+        ));
+    }
+
+    #[test]
+    fn close_others_prompts_every_dirty_tab() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        let mut t0 = Tab::new(1);
+        t0.text = "keep".into();
+        let mut t1 = Tab::new(2);
+        t1.text = "dirty one".into();
+        t1.edited();
+        let mut t2 = Tab::new(3);
+        t2.text = "dirty two".into();
+        t2.edited();
+        shell.tabs = vec![t0, t1, t2];
+        shell.active = Some(0);
+        let ctx = egui::Context::default();
+
+        shell.close_other_tabs(1);
+        assert!(matches!(
+            shell.prompt,
+            Some(Pending::CloseOthers { keep: 1, id: 2 })
+        ));
+        shell.resolve_prompt(&ctx);
+        assert!(matches!(
+            shell.prompt,
+            Some(Pending::CloseOthers { keep: 1, id: 3 })
+        ));
+        shell.resolve_prompt(&ctx);
+        assert!(shell.prompt.is_none());
+        assert_eq!(
+            shell.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(),
+            vec![1]
+        );
     }
 
     #[test]
@@ -7028,7 +7134,6 @@ mod tests {
         // Closing tab 0 while the prompt for tab 1 is open shifts tab 1 down.
         shell.remove_tab(0);
         assert_eq!(shell.prompted(), Some(0));
-        shell.tabs[0].discard();
         shell.resolve_prompt(&ctx);
         assert!(shell.tabs.is_empty());
 
@@ -7134,18 +7239,41 @@ mod tests {
         shell.prompt = Some(Pending::Delete(folder.clone()));
         let ctx = egui::Context::default();
 
-        // "Don't save" on the first tab keeps the prompt for the second.
-        shell.tabs[0].discard();
+        // "Don't save" on the first tab keeps the prompt for the second and
+        // leaves the first tab dirty until the delete actually happens.
+        let first_id = shell.tabs[0].id;
+        shell.discarded_prompt_tabs.insert(first_id);
         shell.resolve_prompt(&ctx);
         assert!(shell.prompt == Some(Pending::Delete(folder.clone())));
         assert!(shell.tree_delete.is_none());
+        assert!(
+            shell.tabs[0].is_dirty(),
+            "cancelling later keeps edits dirty"
+        );
 
-        shell.tabs[1].discard();
+        let second_id = shell.tabs[1].id;
+        shell.discarded_prompt_tabs.insert(second_id);
         shell.resolve_prompt(&ctx);
         assert!(shell.prompt.is_none());
         assert!(shell.tree_delete == Some(folder));
+        assert!(shell.tabs.iter().all(Tab::is_dirty));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn switching_tabs_drops_a_pending_jump_and_language_refreshes_title() {
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.tabs = vec![Tab::new(1), Tab::new(2)];
+        shell.active = Some(0);
+        shell.jump = Some(editor::Jump::Range(0..1));
+        shell.activate(1);
+        assert!(shell.jump.is_none(), "a jump belongs to its tab");
+
+        let id = shell.tabs[0].id;
+        shell.titled = Some(id);
+        shell.set_lang(crate::i18n::Lang::Zh);
+        assert!(shell.titled.is_none(), "localized title refreshes");
     }
 
     #[test]
@@ -7242,12 +7370,16 @@ mod tests {
         shell.active = Some(0);
         shell.next_id = 2;
 
-        shell.restore(tabs::Recovered {
-            id: 7,
-            path: Some(binary.clone()),
-            name: "binary.md".to_owned(),
-            text: "recovered text".to_owned(),
-        });
+        let ctx = egui::Context::default();
+        shell.restore(
+            tabs::Recovered {
+                id: 7,
+                path: Some(binary.clone()),
+                name: "binary.md".to_owned(),
+                text: "recovered text".to_owned(),
+            },
+            &ctx,
+        );
         assert!(shell.error.is_some(), "the failed open is reported");
         assert_eq!(shell.tabs[0].text, "keep me");
         assert_eq!(shell.tabs.len(), 2);
@@ -7268,17 +7400,27 @@ mod tests {
         let plain = tabs::plain(&path);
 
         let mut shell = Shell::blank(sodamd_config::Preferences::default());
-        shell.restore(tabs::Recovered {
-            id: 7,
-            path: Some(path.clone()),
-            name: "note.md".to_owned(),
-            text: "recovered".to_owned(),
-        });
+        let ctx = egui::Context::default();
+        // The session may already have the file open with a caret and state.
+        shell.open_file(path.clone());
+        let id = editor::edit_id(shell.tabs[0].id);
+        editor::select_chars(&ctx, id, 2..2, true);
+        assert_eq!(editor::selection(&ctx, id), 2..2);
+        shell.restore(
+            tabs::Recovered {
+                id: 7,
+                path: Some(path.clone()),
+                name: "note.md".to_owned(),
+                text: "recovered".to_owned(),
+            },
+            &ctx,
+        );
         assert_eq!(shell.tabs.len(), 1);
         assert_eq!(shell.tabs[0].text, "recovered");
         assert_eq!(shell.tabs[0].path.as_deref(), Some(plain.as_path()));
         assert!(shell.tabs[0].is_dirty());
         assert!(shell.error.is_none());
+        assert_eq!(editor::selection(&ctx, id), 0..0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

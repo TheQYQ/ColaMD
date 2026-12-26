@@ -440,6 +440,9 @@ fn text_view(
         }
         table_grid::invalidate(ui.ctx(), id, None);
         grid = table_grid::load_state(ui.ctx(), id);
+        // A pending pick from the segmented widgets must not outrank the
+        // caret in the plain page after a source-mode round trip.
+        grid.pending = None;
     }
     grid.segmented = false;
     table_grid::store_state(ui.ctx(), id, grid);
@@ -4958,6 +4961,7 @@ mod tests {
         assert!(state.epoch > epoch, "the segmented widgets were retired");
         assert!(state.active_range.is_none());
         assert!(state.tracked.is_empty());
+        assert!(state.pending.is_none());
         assert_eq!(super::selection(&ctx, id), d..d + 1);
     }
 
