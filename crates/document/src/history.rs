@@ -216,6 +216,22 @@ impl VersionHistory {
         Ok(())
     }
 
+    /// Moves a document's history to its new path after a rename.
+    ///
+    /// Missing source histories are a no-op; an existing destination history
+    /// is left untouched rather than overwritten.
+    pub fn relocate(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        let from_dir = self.doc_dir(from);
+        let to_dir = self.doc_dir(to);
+        if from_dir == to_dir || !from_dir.exists() || to_dir.exists() {
+            return Ok(());
+        }
+        if let Some(parent) = to_dir.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::rename(&from_dir, &to_dir)
+    }
+
     /// Directory holding one document's index and bodies.
     fn doc_dir(&self, doc_path: &Path) -> PathBuf {
         self.root.join(path_key(doc_path))
@@ -716,6 +732,26 @@ mod tests {
             assert!(history.read(&doc, &dropped.id).is_err());
             assert!(!history.doc_dir(&doc).join(&dropped.file).exists());
         }
+    }
+
+    #[test]
+    fn relocate_moves_a_document_history_to_its_new_path() {
+        let dir = TempDir::new("relocate");
+        let mut history = history(&dir);
+        let old = dir.path().join("old.md");
+        let new = dir.path().join("renamed.md");
+        let entry = history.record(&old, "before rename", None).expect("record");
+        history.relocate(&old, &new).expect("relocate");
+        assert!(history.list(&old).is_empty());
+        assert_eq!(history.list(&new).len(), 1);
+        assert_eq!(
+            history.read(&new, &entry.id).expect("body"),
+            "before rename"
+        );
+        // A missing source is a no-op, not an error.
+        history
+            .relocate(&dir.path().join("missing.md"), &dir.path().join("other.md"))
+            .expect("missing source");
     }
 
     #[test]

@@ -1877,14 +1877,26 @@ impl Shell {
     }
 
     fn save_to(&mut self, index: usize, path: PathBuf) {
-        if self.tabs.get(index).is_some_and(Tab::unencodable) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let id = tab.id;
+        let plain = tabs::plain(&path);
+        if self
+            .tabs
+            .iter()
+            .any(|other| other.id != id && other.path.as_deref() == Some(plain.as_path()))
+        {
+            self.error = Some((path, strings(self.lang).already_open.to_owned()));
+            return;
+        }
+        if tab.unencodable() {
             self.error = Some((path, strings(self.lang).encoding_unmappable.to_owned()));
             return;
         }
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
         };
-        let id = tab.id;
         if let Err(error) = tab.save(path.clone()) {
             self.error = Some((path, error.to_string()));
             return;
@@ -2177,6 +2189,15 @@ impl Shell {
                             .map(|moved| (index, moved))
                     })
                     .collect();
+                let moved_history: Vec<(PathBuf, PathBuf)> = moving
+                    .iter()
+                    .filter_map(|(index, moved)| {
+                        self.tabs[*index]
+                            .path
+                            .clone()
+                            .map(|old| (old, moved.clone()))
+                    })
+                    .collect();
                 // Windows directory watchers hold a handle inside watched folders,
                 // blocking parent folder renames until dropped.
                 for &(index, _) in &moving {
@@ -2184,6 +2205,9 @@ impl Shell {
                 }
                 match sodamd_fs::rename_path(&path, &to) {
                     Ok(()) => {
+                        for (old, new) in moved_history {
+                            let _ = self.history.relocate(&old, &new);
+                        }
                         for (index, moved) in moving {
                             self.tabs[index].moved_to(moved);
                         }
@@ -7327,6 +7351,36 @@ mod tests {
             });
         });
         assert!(shell.jump.is_some(), "the pending jump must survive");
+    }
+
+    #[test]
+    fn save_as_refuses_a_path_another_tab_already_has_open() {
+        let dir =
+            std::env::temp_dir().join(format!("sodamd-save-duplicate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let first = dir.join("first.md");
+        std::fs::write(&first, "original").expect("seed");
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(first.clone());
+        shell.new_file();
+        if let Some(tab) = shell.tabs.get_mut(1) {
+            tab.text = "second".into();
+            tab.edited();
+        }
+        shell.save_to(1, first.clone());
+        assert!(shell.error.is_some(), "saving onto an open path is refused");
+        assert_eq!(shell.tabs[1].text, "second");
+        assert!(shell.tabs[1].is_dirty());
+        assert!(
+            shell
+                .tabs
+                .get(1)
+                .and_then(|tab| tab.path.as_ref())
+                .is_none()
+        );
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "original");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

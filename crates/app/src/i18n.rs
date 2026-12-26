@@ -243,6 +243,8 @@ pub struct Strings {
     pub not_text: &'static str,
     /// Shown when the file's encoding cannot represent the edited text.
     pub encoding_unmappable: &'static str,
+    /// Shown when Save As targets a file another tab already has open.
+    pub already_open: &'static str,
     pub close: &'static str,
     pub save: &'static str,
     pub dont_save: &'static str,
@@ -538,6 +540,7 @@ pub static EN: Strings = Strings {
     discard: "Discard",
     not_text: "Not a text file",
     encoding_unmappable: "This text contains characters the file's encoding cannot represent. Save as UTF-8 to keep them.",
+    already_open: "That file is already open in another tab.",
     close: "Close",
     save: "Save",
     dont_save: "Don't Save",
@@ -727,6 +730,7 @@ pub static ZH: Strings = Strings {
     discard: "放弃",
     not_text: "不是文本文件",
     encoding_unmappable: "文本包含当前文件编码无法表示的字符，请改用 UTF-8 保存。",
+    already_open: "该文件已在另一个标签页中打开。",
     close: "关闭",
     save: "保存",
     dont_save: "不保存",
