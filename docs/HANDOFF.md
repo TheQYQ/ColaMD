@@ -17,7 +17,8 @@
   - **状态同步与数据安全**：未保存提示的“不保存”不再提前把标签标成干净（取消/失败时编辑仍受保护），多标签删除/退出逐个确认；Close Others 依次询问所有脏标签；窗口关闭请求覆盖已有未保存提示；恢复缓冲覆盖已打开标签时重置编辑器状态；新建/恢复的新标签绑定文件监听唤醒回调；待跳转按标签隔离（切换/关闭标签与失败的文件夹搜索不再串到别的文档）；切换语言刷新未命名窗口标题；源模式往返清除过期分段 pending；冲突重新加载失败时保留冲突并先展示错误对话框。
   - **流畅性**：`sodamd_theme::Tokens` 新增 `Motion`（fast/normal/slow）；`style::{blend, fade, fade_color, motion}` 统一颜色插值与 egui 动画驱动；菜单行、树/大纲行、命令面板行、标签页、分段按钮、图标按钮、窗口控制按钮的 hover/selected 状态平滑过渡，设置开关滑块与代码块“已复制”反馈加入过渡，Area/Window 淡入时长改用 `motion.normal`。
   - **补充（同轮）**：冲突对话框只能通过 Reload / Keep mine 显式选择（Esc/X 忽略，避免误触“保留我的”）；旧编码保存前检查不可表示字符并拒绝写入、提示改用 UTF-8（`sodamd_fs::unencodable`，EN/ZH 词条 `encoding_unmappable`）；重命名后迁移已打开标签的版本历史（`VersionHistory::relocate`）；Save As 目标已被另一标签打开时拒绝保存并提示（`already_open`）。
-  - **验证**：四道门禁 `fmt=0 clippy=0 test=0 build=0`；workspace 测试 **653 passed / 6 ignored**（app 452、config 12、document 54、fs 60、markdown 55、conformance 3、theme 17）；本机 Windows GUI 用隔离 `SODAMD_CONFIG_DIR` 启动打开 README 存活（未做动画逐帧录屏点验）。
+  - **性能缓存与动画逐帧点验**：`DocumentScan` 按 `Tab::revision` 缓存表格/分段/虚拟条目（`text_view`/`segmented_view` 不再每帧全量扫描）；分段 `segment_editor` 用二分定位所属 spans；非表格文档与分段各自的图片/公式按 revision/font/theme 缓存（`ImageCache`/`FormulaCache`/`SegmentRenderCaches`，TeX 排版不再每帧重算）；查找高亮改用顺序字节→字符游标（`char_at_byte`），分段匹配用 `partition_point` 定位且单元格匹配/链接复用缓存链接、只在单元格切片上换算；`clear_state` 清理全部缓存。实机（Windows，隔离 `SODAMD_CONFIG_DIR`，约 30fps 截帧）：File 菜单打开淡入经过 6 个过渡色约 127ms；菜单行 hover 经过 5 个过渡色约 117ms；设置 Autosave 开关滑块/轨道 3 帧过渡约 83ms（与 `motion.fast=0.08s` 一致）。
+  - **验证**：四道门禁 `fmt=0 clippy=0 test=0 build=0`；workspace 测试 **656 passed / 6 ignored**（app 455、config 12、document 54、fs 60、markdown 55、conformance 3、theme 17）。
 
 - **2026-12-26：审计缺陷修复（批次 1–4，19 条）。**
   - 只读审视全仓库确认 21 条缺陷（8 Medium + 13 Low），本次修复其中 15 条，分三个分支合并回 `develop`：
@@ -404,7 +405,7 @@ SodaMD/
 - **表格边界**：列表项内表格的表头单元格与编辑命令已保留容器前缀（删首列不再吃掉列表标记）；`tables()` 已拒绝标题行与段落后续的无前导管道表头，并校验列表项分隔行缩进；无管道表体行、列表项内 4 列以上缩进等仍按近似模型处理。
 - **冲突对话框**：只能在 Reload / Keep mine 之间显式选择（Esc 与标题栏关闭按钮忽略）；自动保存开启时选择 Keep mine 后下一次保存会覆盖外部修改；重新加载失败时保留冲突并先展示错误对话框。
 - **分段模式撤销**：分段文档的撤销/重做由 `GridState` 的文档级 delta 栈承载（Ctrl+Z/Y 与菜单共用，跨分段/单元格）；重新加载与恢复版本会清空历史（有意）。页面模式仍使用 egui `TextEdit` undoer。
-- **分段视图其它已知项**：性能项（查找高亮每帧 O(匹配数×全文)、非表格文档每帧全量解析图片与逐公式 TeX 排版、分段视图每帧重建 items/重扫 spans）仍保留，属后续性能工作；其余批次 5 交互项（工具栏焦点、Select All、任务框、单元格选区/查找/专注/打字机、表格行跳转、代码块语言光标、控件 Id、编辑帧叠加层、文档级撤销）已修复。
+- **分段视图其它已知项**：此前的性能项（查找高亮每帧 O(匹配数×全文)、非表格文档每帧全量解析图片与逐公式 TeX 排版、分段视图每帧重建 items/重扫 spans）已用按 revision 缓存与线性换算修复；可见单元格的 `cell_text` 仍每帧解析一次单元格内 Markdown spans（未做逐单元格缓存），其余批次 5 交互项已修复。
 - **窗口**：Windows 上的原生缩放边框、标题栏（Aero Snap）与 DWM 阴影已由 `chrome.rs` 的 Win32 子类补上（`c744174`），并实测了 `WM_NCHITTEST` 命中结果；拖到屏幕边缘的吸附过程与阴影效果尚未实机点验。非 Windows 平台仍走 egui 自绘的拖动与缩放兜底。
 - **性能与虚拟化范围**：视口虚拟化已把含表格 5MB 文档的官方 7 样本启动中位数降到 900.9 ms、settle 工作集降到 107.4 MiB、关闭降到 102 ms（单机 release，非跨机器门槛）；目前只对含表格的非源码文档生效，无表格大文档仍走整篇 `text_view`。启动首帧（5MB 约 0.6 s）是当前剩余主要启动成本；旧的 debug/release 基线仅作历史对照。详见 [视口虚拟化报告](benchmarks/2026-12-24-viewport-virtualization.md)、[P1 复核](benchmarks/2026-12-24-p1-recheck.md)、[debug 基线](benchmarks/2026-12-23-baseline.md) 与 [release 报告](benchmarks/2026-12-23-release-profile.md)。
 - **版本历史**：每文档最多保留最近 50 份快照，超出部分会被删除，不能当作无限归档；需要长期保留时应另存或纳入备份。

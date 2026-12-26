@@ -124,6 +124,12 @@ and this project adheres to
   has open is refused with a localized error (`already_open`) instead of
   creating two tabs for one path; renaming a file or folder relocates the
   version history of open tabs to the new path (`VersionHistory::relocate`).
+- **Segmented view rendering caches**: document shape (`tables`, segments and
+  virtual items) is cached per tab revision; image positions and measured TeX
+  formulas are cached per revision/font/theme for both whole pages and visible
+  segments; find-match bands use a linear byte→char cursor and segment/cell
+  lookups bisect or operate on the local slice; cell links reuse the cached
+  document link list; all caches are cleared by `editor::clear_state`.
 - **Audit fixes (batch 4, segmented view)**:
   - Tab in the last cell of a table no longer appends a row on a read-only
     page; find jumps in table-bearing documents keep the keyboard in the
