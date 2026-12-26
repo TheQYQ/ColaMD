@@ -58,7 +58,7 @@ cargo run --bin sodamd
   keep the language-switch links working.
 - Add a `CHANGELOG.md` entry under `[Unreleased]` when behavior changes.
 - Check documentation against the current code and versions before editing
-   (workspace `0.4.0`, MSRV `1.98`, commands, paths, and counts).
+   (workspace `0.4.1`, MSRV `1.98`, commands, paths, and counts).
 - `docs/README.md` is the documentation index; `docs/HANDOFF.md` holds project
   status and technical notes; `docs/plans/` archives design and implementation
   plans. `AGENTS.md` lists the repository conventions.
