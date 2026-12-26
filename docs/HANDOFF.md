@@ -16,8 +16,8 @@
   - **大纲与表格**：大纲识别引用块/列表容器内的 ATX 标题，并让容器内围栏/HTML 隐藏标题；列表项表格的表头单元格不再含列表标记，表格编辑命令保留标记并能在删首列后保持单列表格有效；`tables()` 拒绝 ATX 标题表头与紧跟段落的无前导管道表头，并校验列表项表格的分隔行缩进。
   - **状态同步与数据安全**：未保存提示的“不保存”不再提前把标签标成干净（取消/失败时编辑仍受保护），多标签删除/退出逐个确认；Close Others 依次询问所有脏标签；窗口关闭请求覆盖已有未保存提示；恢复缓冲覆盖已打开标签时重置编辑器状态；新建/恢复的新标签绑定文件监听唤醒回调；待跳转按标签隔离（切换/关闭标签与失败的文件夹搜索不再串到别的文档）；切换语言刷新未命名窗口标题；源模式往返清除过期分段 pending；冲突重新加载失败时保留冲突并先展示错误对话框。
   - **流畅性**：`sodamd_theme::Tokens` 新增 `Motion`（fast/normal/slow）；`style::{blend, fade, fade_color, motion}` 统一颜色插值与 egui 动画驱动；菜单行、树/大纲行、命令面板行、标签页、分段按钮、图标按钮、窗口控制按钮的 hover/selected 状态平滑过渡，设置开关滑块与代码块“已复制”反馈加入过渡，Area/Window 淡入时长改用 `motion.normal`。
-  - **补充（同轮）**：冲突对话框只能通过 Reload / Keep mine 显式选择（Esc/X 忽略，避免误触“保留我的”）；旧编码保存前检查不可表示字符并拒绝写入、提示改用 UTF-8（`sodamd_fs::unencodable`，EN/ZH 词条 `encoding_unmappable`）。
-  - **验证**：四道门禁 `fmt=0 clippy=0 test=0 build=0`；workspace 测试 **651 passed / 6 ignored**（app 451、config 12、document 53、fs 60、markdown 55、conformance 3、theme 17）；本机 Windows GUI 用隔离 `SODAMD_CONFIG_DIR` 启动打开 README 存活（未做动画逐帧录屏点验）。
+  - **补充（同轮）**：冲突对话框只能通过 Reload / Keep mine 显式选择（Esc/X 忽略，避免误触“保留我的”）；旧编码保存前检查不可表示字符并拒绝写入、提示改用 UTF-8（`sodamd_fs::unencodable`，EN/ZH 词条 `encoding_unmappable`）；重命名后迁移已打开标签的版本历史（`VersionHistory::relocate`）；Save As 目标已被另一标签打开时拒绝保存并提示（`already_open`）。
+  - **验证**：四道门禁 `fmt=0 clippy=0 test=0 build=0`；workspace 测试 **653 passed / 6 ignored**（app 452、config 12、document 54、fs 60、markdown 55、conformance 3、theme 17）；本机 Windows GUI 用隔离 `SODAMD_CONFIG_DIR` 启动打开 README 存活（未做动画逐帧录屏点验）。
 
 - **2026-12-26：审计缺陷修复（批次 1–4，19 条）。**
   - 只读审视全仓库确认 21 条缺陷（8 Medium + 13 Low），本次修复其中 15 条，分三个分支合并回 `develop`：

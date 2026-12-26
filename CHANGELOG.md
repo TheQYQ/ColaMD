@@ -120,6 +120,10 @@ and this project adheres to
   ignored); saving into a legacy encoding that cannot represent every
   character is refused with a localized error (`encoding_unmappable`) instead
   of silently writing `&#NNNN;` references, leaving the tab dirty.
+- **File targets and history**: Save As targeting a path another tab already
+  has open is refused with a localized error (`already_open`) instead of
+  creating two tabs for one path; renaming a file or folder relocates the
+  version history of open tabs to the new path (`VersionHistory::relocate`).
 - **Audit fixes (batch 4, segmented view)**:
   - Tab in the last cell of a table no longer appends a row on a read-only
     page; find jumps in table-bearing documents keep the keyboard in the
