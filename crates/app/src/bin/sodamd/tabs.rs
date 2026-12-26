@@ -184,6 +184,13 @@ impl Tab {
         sodamd_fs::unencodable(&self.text, self.encoding)
     }
 
+    /// Switches the next save to UTF-8 without a BOM, used when Save As has
+    /// to switch away from a legacy encoding that cannot hold the text.
+    pub fn use_utf8(&mut self) {
+        self.encoding = encoding_rs::UTF_8;
+        self.had_bom = false;
+    }
+
     /// Writes to `path` and marks the text saved.
     pub fn save(&mut self, path: PathBuf) -> io::Result<()> {
         if self.unencodable() {

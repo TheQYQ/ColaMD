@@ -1877,6 +1877,16 @@ impl Shell {
     }
 
     fn save_to(&mut self, index: usize, path: PathBuf) {
+        self.save_to_inner(index, path, false);
+    }
+
+    /// Save As may switch a legacy-encoded document to UTF-8 when the text
+    /// grew characters its original encoding cannot represent.
+    fn save_as_to(&mut self, index: usize, path: PathBuf) {
+        self.save_to_inner(index, path, true);
+    }
+
+    fn save_to_inner(&mut self, index: usize, path: PathBuf, allow_utf8: bool) {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
@@ -1891,8 +1901,14 @@ impl Shell {
             return;
         }
         if tab.unencodable() {
-            self.error = Some((path, strings(self.lang).encoding_unmappable.to_owned()));
-            return;
+            if allow_utf8 {
+                if let Some(tab) = self.tabs.get_mut(index) {
+                    tab.use_utf8();
+                }
+            } else {
+                self.error = Some((path, strings(self.lang).encoding_unmappable.to_owned()));
+                return;
+            }
         }
         let Some(tab) = self.tabs.get_mut(index) else {
             return;
@@ -1930,7 +1946,7 @@ impl Shell {
             return;
         };
         self.titled = None;
-        self.save_to(index, path);
+        self.save_as_to(index, path);
     }
 
     fn export_html(&mut self) {
@@ -7351,6 +7367,39 @@ mod tests {
             });
         });
         assert!(shell.jump.is_some(), "the pending jump must survive");
+    }
+
+    #[test]
+    fn save_as_switches_an_unencodable_legacy_document_to_utf8() {
+        let dir =
+            std::env::temp_dir().join(format!("sodamd-encoding-save-as-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let gbk_path = dir.join("legacy.md");
+        let bytes = sodamd_fs::encode_text("中文", encoding_rs::GBK, false);
+        std::fs::write(&gbk_path, &bytes).expect("seed gbk");
+        let mut shell = Shell::blank(sodamd_config::Preferences::default());
+        shell.open_file(gbk_path);
+        assert_eq!(shell.tabs[0].encoding_name(), "GBK");
+        shell.tabs[0].text.push('😀');
+        shell.tabs[0].edited();
+
+        // Saving in place refuses and keeps the legacy file untouched.
+        shell.save_to(0, shell.tabs[0].path.clone().unwrap());
+        assert!(shell.error.is_some());
+        assert!(shell.tabs[0].is_dirty());
+
+        // Save As converts the new copy to UTF-8 and succeeds.
+        shell.error = None;
+        let utf8_path = dir.join("utf8.md");
+        shell.save_as_to(0, utf8_path.clone());
+        assert!(shell.error.is_none());
+        assert!(!shell.tabs[0].is_dirty());
+        assert_eq!(shell.tabs[0].encoding_name(), "UTF-8");
+        let saved = sodamd_fs::read_text_file(&utf8_path).expect("saved utf8");
+        assert_eq!(saved.text, "中文😀");
+        assert_eq!(saved.encoding, encoding_rs::UTF_8);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
